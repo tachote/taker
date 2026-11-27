@@ -68,6 +68,7 @@ go build -o taker .
 - **Word wrap** — wrap long lines with continuation indicators; wraps automatically rather than cropping
 - **HTTP evidence mode** — side-by-side Request / Response pane that mimics Burp Suite's message editor, so evidence reads like a Burp screenshot; also single-panel (`-r` or `-s` alone) and combined captures (`-f`, Burp "Save item" format)
 - **Terminal evidence mode** — `taker exec -- id` runs a command and renders the prompt plus output under a terminal window; `taker term` renders a saved transcript
+- **Animated walk-through** — `taker flow` stitches rendered step PNGs into one GIF with a step band, a fade or slide between steps and the steps' pixels unchanged
 - **Provenance built in** — every PNG embeds the command line, timestamp, version, input SHA-256 and source as text chunks (`tEXt`, or `iTXt` for a value that is not ASCII); `--json` reports the same fields
 - **Preflight for agents** — `--dry-run` validates the whole render and reports the image's dimensions without writing it
 - **Stdin support** — pipe code directly without creating a temp file; if nothing arrives on stdin within 300ms it fails as `usage` instead of hanging on an open pipe; a pipe closed with nothing in it fails as `input` (`stdin is empty`)
@@ -337,6 +338,42 @@ taker exec --timeout 5 -o port-open.png -- nc -nv 10.0.0.9 443
 taker term ./loot/nmap-scan.txt -m "open" -o ports.png
 ```
 
+### Flow (animated evidence)
+
+```
+taker flow <step.png> <step.png> [<step.png>...] [flags] -o <file.gif>
+```
+
+A finding often takes more than one picture: the request that sends the stolen token, the response that leaks the users, the command that proves the access. `taker flow` stitches the PNGs you already rendered (2 to 8) into one animated GIF that walks through them in order. A step band on top names each step, marks the current one, fills the connector as the walk advances, and a thin bar along its bottom edge shows how long until the next step.
+
+Each step is drawn **as the PNG holds it**: not scaled, cropped or re-rendered. The canvas is as wide as the widest step and as tall as the band plus the tallest step; a smaller step sits centred under the band on the theme's chrome colour. A GIF frame holds at most 256 colours, so each frame gets its own palette, built from that frame's pixels, with no dithering. A step with 256 colours or fewer is exact; a typical capture has a few thousand (anti-aliased text), and on those at least 99.9% of the pixels in every hold frame are within 8 levels of the PNG per channel.
+
+**Redaction happens when a step is rendered, not here.** `taker flow` does not re-read the text behind a step and has no `--redact`: hide the secret with `--redact` in the `taker http`, `term` or `exec` call that renders the step. A step PNG that taker did not write is accepted with a warning (`shot.png is not a taker image; its redactions were not checked by taker`), and the report shows `null` in its `taker_*` fields.
+
+```bash
+taker http -r request.http --hr 7 --redact sk_live_4xT9mK2pQrN8vW1 --redact-keep 8 -o flow-request.png
+taker http -s response.http --hs 7 -o flow-response.png
+taker term session.txt -m '"role": "admin"' -o flow-effect.png
+taker flow flow-request.png flow-response.png flow-effect.png -s Request -s Response -s Effect -o example-flow.gif
+```
+
+![Animated flow: request, response, effect](assets/example-flow.gif)
+
+| Flag | Short | Default | Description |
+|------|-------|---------|-------------|
+| `--step` | `-s` | `Step N` | Label of the next step, in order; a comma is part of it. Give one `-s` per image; leave the last ones out to get `Step N`. More labels than images, or an empty label, is refused (exit 2) |
+| `--output` | `-o` | `output.gif` | Output GIF path. It must end in `.gif` and must not name one of the inputs (exit 2) |
+| `--transition` | | `fade` | `fade` (320ms crossfade), `slide` (480ms; the next step pushes in from the right) or `none` (a cut). The band animates with the content |
+| `--hold` | | 2.5 | Seconds each step stays on screen (0.2 to 60) |
+| `--last-hold` | | 2× `--hold` | Seconds on the last step, where the effect is |
+| `--loop` | | 0 | Times the GIF plays; `0` loops forever. Looping forever, the last step hands back to the first with the same transition; a finite loop ends on the last step |
+| `--theme` | `-T` | `vscode-dark` | Colours of the step band (circles, connector, accent). Any theme, `burp` included: its orange matches a flow of HTTP captures |
+| `--dry-run` | | | Build the GIF and report it, `bytes` included, without writing it |
+| `--json` | | | Machine-readable report on stdout |
+| `--toon` | | | Same document in TOON |
+
+The GIF is written like a PNG: through a temporary file renamed into place, with the permissions a new file in that directory gets. It carries the same provenance in a GIF comment block, one `key=value` per line: `taker:version`, `taker:generated`, `taker:mode` (`flow`), `taker:command` and one `taker:sha256:stepN` per input. Past 10 MB taker warns, because a GIF that size is hard to attach to a report; `--transition none` and fewer or narrower steps make it lighter. A canvas past 32000px on either side is refused (exit 4).
+
 ---
 
 ## Fidelity to Burp
@@ -367,7 +404,7 @@ taker --list-themes
 | Key | Name |
 |-----|------|
 | `vscode-dark` *(default)* | VS Code Dark+ |
-| `burp` | Burp Suite (dark) — used by `taker http` and **only** there: its style covers the HTTP lexer's tokens, so source code would render flat |
+| `burp` | Burp Suite (dark) — used by `taker http`, and refused by `snap`, `exec` and `term`: its style covers the HTTP lexer's tokens, so source code would render flat. `taker flow -T burp` takes it for the step band, which has no syntax to colour |
 | `dracula` | Dracula |
 | `nord` | Nord |
 | `catppuccin-mocha` | Catppuccin Mocha |
@@ -513,15 +550,17 @@ The keys always come in this order, in JSON and in TOON. A key marked
 
 | Key | Meaning |
 | --- | --- |
-| `tool`, `version`, `mode`, `ok`, `exit` | Always present. `mode` is `snap`, `http`, `exec` or `term`. `exit` is the exit code below |
-| `output`, `bytes`, `width`, `height` | The PNG as written, read back off disk. Omitted on a failure and on `--dry-run` |
+| `tool`, `version`, `mode`, `ok`, `exit` | Always present. `mode` is `snap`, `http`, `exec`, `term` or `flow`. `exit` is the exit code below |
+| `output`, `bytes`, `width`, `height` | The PNG (or GIF) as written, read back off disk. Omitted on a failure and on `--dry-run`, except `taker flow` reports `bytes`, `width` and `height` on `--dry-run`: the GIF is built, only not written |
+| `output_sha256`, `frames`, `duration_ms`, `transition` | `taker flow` only: the GIF file's SHA-256 (omitted on `--dry-run`), its frame count, one pass in milliseconds, and `fade`, `slide` or `none` |
 | `command`, `generated` | The invocation and its UTC time |
 | `dry_run` | `true` on `--dry-run`; omitted otherwise |
 | `source` | Where the bytes came from: `kind` (`file`, `git`, `stdin`, `http`, `exec`, `transcript`), `path`, and `rev` — the short commit — for `--git` |
 | `crop` | The extent the image shows (`snap`, `exec`, `term`) |
 | `panels` | `taker http` only: one crop per pane, `request` and `response`. A pane that was not given is omitted |
-| `sha256` | One `{name, sum}` per input: `source`, `request`, `response` or `transcript` |
-| `redactions` | Always present: the black boxes the footnote declares |
+| `steps` | `taker flow` only: one row per image, `path`, `label`, `sha256` (of the PNG file), `width`, `height`, and from the PNG's metadata `taker_mode`, `taker_version` and `redactions`, each `null` when the PNG does not record it |
+| `sha256` | One `{name, sum}` per input: `source`, `request`, `response` or `transcript`; `step1`, `step2`... for `taker flow` |
+| `redactions` | Always present: the black boxes the footnote declares. For `taker flow`, the sum over the steps that record a count |
 | `marks` | One row per `--mark`/`--mark-re`: `needle`, `matches`, `lines`, `kept`, `dropped`, `shown` |
 | `themes` | `--list-themes --json` only |
 | `exec` | `taker exec` only: the command's `exit`, `timed_out` and `signal` |
@@ -631,8 +670,8 @@ The code is part of the contract: it says what to fix without parsing a word.
 | `0` | — | The PNG is on disk (or, with `--dry-run`, it would have been) |
 | `1` | `output` | The evidence could not be written: encoding, disk, permissions |
 | `2` | `usage` | Usage: unknown flag, bad value, a combination that cannot work, an `-o` that names the input or a directory that does not exist |
-| `3` | `input` | The input cannot be used as given: unreadable, empty, a directory, no such revision, not HTTP |
-| `4` | `refused` | A documented limit refused the render: past 32000px tall, nothing left to show, `taker exec` output past its cap |
+| `3` | `input` | The input cannot be used as given: unreadable, empty, a directory, no such revision, not HTTP, a `taker flow` step that is not a PNG |
+| `4` | `refused` | A documented limit refused the render: past 32000px tall, nothing left to show, `taker exec` output past its cap, a `taker flow` canvas past 32000px |
 
 Failures are reported on **both** channels: the code, the human line on stderr,
 and a document on stdout carrying `error.kind`, the message and any `help`
