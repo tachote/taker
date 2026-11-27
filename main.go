@@ -2378,6 +2378,36 @@ func themeHelp(rep *reporter) {
 var errOutUsage = errors.New("bad output path")
 
 func writePNG(img image.Image, path string, rep *reporter) error {
+	return writeOutput(path, ".png", rep, func() ([]byte, error) {
+		meta := [][2]string{
+			{"taker:version", version},
+			{"taker:generated", rep.rep.Generated},
+			// The mode and the box count let a later run — taker flow
+			// stitching this image into a GIF — say what each step is and
+			// whether it was redacted, without trusting a file name.
+			{"taker:mode", rep.rep.Mode},
+		}
+		if rep.rep.Command != "" {
+			meta = append(meta, [2]string{"taker:command", rep.rep.Command})
+		}
+		meta = append(meta, [2]string{"taker:redactions", strconv.Itoa(rep.rep.Redactions)})
+		meta = append(meta, rep.pngMeta()...)
+		data, err := pngWithMeta(img, meta)
+		if err != nil {
+			return nil, fmt.Errorf("encode png: %w", err)
+		}
+		return data, nil
+	})
+}
+
+// writeOutput puts the bytes encode returns at path through a temporary file
+// in the same directory, so the PNG and GIF writers share one set of rules:
+// the same -o refusals, the overwrite warning, the mode an existing file
+// keeps, and a rename that never leaves half a file behind. encode runs after
+// the temporary file exists, so a directory that cannot be written is
+// reported before the work of encoding is spent. ext names the temporary
+// file only.
+func writeOutput(path, ext string, rep *reporter, encode func() ([]byte, error)) error {
 	if path == "" {
 		return fmt.Errorf("%w: the path is empty", errOutUsage)
 	}
@@ -2392,7 +2422,7 @@ func writePNG(img image.Image, path string, rep *reporter) error {
 		rep.warn("overwriting existing %s", path)
 	}
 	dir := filepath.Dir(path)
-	tmp, err := createTemp(dir)
+	tmp, err := createTemp(dir, ext)
 	if err != nil {
 		// A missing directory is a typo in -o, the caller's to fix — the
 		// same class as "-o is a directory".
@@ -2422,17 +2452,9 @@ func writePNG(img image.Image, path string, rep *reporter) error {
 		os.Remove(tmpName)
 		return err
 	}
-	meta := [][2]string{
-		{"taker:version", version},
-		{"taker:generated", rep.rep.Generated},
-	}
-	if rep.rep.Command != "" {
-		meta = append(meta, [2]string{"taker:command", rep.rep.Command})
-	}
-	meta = append(meta, rep.pngMeta()...)
-	data, err := pngWithMeta(img, meta)
+	data, err := encode()
 	if err != nil {
-		return fail(fmt.Errorf("encode png: %w", err))
+		return fail(err)
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return fail(fmt.Errorf("write output: %w", err))
@@ -2450,14 +2472,14 @@ func writePNG(img image.Image, path string, rep *reporter) error {
 	return nil
 }
 
-// createTemp opens a new hidden file in dir for writePNG to rename into
+// createTemp opens a new hidden file in dir for writeOutput to rename into
 // place. It is not os.CreateTemp: that creates 0600, and the rename carried
 // the mode onto the evidence, so a PNG meant to be shared could not be read
 // by anyone else. Created 0644 here, the umask still applies — the file gets
 // what any other new file in that directory would.
-func createTemp(dir string) (*os.File, error) {
+func createTemp(dir, ext string) (*os.File, error) {
 	for i := 0; ; i++ {
-		name := filepath.Join(dir, ".taker-"+strconv.FormatUint(uint64(rand.Uint32()), 10)+".png")
+		name := filepath.Join(dir, ".taker-"+strconv.FormatUint(uint64(rand.Uint32()), 10)+ext)
 		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, fs.ErrExist) && i < 100 {
 			continue

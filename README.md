@@ -571,7 +571,9 @@ back garbled.
 | --- | --- |
 | `taker:version` | Same as the report's `version` |
 | `taker:generated` | Same as `generated` |
+| `taker:mode` | Same as `mode`: `snap`, `http`, `exec` or `term` |
 | `taker:command` | Same as `command` |
+| `taker:redactions` | Same as `redactions`: how many black boxes the image carries |
 | `taker:sha256` | The `source` sum; `taker:sha256:request`, `taker:sha256:response` and `taker:sha256:transcript` for the other inputs |
 | `taker:source` | `<kind>:<path>`, for example `file:auth.py` or `http:request.http`. Absent for stdin and `taker exec` |
 | `taker:git-revision` | The short commit, for `--git` only |
