@@ -135,6 +135,7 @@ var cli struct {
 	HTTP    HTTPCmd `cmd:"http" help:"Render HTTP request/response evidence."`
 	Exec    ExecCmd `cmd:"exec" help:"Run a command and render its terminal output as evidence. Example: taker exec -o out.png -- id"`
 	Term    TermCmd `cmd:"term" help:"Render a saved terminal transcript as evidence."`
+	Flow    FlowCmd `cmd:"flow" help:"Stitch rendered taker PNGs into an animated GIF that walks through them. Example: taker flow req.png res.png -s Request -s Response -o poc.gif"`
 	Version bool    `short:"v" name:"version" help:"Print version and exit."`
 }
 
@@ -277,6 +278,8 @@ func main() {
 		mode, jsonOut, toonOut = "exec", cli.Exec.JSON, cli.Exec.TOON
 	case strings.HasPrefix(sel, "term"):
 		mode, jsonOut, toonOut = "term", cli.Term.JSON, cli.Term.TOON
+	case strings.HasPrefix(sel, "flow"):
+		mode, jsonOut, toonOut = "flow", cli.Flow.JSON, cli.Flow.TOON
 	}
 	rep := newReporter(formatOf(jsonOut, toonOut), mode)
 	// The exact argv is provenance: the report carries it and the PNG embeds
@@ -294,6 +297,9 @@ func main() {
 		redactLits, redactRes = cli.Exec.Redact, cli.Exec.RedactRe
 	case "term":
 		redactLits, redactRes = cli.Term.Redact, cli.Term.RedactRe
+	case "flow":
+		// Nothing to redact: the steps were redacted when they were rendered,
+		// and a flow never re-renders them.
 	default:
 		redactLits, redactRes = cli.Snap.Redact, cli.Snap.RedactRe
 	}
@@ -320,6 +326,8 @@ func main() {
 		code = runExec(&cli.Exec, rep)
 	case strings.HasPrefix(sel, "term"):
 		code = runTerm(&cli.Term, rep)
+	case strings.HasPrefix(sel, "flow"):
+		code = runFlow(&cli.Flow, rep)
 	default:
 		code = runSnap(&cli.Snap, rep)
 	}
@@ -2179,7 +2187,7 @@ func listThemes(rep *reporter) int {
 			case name == "vscode-dark":
 				note = "  (default)"
 			case render.Themes[name].HTTPOnly:
-				note = "  (automatic for `taker http` \u2014 not selectable)"
+				note = "  (automatic for `taker http`; selectable only for the `taker flow` band)"
 			}
 			fmt.Fprintf(rep.out, "    %-20s  %s%s\n", name, render.Themes[name].Name, note)
 		}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -53,6 +52,13 @@ type Report struct {
 	Bytes   int64  `json:"bytes,omitempty"`
 	Width   int    `json:"width,omitempty"`
 	Height  int    `json:"height,omitempty"`
+	// OutputSHA256, Frames, DurationMS and Transition describe a `taker flow`
+	// GIF: the hash of the file as written, how many GIF frames it holds, how
+	// long one pass lasts, and how steps give way to each other.
+	OutputSHA256 string `json:"output_sha256,omitempty"`
+	Frames       int    `json:"frames,omitempty"`
+	DurationMS   int    `json:"duration_ms,omitempty"`
+	Transition   string `json:"transition,omitempty"`
 	// Command is the argv line that produced the image and Generated the UTC
 	// time — provenance a reviewer can check without trusting the caption.
 	Command   string       `json:"command,omitempty"`
@@ -61,6 +67,7 @@ type Report struct {
 	Source    *Source      `json:"source,omitempty"`
 	Crop      *Crop        `json:"crop,omitempty"`
 	Panels    *Panels      `json:"panels,omitempty"`
+	Steps     []FlowStep   `json:"steps,omitempty"`
 	SHA256    []SourceHash `json:"sha256,omitempty"`
 	// Redactions is how many black boxes the image carries. A value of zero
 	// means nothing was masked; a consumer can require non-zero for captures
@@ -77,6 +84,23 @@ type Report struct {
 	// that ate the mark, or a dry run gets the fix instead of a manual.
 	Help  []string     `json:"help,omitempty"`
 	Error *ReportError `json:"error,omitempty"`
+}
+
+// FlowStep is one image of a `taker flow` GIF. SHA256 covers the PNG file as
+// read: the step is already rendered and redacted, so its bytes are the
+// evidence. The taker_* fields come from the PNG's own metadata and are null
+// for an image taker did not write (or, for redactions, one written before
+// taker recorded the count). Every field is always present, so the steps
+// form one TOON table.
+type FlowStep struct {
+	Path         string  `json:"path"`
+	Label        string  `json:"label"`
+	SHA256       string  `json:"sha256"`
+	Width        int     `json:"width"`
+	Height       int     `json:"height"`
+	TakerMode    *string `json:"taker_mode"`
+	TakerVersion *string `json:"taker_version"`
+	Redactions   *int    `json:"redactions"`
 }
 
 // SourceHash names one rendered input and its fingerprint: "source" for a
@@ -589,10 +613,16 @@ func (r *reporter) done(path string) int {
 		r.rep.Bytes = fi.Size()
 	}
 	if f, err := os.Open(path); err == nil {
-		if cfg, err := png.DecodeConfig(f); err == nil {
+		// Any registered format: a flow writes a GIF.
+		if cfg, _, err := image.DecodeConfig(f); err == nil {
 			r.rep.Width, r.rep.Height = cfg.Width, cfg.Height
 		}
 		f.Close()
+	}
+	if r.rep.Mode == "flow" {
+		if data, err := os.ReadFile(path); err == nil {
+			r.rep.OutputSHA256 = sha256Hex(data)
+		}
 	}
 	return r.emit(exitOK)
 }
@@ -602,13 +632,23 @@ func (r *reporter) done(path string) int {
 // without producing the file. --dry-run exists so an agent can preflight a run
 // before deciding it is worth uploading.
 func (r *reporter) doneDry(img image.Image) int {
+	b := img.Bounds()
+	return r.doneDrySize(b.Dx(), b.Dy())
+}
+
+// doneDrySize is doneDry for an output that is not an image.Image — the
+// flow's GIF is a byte stream by the time its size is known.
+func (r *reporter) doneDrySize(w, h int) int {
 	r.rep.OK = true
 	r.rep.Exit = exitOK
 	r.rep.DryRun = true
-	b := img.Bounds()
-	r.rep.Width, r.rep.Height = b.Dx(), b.Dy()
-	r.helpf("rerun without --dry-run to write the PNG")
-	r.note("dry run: would write a %dx%d image", b.Dx(), b.Dy())
+	r.rep.Width, r.rep.Height = w, h
+	kind := "PNG"
+	if r.rep.Mode == "flow" {
+		kind = "GIF"
+	}
+	r.helpf("rerun without --dry-run to write the %s", kind)
+	r.note("dry run: would write a %dx%d image", w, h)
 	return r.emit(exitOK)
 }
 
