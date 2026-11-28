@@ -63,9 +63,11 @@ func (st *storyStep) region(b int) image.Rectangle {
 	return r
 }
 
-// beatSpan is when beat b is on screen, in step time.
+// beatSpan is when beat b is on screen, in step time: up to the next beat,
+// and never past the end of its stage.
 func (st *storyStep) beatSpan(b int) (from, to float64) {
-	from, to = st.beatAt[b], st.dur
+	from = st.beatAt[b]
+	_, to = st.stageSpan(st.beatStage[b])
 	for _, a := range st.beatAt {
 		if a > from && a < to {
 			to = a
@@ -73,6 +75,23 @@ func (st *storyStep) beatSpan(b int) (from, to float64) {
 	}
 	return from, to
 }
+
+// settleMS is how long before the end of its span beat b's effects are
+// all the way out: keySettleMS for the last beat of a stage (at most a
+// quarter of its span), none for a beat another follows in its stage.
+func (s *story) settleMS(st *storyStep, b int) float64 {
+	for b2, at := range st.beatAt {
+		if b2 != b && st.beatStage[b2] == st.beatStage[b] && at > st.beatAt[b] {
+			return 0
+		}
+	}
+	from, to := st.beatSpan(b)
+	return math.Min(keySettleMS/s.speed, (to-from)/4)
+}
+
+// keySettleMS is how long a stage rests settled, its effects out, before
+// it ends.
+const keySettleMS = 450.0
 
 // fxAt is the effects at t ms into the step, with beat b on screen.
 func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
@@ -86,17 +105,15 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 	}
 	f.beat = int8(b)
 	from, to := st.beatSpan(b)
-	climax := s.isClimax(st, b)
+	end := to - s.settleMS(st, b)
+	// In over ms, held, and out by end: the last beat of a stage leaves
+	// its stage settled for a moment, the frame its key frame is cut from.
 	ramp := func(ms float64) float64 {
-		ms /= s.speed
-		if climax {
-			// Held at its peak into the outro: no way back out.
-			return clamp01((t - from) / math.Min(ms, to-from))
-		}
-		ms = math.Min(ms, (to-from)/2)
-		return clamp01(math.Min((t-from)/ms, (to-t)/ms))
+		ms = math.Min(ms/s.speed, (end-from)/2)
+		return clamp01(math.Min((t-from)/ms, (end-t)/ms))
 	}
-	if peak := s.climaxPeak(st, b); climax && t >= peak {
+	if peak := s.climaxPeak(st, b); s.isClimax(st, b) && t >= peak {
+		// The red stays to the outro.
 		f.hot = int8(math.Round(math.Min(1, (t-peak)/(rippleMS/s.speed)) * rippleSteps))
 	}
 	f.spotK = int8(math.Round(easeInOut(ramp(spotMS)) * float64(s.spotSteps())))

@@ -378,21 +378,25 @@ func TestStoryStages(t *testing.T) {
 	if bandK[0] != 0 || bandK[len(bandK)-1] != arrowSteps {
 		t.Errorf("band progress by phase = %v", bandK)
 	}
-	// The chip names the stage of the beat it labels: the first beat keeps
-	// "Step 1" while the band moves on during the send.
+	// One clock: a phase's stage is its band's; the send keeps the band
+	// short of half way, so the first stage lasts until the response.
 	st0 := s.steps[0]
 	for _, ph := range st0.phases {
-		if ph.beat >= 0 {
-			if got, want := st0.chipStage(ph.beat, arrowSteps), st0.phaseStage(ph); got != want {
-				t.Errorf("chip stage of beat %d = %d, want %d", ph.beat, got, want)
+		for _, ms := range []float64{0, ph.anim / 2, ph.anim} {
+			k := ph.motion(ms).bandK
+			if ph.name == "send" && st0.bandStage(k) != 0 {
+				t.Errorf("the band reaches the response's stage during the send (%d)", k)
 			}
 		}
+		if ph.name == "response" && st0.phaseStage(ph) != 1 {
+			t.Errorf("the response does not open the second stage")
+		}
 	}
-	if st0.chipStage(0, arrowSteps) != 0 {
-		t.Errorf("the first beat's chip follows the band")
+	if st0.bandStage(arrowSteps) != 1 || st0.bandStage(0) != 0 || st0.bandStage(arrowSteps/2) != 1 || st0.bandStage(arrowSteps/2-1) != 0 {
+		t.Errorf("bandStage does not turn at half way")
 	}
-	if st0.chipStage(-1, arrowSteps) != 1 || st0.chipStage(-1, 0) != 0 {
-		t.Errorf("with no beat the chip does not follow the band")
+	if st0.shownBeat(0, 1) != -1 || st0.shownBeat(0, 0) != 0 {
+		t.Errorf("the request's beat shows under the response's chip")
 	}
 	steps[1].Labels = []string{"a", "b", "c", "d", "e", "f", "g", "h"}
 	if _, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1}); err == nil {
@@ -478,7 +482,8 @@ func TestStageChipDropsDefaultLabel(t *testing.T) {
 
 // A beat is typed, then held for what is left of its reading time: the
 // reading overlaps the typing, and the hold is never under 1.2 s. The intro
-// card stays 2.5 to 4.5 s by its words; the outro at most 5 s.
+// card stays 1.8 to 2.5 s by its words; the outro holds 3 s once its
+// verdict has landed.
 func TestStoryPacing(t *testing.T) {
 	short := "Two words."
 	typ := float64(utf8.RuneCountInString(short)) * 1000 / narrCPS
@@ -504,9 +509,9 @@ func TestStoryPacing(t *testing.T) {
 		card StoryCard
 		want float64
 	}{
-		{StoryCard{Title: "Token"}, 2500},
-		{StoryCard{Title: "A title", Summary: "eight more words in a summary of it"}, 900 + 220*10},
-		{StoryCard{Title: strings.Repeat("w ", 40)}, 4500},
+		{StoryCard{Title: "Token"}, 1800},
+		{StoryCard{Title: "A title", Summary: "eleven more words in a summary of it, then four more"}, 700 + 110*13},
+		{StoryCard{Title: strings.Repeat("w ", 40)}, 2500},
 	} {
 		if got := s.cardMS(&c.card, false); got != c.want {
 			t.Errorf("intro %q stays %.0f ms, want %.0f", c.card.Title+" "+c.card.Summary, got, c.want)
@@ -516,10 +521,24 @@ func TestStoryPacing(t *testing.T) {
 	if got := s.cardMS(&StoryCard{Stages: long3, Verdict: "V"}, true); got > 5000 {
 		t.Errorf("outro stays %.0f ms, past 5 s", got)
 	}
+	for _, c := range []*StoryCard{{Stages: cards, Verdict: "V"}, {Stages: cards}} {
+		if got, want := s.cardMS(c, true), s.cardLandedMS(c)+3000; got != want {
+			t.Errorf("outro (verdict %q) stays %.0f ms, want %.0f: 3 s after it lands", c.Verdict, got, want)
+		}
+	}
+	// The intro's chips come in 150 ms apart, after its text, and the card
+	// is still for its last 800 ms at least.
+	intro := &StoryCard{Title: "T", Summary: "S", Stages: cards}
+	if d := s.introChipMS(intro, 1) - s.introChipMS(intro, 0); d != 150 {
+		t.Errorf("chips %.0f ms apart, want 150", d)
+	}
+	if s.cardMS(intro, false)-s.cardSettleMS(intro, false) < 800 {
+		t.Error("the intro has no still look before it goes")
+	}
 	// The verdict pulses once: a frame at its pulse differs from the
 	// settled card, which a frame long after equals.
 	outro := &StoryCard{Stages: cards[1:], Verdict: "Admin", Lang: "en"}
-	in := float64(len(outro.Stages)+1) * cardStagger
+	in := s.verdictInMS(outro)
 	settled := s.cardFrame(outro, true, 1e6)
 	if !bytes.Equal(s.cardFrame(outro, true, in+cardFadeMS+50).Pix, settled.Pix) {
 		t.Error("the card moves before the pulse")
@@ -605,5 +624,52 @@ func TestMarkText(t *testing.T) {
 	text, line := g.MarkText(0)
 	if want := "key=;"; text != want || line != 3 {
 		t.Errorf("MarkText = %q line %d, want %q line 3", text, line, want)
+	}
+}
+
+// The stepper, the narration chip and the status chip keep one clock: in
+// every frame of a step the band's brighter circle is the stage the chip
+// names, the card shows only a beat of that stage, and a split send step
+// turns to its response's stage in the very frame the status chip shows
+// the status.
+func TestStepperFollowsNarration(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	for _, speed := range []float64{1, 2.5} {
+		cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: speed, HoldMS: 300, LastHoldMS: 300, FPS: 30}
+		s, err := newStory(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames, turned := 0, 0
+		prevChip, prevStep := -1, -1
+		cfg.observe = func(_ *image.NRGBA, _ *image.Alpha, fi frameInfo) {
+			if fi.step < 0 || fi.transition {
+				prevChip = -1
+				return
+			}
+			if fi.step != prevStep {
+				prevChip, prevStep = -1, fi.step
+			}
+			frames++
+			st := s.steps[fi.step]
+			if got := int(math.Round(fi.band)); got != fi.chip {
+				t.Errorf("speed %g step %d: band at %.3f (stage %d), narration chip names stage %d", speed, fi.step, fi.band, got, fi.chip)
+			}
+			if fi.text >= 0 && s.stage[fi.step]+st.beatStage[fi.text] != fi.chip {
+				t.Errorf("speed %g step %d: beat %d of stage %d under the chip of stage %d", speed, fi.step, fi.text, s.stage[fi.step]+st.beatStage[fi.text], fi.chip)
+			}
+			if st.split && st.Animate == AnimSend && (fi.chip == s.stage[fi.step]+1) != fi.status {
+				t.Errorf("speed %g step %d: chip stage %d with the status shown %v", speed, fi.step, fi.chip, fi.status)
+			}
+			if prevChip >= 0 && fi.chip != prevChip {
+				turned++
+			}
+			prevChip = fi.chip
+		}
+		s.run(gifSink{newFrameSink(s.lay.Width, s.lay.Height)})
+		if frames == 0 || turned != 1 {
+			t.Errorf("speed %g: %d frames, the stage turned %d times inside a step, want once", speed, frames, turned)
+		}
 	}
 }
