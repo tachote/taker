@@ -95,8 +95,23 @@ func TestCalloutFallsBackToCard(t *testing.T) {
 	if len(warned) != 1 || !strings.Contains(warned[0], "step 1 beat 1") {
 		t.Fatalf("warnings = %q", warned)
 	}
-	if f := s.fxAt(st, 0, st.beatAt[0]+10); f.pulseK < 0 || f.spotK < 0 {
-		t.Errorf("no pulse as the beat starts: %+v", f)
+	// Its mark is in the response, shown only from beat 2: no ring in
+	// beat 1, on a box not there yet.
+	if !math.IsInf(st.pulseAt[0], 1) {
+		t.Errorf("beat 1 rings at %.0f, before its mark is shown", st.pulseAt[0])
+	}
+	// Alone, the beat lasts until the mark is in: it rings then.
+	steps[0].Beats = steps[0].Beats[:1]
+	if s, err = newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	st = s.steps[0]
+	at := st.pulseAt[0]
+	if math.IsInf(at, 1) || st.marksAt(at)&2 == 0 {
+		t.Fatalf("ring at %.0f with marks %08b", at, st.marksAt(at))
+	}
+	if f := s.fxAt(st, 0, at+10); f.pulseK < 0 || f.spotK < 0 {
+		t.Errorf("no pulse once the mark is in: %+v", f)
 	}
 }
 
@@ -782,27 +797,43 @@ func TestLightVeil(t *testing.T) {
 	}
 }
 
-// TestRiseContent: the next stage fades in from storyRisePx below.
-func TestRiseContent(t *testing.T) {
-	a, b := image.NewNRGBA(image.Rect(0, 0, 4, 40)), image.NewNRGBA(image.Rect(0, 0, 4, 40))
+// TestFaderNoTextOverText: a fade keeps what both scenes share, sends what
+// differs through the row's surface, and never mixes the old and the new.
+func TestFaderNoTextOverText(t *testing.T) {
+	bg, old, nu := rgb(10, 10, 10), rgb(200, 0, 0), rgb(0, 0, 200)
+	a, b := image.NewNRGBA(image.Rect(0, 0, 8, 40)), image.NewNRGBA(image.Rect(0, 0, 8, 40))
 	for y := range 40 {
-		for x := range 4 {
-			a.SetNRGBA(x, y, rgb(10, 10, 10))
-			b.SetNRGBA(x, y, rgb(uint8(100+y), 0, 0))
+		for x := range 8 {
+			a.SetNRGBA(x, y, bg)
+			b.SetNRGBA(x, y, bg)
+		}
+		a.SetNRGBA(1, y, old) // a glyph that leaves
+		b.SetNRGBA(1, y, nu)  // and the one that takes its place
+		a.SetNRGBA(5, y, old) // a glyph both scenes have
+		b.SetNRGBA(5, y, old)
+	}
+	f := newFader(a, b)
+	if got := f.at(0, 0); !bytes.Equal(got.Pix, a.Pix) {
+		t.Error("at 0 the frame is not the old scene")
+	}
+	if got := f.at(1, 0); !bytes.Equal(got.Pix, b.Pix) {
+		t.Error("at 1 the frame is not the new scene")
+	}
+	for k := 1; k < 20; k++ {
+		got := f.at(float64(k)/20, 0)
+		if c := got.NRGBAAt(5, 7); c != old {
+			t.Fatalf("u=%.2f: a shared glyph moved to %v", float64(k)/20, c)
+		}
+		if c := got.NRGBAAt(1, 7); c.R > 10 && c.B > 10 {
+			t.Fatalf("u=%.2f: %v mixes the old glyph and the new", float64(k)/20, c)
 		}
 	}
-	if got := riseContent(a, b, 0, storyRisePx); !bytes.Equal(got.Pix, a.Pix) {
-		t.Error("at 0 the frame is not the old stage")
+	if c := f.at(0.5, 0).NRGBAAt(1, 7); c != bg {
+		t.Errorf("halfway the changed pixel is %v, want the surface %v", c, bg)
 	}
-	got := riseContent(a, b, 1, storyRisePx)
-	if c := got.NRGBAAt(0, storyRisePx+3); c != b.NRGBAAt(0, 3) {
-		t.Errorf("row %d is %v, want b's row 3 %v", storyRisePx+3, c, b.NRGBAAt(0, 3))
-	}
-	if c := got.NRGBAAt(0, 0); c != b.NRGBAAt(0, 0) {
-		t.Errorf("above the risen stage %v, want its first row %v", c, b.NRGBAAt(0, 0))
-	}
-	if got := riseContent(a, b, 1, 0); !bytes.Equal(got.Pix, b.Pix) {
-		t.Error("landed, the frame is not the new stage")
+	// Rising, b's first row fills above it.
+	if c := f.at(1, storyRisePx).NRGBAAt(1, 0); c != nu {
+		t.Errorf("above the risen scene %v, want its first row %v", c, nu)
 	}
 }
 
@@ -1048,5 +1079,68 @@ func TestNarrationNeverBlankBetweenStages(t *testing.T) {
 	}
 	if peak(gap) >= peak(own) {
 		t.Errorf("gap text peaks at %d, its own stage at %d: not muted", peak(gap), peak(own))
+	}
+}
+
+// TestFindCarry: the box that flies is the first value the next step
+// sends that the step before showed; none when they share no value.
+func TestFindCarry(t *testing.T) {
+	a := &storyStep{StoryStep: StoryStep{Tags: []BoxTag{
+		{Rect: image.Rect(0, 0, 10, 10), Tag: "S1"},
+		{Rect: image.Rect(0, 20, 10, 30), Tag: "S2"},
+	}}}
+	b := &storyStep{StoryStep: StoryStep{Tags: []BoxTag{
+		{Rect: image.Rect(5, 5, 15, 15), Tag: "S3"},
+		{Rect: image.Rect(50, 50, 60, 60), Tag: "S2"},
+	}}}
+	c := findCarry(a, b)
+	if c == nil || c.tag != "S2" || c.from != a.Tags[1].Rect || c.to != b.Tags[1].Rect {
+		t.Fatalf("carry = %+v, want S2 from %v to %v", c, a.Tags[1].Rect, b.Tags[1].Rect)
+	}
+	b.Tags = b.Tags[:1]
+	if c := findCarry(a, b); c != nil {
+		t.Errorf("no shared value, carry = %+v", c)
+	}
+	a.Tags[0].Tag, b.Tags[0].Tag = "", ""
+	if c := findCarry(a, b); c != nil {
+		t.Errorf("untagged boxes carry %+v", c)
+	}
+}
+
+// TestPulseWaitsForMarks: a beat's ring plays only once every panel its
+// marks are in shows them, never on a box still to come.
+func TestPulseWaitsForMarks(t *testing.T) {
+	steps := storySteps(t)
+	// Both beats pin a mark: the first before the response is in.
+	steps[0].BeatFX = []BeatFX{{Pin: 2}, {Pin: 1}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	for i := range s.steps {
+		st := s.steps[i]
+		for b := range st.Beats {
+			need := st.markPanels(b)
+			if need == 0 || st.Animate == AnimNone || (st.fx(b).Pin == 0 && !st.noted[b]) {
+				continue // no ring
+			}
+			at := st.pulseAt[b]
+			if at < st.beatAt[b] {
+				t.Errorf("step %d beat %d: ring at %.0f before its beat at %.0f", i, b, at, st.beatAt[b])
+			}
+			if math.IsInf(at, 1) {
+				continue // its marks never show in the beat: no ring
+			}
+			if st.marksAt(at)&need != need {
+				t.Errorf("step %d beat %d: ring at %.0f with marks %08b, want %08b", i, b, at, st.marksAt(at), need)
+			}
+			if at > st.beatAt[b] {
+				waited = true
+			}
+		}
+	}
+	if !waited {
+		t.Log("no beat had to wait for its marks")
 	}
 }

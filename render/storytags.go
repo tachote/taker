@@ -120,6 +120,13 @@ func (s *story) drawTags(o overlay, st *storyStep, c contentState) {
 	}
 	for _, t := range st.Tags {
 		r := t.Rect
+		// The box that flew in waits at its place, ringed, until its row
+		// is written all the way around it.
+		if cr := st.carry; cr != nil && t.Rect == cr.to && st.Animate != AnimNone && !st.rowDone(r, c) {
+			drawTagBox(o, r, t.Tag, st.tagLight(r), s.fonts.chip, 1)
+			ringRect(o, r, 2, 2, 3, s.ui.TabAccent, 0.9)
+			continue
+		}
 		if st.Animate != AnimNone && st.Geo != nil {
 			shown := false
 			mid := image.Pt(r.Min.X, (r.Min.Y+r.Max.Y)/2)
@@ -148,4 +155,18 @@ func (s *story) drawTags(o overlay, st *storyStep, c contentState) {
 		}
 		drawTagBox(clipPainter{o, r}, t.Rect, t.Tag, st.tagLight(t.Rect), s.fonts.chip, 1)
 	}
+}
+
+// rowDone says whether the row box r sits in is all shown in state c.
+func (st *storyStep) rowDone(r image.Rectangle, c contentState) bool {
+	if st.Geo == nil {
+		return true
+	}
+	mid := image.Pt(r.Min.X, (r.Min.Y+r.Max.Y)/2)
+	for pos, i := range st.order {
+		if mid.In(st.Geo.Rows[i].Rect) {
+			return pos < c.done
+		}
+	}
+	return true
 }

@@ -129,7 +129,11 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 		f.zoomK = int8(math.Round(easeInOut(ramp(zoomMS)) * float64(s.zoomSteps())))
 	}
 	if fx.Pin > 0 || st.noted[b] {
-		if k := (t - from) / (rippleMS / s.speed); k < 1 {
+		at := from
+		if b < len(st.pulseAt) {
+			at = st.pulseAt[b]
+		}
+		if k := (t - at) / (rippleMS / s.speed); k >= 0 && k < 1 {
 			f.pulseK = int8(k * rippleSteps)
 		}
 	}
@@ -213,10 +217,35 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 	// half a margin under the step, never showing the empty band.
 	bottom := math.Min(H, float64(st.oy+st.Final.Rect.Dy()+st.oy/2))
 	x = fit(float64(r.Min.X+r.Max.X)/2, w, float64(keep.Min.X), float64(keep.Max.X), W)
+	x = st.snapPane(x, w, keep, W)
 	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
 	y = st.snapTop(y, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
 	return x, y, w, h
 }
+
+// snapPane moves a zoom window off a sliver of the pane beside the marks'
+// one: a cut strip of other text at the edge of the view reads as noise.
+// The window slides to the pane's edge when the marked lines stay in view.
+func (st *storyStep) snapPane(x, w float64, keep image.Rectangle, total float64) float64 {
+	off := st.off()
+	for _, p := range st.Geo.Panels {
+		r := p.Rect.Add(off)
+		if !keep.In(r) {
+			continue
+		}
+		lo, hi := float64(r.Min.X), float64(r.Max.X)
+		switch {
+		case x < lo && lo-x < paneSliver && lo+w >= float64(keep.Max.X)+zoomPad && lo+w <= total:
+			return lo
+		case x+w > hi && x+w-hi < paneSliver && hi-w <= float64(keep.Min.X)-zoomPad && hi-w >= 0:
+			return hi - w
+		}
+	}
+	return x
+}
+
+// paneSliver is the widest strip of a neighbouring pane snapPane removes.
+const paneSliver = 160
 
 // snapTop moves the top of a zoom window off a text row it would cut in
 // half, which reads as a damaged line: up to show the row whole while the
@@ -248,8 +277,17 @@ func (s *story) viewAt(st *storyStep, f fxState) zoomView {
 	}
 	k := float64(f.zoomK) / float64(s.zoomSteps())
 	px, py, pw, _ := s.peak(st, int(f.beat))
-	w := float64(s.lay.Width) + (pw-float64(s.lay.Width))*k
-	return zoomView{x: px * k, y: py * k, z: float64(s.lay.Width) / w}
+	zmax := float64(s.lay.Width) / pw
+	if zmax <= 1+1e-9 {
+		return zoomView{x: px * k, y: py * k, z: 1}
+	}
+	// A camera moving in on one point: the scale grows geometrically, so
+	// the speed of the zoom reads even, and the one point of the area that
+	// is in the same place in the whole view and in the peak stays still.
+	// Nothing drifts sideways on the way in.
+	z := math.Pow(zmax, k)
+	fx, fy := px*zmax/(zmax-1), py*zmax/(zmax-1)
+	return zoomView{x: fx * (1 - 1/z), y: fy * (1 - 1/z), z: z}
 }
 
 func (v zoomView) rect(r image.Rectangle) image.Rectangle {
@@ -313,7 +351,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 	}
 	if f.pulseK >= 0 {
 		k := float64(f.pulseK) / rippleSteps
-		grow := 2 + (pulseMax-2)*easeOut(k)
+		grow := 2 + (pulseMax-2)*easeOutQuart(k)
 		ringRect(o, reg, grow, 2.6, float64(markCornerR)+grow/2, st.Theme.UI.HighlightBorder, 0.95*math.Pow(1-k, 1.3))
 	}
 	// A bubble is placed for the view it is read in: a zooming beat's

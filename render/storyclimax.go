@@ -68,21 +68,46 @@ func (s *story) climaxPeak(st *storyStep, b int) float64 {
 	return from + peak
 }
 
-// verdictSprite is the outro's verdict chip on a clear canvas: the red
-// pill and its text, set in the recap rows' face so the finding reads at
-// least as large as the rows above it.
+// verdictSprite is the outro's verdict on a clear canvas: a block the
+// card's width, tinted red with a solid red stripe at its left, the text
+// a size above the recap rows. It is what the recap adds up to.
 func (s *story) verdictSprite(text string) *image.RGBA {
-	f := s.cards.row
-	ch := f.lineH + 16
-	cw := f.width(text, true) + 40
+	f := s.cards.verdict
+	ch := s.verdictH()
+	cw := s.cardW()
 	m := spriteMargin
 	img := image.NewRGBA(image.Rect(0, 0, cw+2*m, ch+2*m))
 	p := spritePainter{img}
 	red := s.danger()
-	pill(p, image.Rect(m, m, m+cw, m+ch), float64(ch)/2, mix(s.ui.ChromeBg, red, 0.2), red, 1, 1, 1.5)
-	f.draw(p, text, -1, m+20, f.baseline(m, ch), strongText(s.ui.ChromeBg), 1, true)
+	fill := mix(s.ui.ChromeBg, red, 0.16)
+	x0, y0, x1, y1 := float64(m), float64(m), float64(m+cw), float64(m+ch)
+	for y := m - 1; y <= m+ch; y++ {
+		for x := m - 1; x <= m+cw; x++ {
+			d := roundRectDist(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, verdictR)
+			if cov := clamp01(0.5 - d); cov > 0 {
+				c := fill
+				if x < m+verdictStripe {
+					c = red
+				}
+				p.blend(x, y, c, cov)
+			}
+		}
+	}
+	ink := mix(strongText(s.ui.ChromeBg), red, 0.08)
+	f.draw(p, text, -1, m+verdictPadL, f.baseline(m, ch), ink, 1, true)
 	return img
 }
+
+// verdictH is the verdict block's height.
+func (s *story) verdictH() int { return s.cards.verdict.lineH + 2*verdictPadY }
+
+const (
+	verdictR      = 10.0
+	verdictStripe = 5
+	verdictPadL   = verdictStripe + 24
+	verdictPadR   = 24
+	verdictPadY   = 18
+)
 
 // spriteRect is the pill's own rectangle for a sprite drawn at at.
 func spriteRect(spr *image.RGBA, at image.Point) image.Rectangle {

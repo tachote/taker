@@ -260,3 +260,33 @@ func disk(p painter, cx, cy, r float64, c color.NRGBA, alpha float64) {
 		}
 	}
 }
+
+// sansFace is one weight of a uiFont as a font.Face: the story's sans with
+// its monospace fallback, for code that draws through a face (the band).
+type sansFace struct {
+	f      *uiFont
+	medium bool
+}
+
+func (s sansFace) Close() error { return nil }
+
+func (s sansFace) Glyph(dot fixed.Point26_6, r rune) (image.Rectangle, image.Image, image.Point, fixed.Int26_6, bool) {
+	return s.f.face(r, s.medium).Glyph(dot, r)
+}
+
+func (s sansFace) GlyphBounds(r rune) (fixed.Rectangle26_6, fixed.Int26_6, bool) {
+	return s.f.face(r, s.medium).GlyphBounds(r)
+}
+
+func (s sansFace) GlyphAdvance(r rune) (fixed.Int26_6, bool) {
+	return s.f.face(r, s.medium).GlyphAdvance(r)
+}
+
+func (s sansFace) Kern(r0, r1 rune) fixed.Int26_6 { return 0 }
+
+func (s sansFace) Metrics() font.Metrics {
+	if s.medium {
+		return s.f.med.Metrics()
+	}
+	return s.f.reg.Metrics()
+}

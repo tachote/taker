@@ -13,8 +13,6 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
-
-	customfont "github.com/tachote/taker/font"
 )
 
 // A story is a flow whose steps play out instead of popping in: an HTTP
@@ -59,12 +57,13 @@ const (
 
 const (
 	narrSizePt      = 17.0 // the narrator's sans, ~17px at 1x
-	chipSizePt      = 10.5 // the stage chip
+	chipSizePt      = 12.0 // the stage chip
 	calloutSizePt   = 13.5
 	badgeSizePt     = 10.0 // a mark's letter, a card's stage number
-	bandSizePt      = 13.0 // the band's title, labels and numbers
+	bandSizePt      = 13.0 // the band's labels and numbers
+	bandTitlePt     = 14.0 // the band's title
 	redactSizePt    = 11.0 // the band's redaction badge
-	stampSizePt     = 10.0 // the honesty stamp at the canvas foot
+	stampSizePt     = 11.5 // the honesty stamp at the canvas foot
 	stampPadY       = 7
 	narrPadY        = 20
 	narrPadR        = chromeMargin
@@ -554,6 +553,66 @@ type storyStep struct {
 	// letter0 is the flow-wide letter of the first.
 	pins    []int
 	letter0 int
+	// pulseAt is when each beat's ring plays: at the beat, or once its
+	// marks are on screen if they come later.
+	pulseAt []float64
+	// carry is the box that flies in from the step before; it waits at
+	// its place until the row it is in is shown.
+	carry *carry
+}
+
+// pulseTimes is when each beat's ring may play: its start, or the first
+// moment after it that every panel its marks are in shows them (+Inf when
+// none in its span does). A ring never circles a box that is not there.
+func (s *story) pulseTimes(st *storyStep) []float64 {
+	out := make([]float64, len(st.Beats))
+	for b := range out {
+		out[b] = st.beatAt[b]
+		need := st.markPanels(b)
+		if need == 0 || st.Animate == AnimNone || math.IsInf(out[b], 0) {
+			continue
+		}
+		// Marks that never show in the beat get no ring at all.
+		_, end := st.beatSpan(b)
+		at := math.Inf(1)
+		for t := out[b]; t < end; t += s.tick {
+			if st.marksAt(t)&need == need {
+				at = t
+				break
+			}
+		}
+		out[b] = at
+	}
+	return out
+}
+
+// markPanels is the panels (as bits) the marks beat b points at are in.
+func (st *storyStep) markPanels(b int) uint8 {
+	reg := st.region(b)
+	var need uint8
+	if st.Geo == nil || reg.Empty() {
+		return 0
+	}
+	for _, m := range st.Geo.Marks {
+		if m.Rect.Overlaps(reg) && m.Panel < 8 {
+			need |= 1 << m.Panel
+		}
+	}
+	return need
+}
+
+// marksAt is the panels whose marks are up at step time t.
+func (st *storyStep) marksAt(t float64) uint8 {
+	for _, ph := range st.phases {
+		if t >= ph.start && t < ph.start+ph.dur {
+			mt := t - ph.start
+			if !ph.live {
+				mt = math.Min(mt, ph.anim)
+			}
+			return ph.motion(mt).marks
+		}
+	}
+	return 0xff
 }
 
 // letter is the letter of pinnable mark j (from 0).
@@ -613,6 +672,8 @@ type story struct {
 	speed  float64
 	titleX int
 	title  string
+	titleF *uiFont
+	cardBG *image.NRGBA // the cards' surface, made once
 	// tick and progMS are how often a moving and a still moment are
 	// sampled; fps, for a video, sets the frame count of a transition.
 	tick, progMS, fps float64
@@ -645,12 +706,17 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	n := len(s.steps)
 	var prevLast *image.NRGBA
 	if s.cfg.Intro != nil {
-		clock += s.playCard(sink, buf, s.cfg.Intro, false, clock)
+		clock += s.playCard(sink, buf, s.cfg.Intro, false, clock, 0)
 		prevLast = cloneNRGBA(buf)
 	}
 	for i, st := range s.steps {
 		if i > 0 {
+			// The box that flies in is drawn by the flight, not faded in
+			// at its place before it lands.
+			c := st.carry
+			st.carry = nil
 			first := s.firstFrame(st)
+			st.carry = c
 			clock += s.transition(sink, prevLast, first, s.lastStage(i-1), s.stage[i], s.steps[i-1], st, 1)
 		} else if prevLast != nil {
 			clock += s.transition(sink, prevLast, s.firstFrame(st), -1, 0, nil, st, 1)
@@ -691,8 +757,9 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	last, lastPos, lastStep := prevLast, s.lastStage(n-1), s.steps[n-1]
 	if s.cfg.Outro != nil {
 		total := s.lastStage(n-1) + 1
-		clock += s.transition(sink, prevLast, s.cardFrame(s.cfg.Outro, true, 0), lastPos, total, lastStep, nil, 1)
-		clock += s.playCard(sink, buf, s.cfg.Outro, true, clock)
+		took, t0 := s.cardIn(sink, prevLast, s.cfg.Outro, true, lastPos, total, lastStep)
+		clock += took
+		clock += s.playCard(sink, buf, s.cfg.Outro, true, clock, t0)
 		last, lastPos, lastStep = cloneNRGBA(buf), total, nil
 	}
 	// A GIF loops back to the start; a video ends on the last scene.
@@ -768,12 +835,19 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		tick: storyTickMS, progMS: storyProgMS}
 	s.f = &flow{cfg: &FlowConfig{Transition: cfg.Transition}, lay: FlowLayout{Width: lay.Width, Height: lay.Height, BandH: flowBandH},
 		ui: theme.UI, m: bm, pal: newStepperPalette(theme.UI)}
+	// A stage not reached yet still reads at the band's size.
+	s.f.pal.muted = mix(s.f.pal.muted, s.f.pal.done, 0.3)
 	// The title takes the band's left edge; the stepper centres in the rest.
 	off := 0
 	if t := strings.TrimSpace(cfg.Title); t != "" {
-		s.title = ellipsizeRight(bm.uiFace, t, lay.Width*9/25)
+		tf, err := bandTitleFont()
+		if err != nil {
+			return nil, err
+		}
+		s.titleF = tf
+		s.title = ellipsizeRight(sansFace{f: tf, medium: true}, t, lay.Width*9/25)
 		s.titleX = flowPadX
-		off = s.titleX + textWidth(bm.uiFace, s.title) + 2*flowConnGap
+		off = s.titleX + tf.width(s.title, true) + 2*flowConnGap
 	}
 	// The redaction badge takes the band's right end.
 	badgeW := 0
@@ -856,6 +930,9 @@ func newStory(cfg *StoryConfig) (*story, error) {
 				return nil, err
 			}
 		}
+	}
+	for i := 1; i < len(s.steps); i++ {
+		s.steps[i].carry = findCarry(s.steps[i-1], s.steps[i])
 	}
 	s.climax = s.planClimax()
 	return s, nil
@@ -995,6 +1072,7 @@ func (s *story) plan(st *storyStep, last bool) error {
 	}
 	st.phases = phases
 	st.dur = t
+	st.pulseAt = s.pulseTimes(st)
 	st.switchAt = t
 	for _, ph := range phases {
 		if st.phaseStage(ph) == 1 {
@@ -1632,12 +1710,16 @@ func (s *story) bandImage(i int, k int8) *image.NRGBA {
 	return img
 }
 
-func (s *story) drawTitle(img *image.NRGBA) {
-	if s.title == "" {
+func (s *story) drawTitle(img *image.NRGBA) { s.drawTitleA(img, 1) }
+
+// drawTitleA draws the band's title at opacity a.
+func (s *story) drawTitleA(img *image.NRGBA, a float64) {
+	if s.title == "" || a <= 0 {
 		return
 	}
-	base := s.f.m.baselineUI(0, flowBandH-flowTrackH)
-	drawStringBold(img, s.f.m.uiFace, s.title, s.titleX, base, s.f.pal.done)
+	f := s.titleF
+	base := f.baseline(0, flowBandH-flowTrackH)
+	f.draw(imgPainter{img}, s.title, -1, s.titleX, base, mix(s.f.pal.done, s.f.pal.bright, 0.5), a, true)
 }
 
 // transition walks from frame a (step ia's last) to frame b (step ib's
@@ -1650,7 +1732,10 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 	case TransitionFade:
 		// Every frame of a fade is a whole new GIF frame: a story, which
 		// fades up to three times more than a plain flow, takes fewer.
-		frames, ms = storyFadeFrames, flowFadeMS
+		frames, ms = storyFadeFrames, storyFadeMS
+		if s.carries(sa, sb, dir) {
+			frames, ms = storyFadeFrames+3, carryMS
+		}
 	case TransitionSlide:
 		frames, ms = flowSlideFrames, flowSlideMS
 	default:
@@ -1665,14 +1750,24 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 		return &image.NRGBA{Pix: img.Pix[flowBandH*img.Stride:], Stride: img.Stride,
 			Rect: image.Rect(0, 0, s.lay.Width, s.lay.Height-flowBandH)}
 	}
+	var fade *fader
+	if s.cfg.Transition == TransitionFade {
+		fade = newFader(below(a), below(b))
+	}
 	total := 0.0
 	for k := 1; k < frames; k++ {
 		e := easeInOut(float64(k) / float64(frames))
 		var content *image.NRGBA
-		if s.cfg.Transition == TransitionFade {
-			// The next stage fades in as it rises into place.
-			e = easeOut(float64(k) / float64(frames))
-			content = riseContent(below(a), below(b), e, int(math.Round(storyRisePx*(1-e))))
+		if fade != nil {
+			// Between two steps the panes stay put and only what changes
+			// fades; a card gives way with the next scene rising in.
+			u := float64(k) / float64(frames)
+			e = easeOut(u)
+			rise := 0
+			if sa == nil || sb == nil {
+				rise = int(math.Round(storyRisePx * (1 - easeOut(clamp01(2*u-1)))))
+			}
+			content = fade.at(u, rise)
 		} else {
 			content = slideContent(below(a), below(b), int(math.Round(e*float64(s.lay.Width))), dir)
 		}
@@ -1682,14 +1777,27 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 		} else {
 			fr = s.f.frame(float64(ia)+(float64(ib)-float64(ia))*e, content)
 		}
-		s.drawTitle(fr)
+		// The intro card has no title in the band: its own is larger.
+		switch {
+		case sa == nil && ia < 0:
+			s.drawTitleA(fr, e)
+		case sb == nil && ib < 0:
+			s.drawTitleA(fr, 1-e)
+		default:
+			s.drawTitle(fr)
+		}
 		s.drawStamp(fr)
+		if s.carries(sa, sb, dir) {
+			s.drawCarry(fr, sa, sb, float64(k)/float64(frames))
+		}
+		// One badge leaves before the other comes: two lines of text in
+		// one place never read.
 		if sa != nil {
-			s.drawRedactBadge(fr, sa, 1-e)
+			s.drawRedactBadge(fr, sa, 1-clamp01(2*e))
 		}
 		step := -1
 		if sb != nil {
-			s.drawRedactBadge(fr, sb, e)
+			s.drawRedactBadge(fr, sb, clamp01(2*e-1))
 			step = sb.idx
 		}
 		if s.cfg.observe != nil {
@@ -1701,17 +1809,75 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 	return total
 }
 
-// storyRisePx is how far below its place the next stage starts a fade.
-const storyRisePx = 24
+// carries says whether the walk from sa to sb flies a box over.
+func (s *story) carries(sa, sb *storyStep, dir int) bool {
+	return s.cfg.Transition == TransitionFade && dir > 0 && sa != nil && sb != nil && sb.carry != nil && sb.idx == sa.idx+1
+}
 
-// riseContent is a crossfade at t from a to b drawn rise px lower, its
-// first row repeated above it: the surface every render starts with.
-func riseContent(a, b *image.NRGBA, t float64, rise int) *image.NRGBA {
+// storyRisePx is how far below its place a scene after a card starts.
+// storyFadeMS is a fade between scenes: the old words out, then the new in.
+const (
+	storyRisePx = 24
+	storyFadeMS = 440
+)
+
+// fader fades a into b without ever drawing text over text. A pixel the
+// two share stays as it is; one they differ in goes from a to its row's
+// surface — the colour most of b's row has — over the first half, then
+// from there to b over the second. The old words leave, the new arrive:
+// at no moment are both half there.
+type fader struct {
+	a, b *image.NRGBA
+	bg   [][4]byte // per row of b
+}
+
+func newFader(a, b *image.NRGBA) *fader {
+	f := &fader{a: a, b: b, bg: make([][4]byte, b.Rect.Dy())}
+	row := b.Rect.Dx() * 4
+	count := map[[4]byte]int{}
+	for y := range f.bg {
+		clear(count)
+		px := b.Pix[y*b.Stride : y*b.Stride+row]
+		best, n := [4]byte{}, 0
+		for i := 0; i < len(px); i += 4 {
+			c := [4]byte(px[i : i+4])
+			count[c]++
+			if count[c] > n {
+				best, n = c, count[c]
+			}
+		}
+		f.bg[y] = best
+	}
+	return f
+}
+
+// at is the fade at u (0..1), b drawn rise px below its place with its
+// first row repeated above it.
+func (f *fader) at(u float64, rise int) *image.NRGBA {
+	a, b := f.a, f.b
 	out := image.NewNRGBA(a.Rect)
 	row := a.Rect.Dx() * 4
+	out1 := uint32(math.Round(easeIn(clamp01(u/0.5)) * 256))
+	in := uint32(math.Round(easeOut(clamp01((u-0.5)/0.5)) * 256))
 	for y := 0; y < a.Rect.Dy(); y++ {
 		by := max(y-rise, 0)
-		blend(out.Pix[y*out.Stride:y*out.Stride+row], a.Pix[y*a.Stride:y*a.Stride+row], b.Pix[by*b.Stride:by*b.Stride+row], t)
+		o := out.Pix[y*out.Stride : y*out.Stride+row]
+		ar := a.Pix[y*a.Stride : y*a.Stride+row]
+		br := b.Pix[by*b.Stride : by*b.Stride+row]
+		bg := f.bg[by]
+		for i := 0; i < row; i += 4 {
+			if [4]byte(ar[i:i+4]) == [4]byte(br[i:i+4]) {
+				copy(o[i:i+4], ar[i:i+4])
+				continue
+			}
+			for c := 0; c < 4; c++ {
+				if u < 0.5 {
+					o[i+c] = uint8((uint32(ar[i+c])*(256-out1) + uint32(bg[c])*out1 + 128) >> 8)
+				} else {
+					o[i+c] = uint8((uint32(bg[c])*(256-in) + uint32(br[i+c])*in + 128) >> 8)
+				}
+			}
+		}
 	}
 	return out
 }
@@ -1951,6 +2117,14 @@ func (s *story) drawRipple(o overlay, st *storyStep, panel int, k float64) {
 }
 
 func easeOut(t float64) float64 { return 1 - (1-t)*(1-t) }
+func easeIn(t float64) float64  { return t * t }
+
+// easeOutQuart is a ripple's growth: fast out, a long soft end.
+func easeOutQuart(t float64) float64 { u := 1 - t; return 1 - u*u*u*u }
+
+// easeOutCubic lands softer than easeOut: an entrance that arrives quickly
+// and settles.
+func easeOutCubic(t float64) float64 { u := 1 - t; return 1 - u*u*u }
 
 // ringRect strokes a rounded rectangle grown by g around r, anti-aliased.
 func ringRect(o overlay, r image.Rectangle, g, w, radius float64, c color.NRGBA, alpha float64) {
@@ -2276,9 +2450,11 @@ func diskOverlay(o overlay, cx, cy, r float64, c color.NRGBA, alpha float64) {
 func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c contentState, full bool) {
 	top := flowBandH + s.lay.ContentH
 	ui := s.ui
-	bg := ui.TabBarBg
+	bg := s.narrBg()
 	fillRect(buf, image.Rect(0, top, s.lay.Width, s.lay.Height-s.lay.FootH), bg)
 	fillRect(buf, image.Rect(0, top, s.lay.Width, top+1), ui.TabBorder)
+	// A stripe at the card's left edge: the narrator's voice.
+	fillRect(buf, image.Rect(0, top+1, narrStripe, s.lay.Height-s.lay.FootH), ui.TabAccent)
 	p := imgPainter{buf}
 	f := s.fonts
 	lineTop := top + narrPadY
@@ -2299,8 +2475,8 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2
 	cr := image.Rect(chromeMargin, cy, chromeMargin+f.chip.width(chip, true)+2*chipPadX, cy+ch)
-	pill(p, cr, float64(ch)/2, mix(bg, ui.TabAccent, 0.18), ui.TabAccent, 1, 0.85, 1.5)
-	f.chip.draw(p, chip, -1, cr.Min.X+chipPadX, f.chip.baseline(cr.Min.Y, ch), strongText(bg), 1, true)
+	pill(p, cr, float64(ch)/2, mix(bg, ui.TabAccent, 0.24), ui.TabAccent, 1, 0, 1.5)
+	f.chip.draw(p, chip, -1, cr.Min.X+chipPadX, f.chip.baseline(cr.Min.Y, ch), mix(strongText(bg), ui.TabAccent, 0.12), 1, true)
 	if n.beat < 0 {
 		return
 	}
@@ -2352,6 +2528,13 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		}
 	}
 }
+
+// narrBg is the narration card's surface: between the evidence's surface
+// and the band's, so the card, the band and the stamp read as three things.
+func (s *story) narrBg() color.NRGBA { return mix(s.ui.ChromeBg, s.ui.TabBarBg, 0.55) }
+
+// narrStripe is the width of the accent stripe at the narration card's left.
+const narrStripe = 4
 
 // mutedBeatA is how strong a past stage's beat is drawn while the next
 // stage has said nothing yet.
@@ -2420,24 +2603,33 @@ func (s *story) drawStamp(img *image.NRGBA) {
 	fillRect(img, image.Rect(0, y0, s.lay.Width, y1), bg)
 	fillRect(img, image.Rect(0, y0, s.lay.Width, y0+1), s.ui.TabBorder)
 	f := s.fonts.stamp
-	fg := mix(strongText(bg), bg, 0.45)
 	x := s.lay.Width - chromeMargin - f.width(s.cfg.Stamp, false)
-	f.draw(imgPainter{img}, s.cfg.Stamp, -1, x, f.baseline(y0, s.lay.FootH), fg, 1, false)
+	f.draw(imgPainter{img}, s.cfg.Stamp, -1, x, f.baseline(y0, s.lay.FootH), s.stampInk(), 1, false)
 }
 
-// bandMetricsFor is the metrics a story's band draws with: the UI face at
-// bandSizePt, legible on a canvas shown at half its width.
+// stampInk is the stamp's muted colour.
+func (s *story) stampInk() color.NRGBA {
+	bg := s.ui.TabBarBg
+	return mix(strongText(bg), bg, 0.35)
+}
+
+// bandMetricsFor is the metrics a story's band draws with: the story's
+// sans at bandSizePt, legible on a canvas shown at half its width. The
+// band is the narrator's chrome, not evidence: it is not set in the code
+// face.
 var bandMetricsFor = sync.OnceValues(func() (*metrics, error) {
 	m, err := metricsFor()
 	if err != nil {
 		return nil, err
 	}
-	face, err := customfont.LoadFace(bandSizePt, fontDPI)
+	f, err := uiFontFor(bandSizePt)
 	if err != nil {
 		return nil, fmt.Errorf("load the band font: %w", err)
 	}
 	bm := *m
-	fm := face.Metrics()
-	bm.uiFace, bm.uiAscent, bm.uiDescent = newCachedFace(face), fm.Ascent.Ceil(), fm.Descent.Ceil()
+	bm.uiFace, bm.uiAscent, bm.uiDescent = sansFace{f: f}, f.ascent, f.descent
 	return &bm, nil
 })
+
+// bandTitleFont is the band's title: the sans, medium, a size up.
+var bandTitleFont = sync.OnceValues(func() (*uiFont, error) { return uiFontFor(bandTitlePt) })

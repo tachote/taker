@@ -511,7 +511,7 @@ func TestStoryPacing(t *testing.T) {
 		card StoryCard
 		want float64
 	}{
-		{StoryCard{Title: "Token"}, 1800},
+		{StoryCard{Title: "Token"}, 1500},
 		{StoryCard{Title: "A title", Summary: "eleven more words in a summary of it, then four more"}, 700 + 110*13},
 		{StoryCard{Title: strings.Repeat("w ", 40)}, 2500},
 	} {
