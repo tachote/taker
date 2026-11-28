@@ -297,3 +297,21 @@ func TestCaptionSplitSecretPNG(t *testing.T) {
 	}
 	noSecret(t, stdout+stderr+string(png), "ZQSECRET", "AAA111")
 }
+
+// Audit t5: a message that quotes a needle with %q escapes it, and the
+// escaped form (pa\"ss4242) is not the needle the scrub looked for.
+func TestQuotedNeedleIsScrubbed(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.txt": "line one\nline two\n"})
+	code, _, stderr, all := auditRun(t, dir, obj{
+		"redact": []any{`pa"ss4242`, "ZQéTéSECRET"},
+		"steps":  []any{obj{"kind": "snap", "file": "a.txt", "mark": []any{"line", `key=pa"ss4242`, "v=ZQéTéSECRET"}}},
+	})
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !strings.Contains(all, "matched nothing") {
+		t.Fatalf("no message names the unmatched mark:\n%s", all)
+	}
+	noSecret(t, all, "ss4242", "T\u00e9SECRET", `T\u00e9SECRET`, `T\\u00e9SECRET`)
+}

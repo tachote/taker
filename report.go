@@ -323,6 +323,15 @@ func (r *reporter) setSecretsAll(secrets, literals []string) {
 	for _, sec := range secrets {
 		add(sec)
 	}
+	// A message that quotes a needle with %q carries it escaped: pa"ss
+	// prints as pa\"ss, which the needle itself no longer matches.
+	for _, sec := range secrets {
+		for _, q := range []string{strconv.Quote(sec), strconv.QuoteToASCII(sec)} {
+			if q = q[1 : len(q)-1]; q != sec {
+				add(q)
+			}
+		}
+	}
 	for _, sec := range literals {
 		for _, part := range strings.FieldsFunc(sec, func(r rune) bool {
 			return strings.ContainsRune("-:=,/.; \t", r)
