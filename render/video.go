@@ -109,6 +109,7 @@ type StoryVideo struct {
 // ends (Beat -1: a step without narration, as it ends).
 type Keyframe struct {
 	Step, Beat int
+	Card       string // "intro" or "outro" for a card (Step and Beat -1)
 	AtMS       int
 	Image      *image.NRGBA
 }

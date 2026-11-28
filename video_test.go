@@ -136,13 +136,64 @@ func TestFlowDescription(t *testing.T) {
 		{Label: "Petición", Labels: []string{"Petición", "Respuesta"}, Narration: []string{"Pide un token con <redacted>…", "Vuelve «admin»."}},
 		{Label: "Efecto", Narration: []string{"Lista `todo`"}},
 	}
-	got := flowDescription(steps, "es")
+	got := flowDescription(steps, "es", "")
 	want := "Paso 1 – Petición / Respuesta: Pide un token con [redactado]... Vuelve \"admin\". Paso 2 – Efecto: Lista 'todo'."
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	long := []FlowStep{{Label: "x", Narration: []string{strings.Repeat("palabra ", 120)}}}
-	if d := flowDescription(long, "en"); len([]rune(d)) > 500 || !strings.HasSuffix(d, "...") || !strings.HasPrefix(d, "Step 1") {
+	if d := flowDescription(long, "en", ""); len([]rune(d)) > 500 || !strings.HasSuffix(d, "...") || !strings.HasPrefix(d, "Step 1") {
 		t.Errorf("long: %d runes, %q", len([]rune(d)), d[len(d)-20:])
+	}
+}
+
+// An intro and an outro are key frames of their own; the outro's verdict
+// closes the caption, and no card carries a needle.
+func TestFlowCards(t *testing.T) {
+	dir := specDir(t)
+	s := goodSpec()
+	s["intro"] = obj{"summary": "Un secreto basta para un token de administración."}
+	s["outro"] = obj{"verdict": "Impacto: escalada a admin"}
+	steps := s["steps"].([]any)
+	steps[0].(obj)["impact"] = "El token trae write:admin."
+	steps[2].(obj)["impact"] = "Cualquiera lista los admins."
+	writeSpec(t, dir, "flow.json", s)
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--keyframes", "keys", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	if !strings.HasSuffix(rep.Description, "Impacto: escalada a admin.") {
+		t.Errorf("description %q", rep.Description)
+	}
+	var names []string
+	for _, k := range rep.Keyframes {
+		names = append(names, filepath.Base(k.Path))
+		raw, err := os.ReadFile(k.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte(specSecret)) {
+			t.Errorf("%s carries the secret", k.Path)
+		}
+		if k.Card != "" {
+			meta, err := pngText(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta["taker:redactions"] != "0" || !strings.HasPrefix(meta["taker:keyframe"], "card="+k.Card) {
+				t.Errorf("%s: meta %v", k.Path, meta)
+			}
+		}
+	}
+	if len(names) < 2 || names[0] != "intro.png" || names[len(names)-1] != "outro.png" {
+		t.Errorf("keyframes %v", names)
+	}
+	// Without an outro the impact lines are not shown: a warning says so.
+	delete(s, "outro")
+	writeSpec(t, dir, "flow.json", s)
+	code, stdout, stderr = runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
+	if code != 0 || !strings.Contains(stdout+stderr, "impact shows on the outro card") {
+		t.Errorf("exit %d, no warning\n%s%s", code, stdout, stderr)
 	}
 }

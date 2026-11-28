@@ -1,0 +1,282 @@
+package render
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"unicode/utf8"
+)
+
+// A story can open on a title card — the title, a one-line summary, the
+// stages it walks — and close on a recap: each stage with what it showed,
+// and a verdict. Cards hold only the spec's own words, already checked to
+// carry no secret; no evidence is drawn on them.
+
+// StoryCard is an intro or an outro.
+type StoryCard struct {
+	Title   string      // intro: the flow's title
+	Summary string      // intro: one line under the title
+	Stages  []CardStage // every stage, in order
+	Verdict string      // outro: a chip under the recap
+	Lang    string
+}
+
+// CardStage is a stage as a card lists it.
+type CardStage struct{ Label, Impact string }
+
+// CardError is card text that does not fit.
+type CardError struct {
+	Outro bool
+	Field string // "summary", "impact", "verdict", "title"
+	Stage int    // for an impact
+	Max   int    // pixels
+}
+
+func (e *CardError) Error() string {
+	return fmt.Sprintf("the %s is wider than the card's %d px", e.Field, e.Max)
+}
+
+const (
+	cardTitlePt   = 26.0
+	cardSummaryPt = 16.0
+	cardRowPt     = 15.0
+	cardKickerPt  = 11.0
+	cardMaxW      = 1240
+	cardIntroMS   = 1800.0
+	cardOutroMS   = 3200.0
+	cardStagger   = 110.0 // between the elements' entrances
+	cardFadeMS    = 300.0
+)
+
+type cardFonts struct{ title, summary, row, kicker, chip *uiFont }
+
+func loadCardFonts() (*cardFonts, error) {
+	var f cardFonts
+	for _, x := range []struct {
+		dst **uiFont
+		pt  float64
+	}{{&f.title, cardTitlePt}, {&f.summary, cardSummaryPt}, {&f.row, cardRowPt}, {&f.kicker, cardKickerPt}, {&f.chip, chipSizePt + 2}} {
+		u, err := uiFontFor(x.pt)
+		if err != nil {
+			return nil, err
+		}
+		*x.dst = u
+	}
+	return &f, nil
+}
+
+// cardW is the column the card's text takes.
+func (s *story) cardW() int { return min(cardMaxW, s.lay.Width-2*96) }
+
+// checkCard refuses card text that would not fit on one line.
+func (s *story) checkCard(c *StoryCard, outro bool) error {
+	f := s.cards
+	w := s.cardW()
+	if !outro {
+		if f.title.width(c.Title, true) > w {
+			return &CardError{Outro: outro, Field: "title", Max: w}
+		}
+		if len(s.summaryLines(c)) > 2 {
+			return &CardError{Outro: outro, Field: "summary", Max: w}
+		}
+		return nil
+	}
+	lw := s.cardLabelW(c)
+	for i, st := range c.Stages {
+		if f.row.width(st.Impact, false) > w-lw {
+			return &CardError{Outro: outro, Field: "impact", Stage: i, Max: w - lw}
+		}
+	}
+	if f.chip.width(c.Verdict, true)+40 > w {
+		return &CardError{Outro: outro, Field: "verdict", Max: w - 40}
+	}
+	return nil
+}
+
+// summaryLines is the intro's summary wrapped to the card: two at most.
+func (s *story) summaryLines(c *StoryCard) []string {
+	if c.Summary == "" {
+		return nil
+	}
+	f := s.cards.summary
+	return wrapBy(c.Summary, s.cardW(), func(t string) int { return f.width(t, false) }, f.runeW(' ', false))
+}
+
+// cardLabelW is the outro's label column: badge, the widest label, a gap.
+func (s *story) cardLabelW(c *StoryCard) int {
+	lw := 0
+	for _, st := range c.Stages {
+		lw = max(lw, s.cards.row.width(st.Label, true))
+	}
+	return 44 + lw + 36
+}
+
+// cardMS is how long a card stays: the intro briefly, the outro long
+// enough to read.
+func (s *story) cardMS(c *StoryCard, outro bool) float64 {
+	if !outro {
+		return cardIntroMS / s.speed
+	}
+	chars := utf8.RuneCountInString(c.Verdict)
+	for _, st := range c.Stages {
+		chars += utf8.RuneCountInString(st.Impact)
+	}
+	return math.Min(9000, cardOutroMS+28*float64(chars)) / s.speed
+}
+
+// cardFrame draws the card t ms after it starts.
+func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
+	pos := -1.0
+	if outro {
+		pos = float64(s.lastStage(len(s.steps)-1) + 1)
+	}
+	s.f.drawBand(img, pos)
+	s.drawTitle(img)
+	fillRect(img, image.Rect(0, flowBandH, s.lay.Width, s.lay.Height), s.ui.ChromeBg)
+	p := imgPainter{img}
+	// Element i fades and rises in, cardStagger after the one before.
+	el := 0
+	alpha := func() (float64, int) {
+		k := clamp01((t*s.speed - float64(el)*cardStagger) / cardFadeMS)
+		el++
+		e := easeInOut(k)
+		return e, int(math.Round((1 - e) * 10))
+	}
+	f := s.cards
+	ui := s.ui
+	fg := strongText(ui.ChromeBg)
+	muted := mix(fg, ui.ChromeBg, 0.38)
+	acc := ui.TabAccent
+	red := s.steps[0].Theme.UI.HighlightBorder
+	w := s.cardW()
+	x0 := (s.lay.Width - w) / 2
+	top, bottom := flowBandH, s.lay.Height
+	kicker := map[bool]string{false: "Recorrido", true: "Resumen"}
+	if c.Lang != "es" {
+		kicker = map[bool]string{false: "Walkthrough", true: "Recap"}
+	}
+	// Measure, then centre the block in the canvas below the band.
+	var h int
+	gap := 22
+	if !outro {
+		h = f.kicker.lineH + 10 + f.title.lineH
+		h += len(s.summaryLines(c)) * f.summary.lineH
+		if c.Summary != "" {
+			h += 8
+		}
+		h += gap + 16 + f.row.lineH + 12
+	} else {
+		h = f.kicker.lineH + 14 + len(c.Stages)*(f.row.lineH+14)
+		if c.Verdict != "" {
+			h += gap + f.chip.lineH + 16
+		}
+	}
+	y := top + max(24, (bottom-top-h)/2)
+	a, dy := alpha()
+	f.kicker.draw(p, kicker[outro], -1, x0, f.kicker.baseline(y+dy, f.kicker.lineH), acc, a, true)
+	y += f.kicker.lineH + 10
+	if !outro {
+		a, dy = alpha()
+		f.title.draw(p, c.Title, -1, x0, f.title.baseline(y+dy, f.title.lineH), fg, a, true)
+		y += f.title.lineH
+		if lines := s.summaryLines(c); len(lines) > 0 {
+			a, dy = alpha()
+			y += 8
+			for _, l := range lines {
+				f.summary.draw(p, l, -1, x0, f.summary.baseline(y+dy, f.summary.lineH), muted, a, false)
+				y += f.summary.lineH
+			}
+		}
+		y += gap + 16
+		// The stages in a row, wrapping when the row is full.
+		x := x0
+		rh := f.row.lineH + 12
+		for i, st := range c.Stages {
+			bw := f.row.width(st.Label, true) + 2*16 + 30
+			if x > x0 && x+bw > x0+w {
+				x, y = x0, y+rh+12
+			}
+			a, dy = alpha()
+			r := image.Rect(x, y+dy, x+bw, y+dy+rh)
+			pill(p, r, float64(rh)/2, mix(ui.ChromeBg, acc, 0.14), mix(ui.ChromeBg, acc, 0.6), a, a, 1.2)
+			s.drawBadge(p, float64(x+16+9), float64(r.Min.Y)+float64(rh)/2, 10, i+1, acc, a)
+			f.row.draw(p, st.Label, -1, x+16+26, f.row.baseline(r.Min.Y, rh), fg, a, true)
+			x += bw
+			if i < len(c.Stages)-1 {
+				// An arrow to the next stage.
+				ax, ay := float64(x+10), float64(r.Min.Y)+float64(rh)/2
+				for xx := int(ax); xx < int(ax)+16; xx++ {
+					p.blend(xx, int(ay), muted, a)
+				}
+				for d := 0; d < 5; d++ {
+					p.blend(int(ax)+15-d, int(ay)-d, muted, a)
+					p.blend(int(ax)+15-d, int(ay)+d, muted, a)
+				}
+				x += 36
+			}
+		}
+		return img
+	}
+	lw := s.cardLabelW(c)
+	for i, st := range c.Stages {
+		a, dy = alpha()
+		rh := f.row.lineH
+		cy := float64(y+dy) + float64(rh)/2
+		s.drawBadge(p, float64(x0+12), cy, 11, i+1, acc, a)
+		f.row.draw(p, st.Label, -1, x0+44, f.row.baseline(y+dy, rh), fg, a, true)
+		if st.Impact != "" {
+			f.row.draw(p, st.Impact, -1, x0+lw, f.row.baseline(y+dy, rh), muted, a, false)
+		}
+		y += rh + 14
+		if i < len(c.Stages)-1 {
+			// A hairline between rows.
+			for xx := x0; xx < x0+w; xx++ {
+				p.blend(xx, y-7, ui.TabBorder, 0.6*a)
+			}
+		}
+	}
+	if c.Verdict != "" {
+		a, dy = alpha()
+		y += gap
+		ch := f.chip.lineH + 16
+		cw := f.chip.width(c.Verdict, true) + 40
+		r := image.Rect(x0, y+dy, x0+cw, y+dy+ch)
+		pill(p, r, float64(ch)/2, mix(ui.ChromeBg, red, 0.2), red, a, a, 1.5)
+		f.chip.draw(p, c.Verdict, -1, x0+20, f.chip.baseline(r.Min.Y, ch), fg, a, true)
+	}
+	return img
+}
+
+// playCard shows a card, its elements easing in, and returns how long it
+// stayed. Its settled frame is a key frame.
+func (s *story) playCard(sink storySink, buf *image.NRGBA, c *StoryCard, outro bool, clock float64) float64 {
+	dur := s.cardMS(c, outro)
+	n := len(c.Stages) + 4
+	settle := (float64(n)*cardStagger + cardFadeMS) / s.speed
+	t := 0.0
+	first := true
+	for t < dur-1e-6 {
+		dt := s.tick
+		if t >= settle {
+			dt = dur - t
+		}
+		dt = math.Min(dt, dur-t)
+		fr := s.cardFrame(c, outro, t)
+		copy(buf.Pix, fr.Pix)
+		if s.cfg.observe != nil {
+			s.cfg.observe(buf, nil, frameInfo{step: -1, transition: true})
+		}
+		sink.frame(buf, dt, first)
+		first = false
+		t += dt
+	}
+	if s.cfg.Keyframes {
+		name := "intro"
+		if outro {
+			name = "outro"
+		}
+		s.keys = append(s.keys, Keyframe{Step: -1, Beat: -1, Card: name, AtMS: int(math.Round(clock + dur)), Image: cloneNRGBA(buf)})
+	}
+	return dur
+}

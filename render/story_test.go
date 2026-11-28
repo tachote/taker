@@ -83,11 +83,16 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 		}
 		steps[i].BeatFX = fx
 	}
-	frames, overlays := 0, 0
+	frames, overlays, cardFrames := 0, 0, 0
 	seen := map[int]bool{}
-	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Speed: 4, HoldMS: 300, LastHoldMS: 300}
+	cards := []CardStage{{Label: "Request", Impact: "write:admin"}, {Label: "Code"}, {Label: "Effect", Impact: "admins listed"}}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Speed: 4, HoldMS: 300, LastHoldMS: 300,
+		Intro: &StoryCard{Title: "Token", Summary: "A summary.", Stages: cards}, Outro: &StoryCard{Stages: cards, Verdict: "Admin"}}
 	lay := StoryLayout{}
 	cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
+		if info.step < 0 {
+			cardFrames++ // a card: the spec's words on chrome, no evidence
+		}
 		if info.transition {
 			return
 		}
@@ -123,7 +128,7 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 	}
 	// The GIF, and the video, which samples every frame.
 	for _, video := range []bool{false, true} {
-		frames, overlays = 0, 0
+		frames, overlays, cardFrames = 0, 0, 0
 		clear(seen)
 		if video {
 			_, err = RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
@@ -133,8 +138,8 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(seen) != len(steps) || frames < 20 || overlays == 0 {
-			t.Fatalf("video %v: checked %d frames over steps %v, %d overlay pixels", video, frames, seen, overlays)
+		if len(seen) != len(steps) || frames < 20 || overlays == 0 || cardFrames < 4 {
+			t.Fatalf("video %v: checked %d frames over steps %v, %d overlay pixels, %d card frames", video, frames, seen, overlays, cardFrames)
 		}
 	}
 }

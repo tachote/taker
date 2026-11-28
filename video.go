@@ -131,7 +131,7 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 // narration says: "Paso 1 – Petición: ... Paso 2 – Efecto: ...". The
 // narration is already scrubbed. Characters upload forms refuse (guillemets,
 // the ellipsis, backticks) are spelled out or dropped.
-func flowDescription(steps []FlowStep, lang string) string {
+func flowDescription(steps []FlowStep, lang, verdict string) string {
 	word := "Step"
 	if lang == "es" {
 		word = "Paso"
@@ -151,6 +151,12 @@ func flowDescription(steps []FlowStep, lang string) string {
 			p += "."
 		}
 		parts = append(parts, p)
+	}
+	if v := strings.TrimSpace(verdict); v != "" {
+		if !strings.HasSuffix(v, ".") {
+			v += "."
+		}
+		parts = append(parts, v)
 	}
 	s := strings.Join(parts, " ")
 	// Angle brackets read as markup to some forms: the box is spelled out.
@@ -185,12 +191,14 @@ func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []F
 	var out []KeyframeReport
 	for _, k := range keys {
 		name := fmt.Sprintf("step%d.png", k.Step+1)
-		if k.Beat >= 0 {
+		if k.Card != "" {
+			name = k.Card + ".png"
+		} else if k.Beat >= 0 {
 			name = fmt.Sprintf("step%d-beat%d.png", k.Step+1, k.Beat+1)
 		}
 		path := filepath.Join(dir, name)
-		red := 0
-		if k.Step < len(steps) && steps[k.Step].Redactions != nil {
+		red := 0 // a card shows no evidence
+		if k.Step >= 0 && k.Step < len(steps) && steps[k.Step].Redactions != nil {
 			red = *steps[k.Step].Redactions
 		}
 		meta := [][2]string{
@@ -202,7 +210,11 @@ func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []F
 			meta = append(meta, [2]string{"taker:command", rep.rep.Command})
 		}
 		meta = append(meta, [2]string{"taker:redactions", strconv.Itoa(red)})
-		meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("step=%d beat=%d at_ms=%d", k.Step+1, k.Beat+1, k.AtMS)})
+		if k.Card != "" {
+			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("card=%s at_ms=%d", k.Card, k.AtMS)})
+		} else {
+			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("step=%d beat=%d at_ms=%d", k.Step+1, k.Beat+1, k.AtMS)})
+		}
 		for _, h := range rep.rep.SHA256 {
 			meta = append(meta, [2]string{"taker:sha256:" + h.Name, h.Sum})
 		}
@@ -217,8 +229,7 @@ func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []F
 		if err != nil {
 			abs = path
 		}
-		beat := k.Beat + 1
-		out = append(out, KeyframeReport{Path: abs, Step: k.Step + 1, Beat: beat, AtMS: k.AtMS, Redactions: red})
+		out = append(out, KeyframeReport{Path: abs, Step: k.Step + 1, Beat: k.Beat + 1, Card: k.Card, AtMS: k.AtMS, Redactions: red})
 	}
 	return out, nil
 }

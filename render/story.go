@@ -157,6 +157,8 @@ type StoryConfig struct {
 	FPS int
 	// Keyframes keeps the frame on screen as each beat ends.
 	Keyframes bool
+	// Intro and Outro are the optional title and recap cards.
+	Intro, Outro *StoryCard
 
 	// observe, in tests, sees every frame before it is quantized, with the
 	// mask of pixels drawn by an overlay.
@@ -426,6 +428,7 @@ type story struct {
 	f      *flow
 	m      *metrics
 	fonts  *storyFonts
+	cards  *cardFonts
 	ui     UIColors
 	steps  []*storyStep
 	stage  []int // the band position each step starts at
@@ -460,10 +463,16 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	clock := 0.0
 	n := len(s.steps)
 	var prevLast *image.NRGBA
+	if s.cfg.Intro != nil {
+		clock += s.playCard(sink, buf, s.cfg.Intro, false, clock)
+		prevLast = cloneNRGBA(buf)
+	}
 	for i, st := range s.steps {
 		if i > 0 {
 			first := s.firstFrame(st)
-			clock += s.transition(sink, prevLast, first, s.steps[i-1], st, 1)
+			clock += s.transition(sink, prevLast, first, s.lastStage(i-1), s.stage[i], s.steps[i-1], st, 1)
+		} else if prevLast != nil {
+			clock += s.transition(sink, prevLast, s.firstFrame(st), -1, 0, nil, st, 1)
 		}
 		tm := StepTiming{StartMS: int(math.Round(clock))}
 		for _, ph := range st.phases {
@@ -477,9 +486,20 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 		tm.EndMS = int(math.Round(clock))
 		timing = append(timing, tm)
 		prevLast = cloneNRGBA(buf)
-		// A GIF loops back to the first step; a video ends on the last.
-		if i == n-1 && s.cfg.Loop == 0 && n > 1 && s.fps == 0 {
-			clock += s.transition(sink, prevLast, s.firstFrame(s.steps[0]), st, s.steps[0], -1)
+	}
+	last, lastPos, lastStep := prevLast, s.lastStage(n-1), s.steps[n-1]
+	if s.cfg.Outro != nil {
+		total := s.lastStage(n-1) + 1
+		clock += s.transition(sink, prevLast, s.cardFrame(s.cfg.Outro, true, 0), lastPos, total, lastStep, nil, 1)
+		clock += s.playCard(sink, buf, s.cfg.Outro, true, clock)
+		last, lastPos, lastStep = cloneNRGBA(buf), total, nil
+	}
+	// A GIF loops back to the start; a video ends on the last scene.
+	if s.cfg.Loop == 0 && (n > 1 || s.cfg.Intro != nil || s.cfg.Outro != nil) && s.fps == 0 {
+		if s.cfg.Intro != nil {
+			clock += s.transition(sink, last, s.cardFrame(s.cfg.Intro, false, 0), lastPos, -1, lastStep, nil, -1)
+		} else {
+			clock += s.transition(sink, last, s.firstFrame(s.steps[0]), lastPos, 0, lastStep, s.steps[0], -1)
 		}
 	}
 	return timing, clock
@@ -564,6 +584,11 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		band.conn[j][1] += off
 	}
 	s.f.band = band
+	if cfg.Intro != nil || cfg.Outro != nil {
+		if s.cards, err = loadCardFonts(); err != nil {
+			return nil, err
+		}
+	}
 	maxW := lay.Width - lay.NarrX - narrPadR
 	for i, cs := range cfg.Steps {
 		st := &storyStep{StoryStep: cs, idx: i, split: len(cs.Labels) == 2}
@@ -585,6 +610,16 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			return nil, err
 		}
 		s.steps = append(s.steps, st)
+	}
+	for _, c := range []struct {
+		card  *StoryCard
+		outro bool
+	}{{cfg.Intro, false}, {cfg.Outro, true}} {
+		if c.card != nil {
+			if err := s.checkCard(c.card, c.outro); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return s, nil
 }
@@ -1228,8 +1263,9 @@ func (s *story) drawTitle(img *image.NRGBA) {
 
 // transition walks from frame a (step ia's last) to frame b (step ib's
 // first) and returns how long it took.
-func (s *story) transition(sink storySink, a, b *image.NRGBA, sa, sb *storyStep, dir int) float64 {
-	ia, ib := s.lastStage(sa.idx), s.stage[sb.idx]
+// ia and ib are the band's positions at either end; sa and sb the steps
+// whose redaction badges fade (nil for a card).
+func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb *storyStep, dir int) float64 {
 	frames, ms := 0, 0
 	switch s.cfg.Transition {
 	case TransitionFade:
@@ -1264,10 +1300,16 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, sa, sb *storyStep,
 			fr = s.f.frame(float64(ia)+(float64(ib)-float64(ia))*e, content)
 		}
 		s.drawTitle(fr)
-		s.drawRedactBadge(fr, sa, 1-e)
-		s.drawRedactBadge(fr, sb, e)
+		if sa != nil {
+			s.drawRedactBadge(fr, sa, 1-e)
+		}
+		step := -1
+		if sb != nil {
+			s.drawRedactBadge(fr, sb, e)
+			step = sb.idx
+		}
 		if s.cfg.observe != nil {
-			s.cfg.observe(fr, nil, frameInfo{step: sb.idx, transition: true, from: a, to: b})
+			s.cfg.observe(fr, nil, frameInfo{step: step, transition: true, from: a, to: b})
 		}
 		sink.frame(fr, delay, false)
 		total += delay

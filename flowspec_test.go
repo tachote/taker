@@ -135,6 +135,28 @@ func TestFlowSpecRefusals(t *testing.T) {
 			`steps[0].say[0].spot: unknown key`},
 		{"callout too long", step(obj{"kind": "term", "file": "session.txt", "mark": "admin", "say": []any{obj{"text": strings.Repeat("palabra ", 60), "style": "callout"}}}), exitUsage,
 			`steps[0].say[0]: wraps to`},
+		{"summary holds a needle", func() obj { s := goodSpec(); s["intro"] = obj{"summary": "Uses " + specSecret}; return s }(), exitUsage,
+			"intro.summary: holds a value that redact or redact_re hides"},
+		{"verdict holds a pattern match", func() obj { s := goodSpec(); s["outro"] = obj{"verdict": "tok_A1B2C3D4E5F6G7H8"}; return s }(), exitUsage,
+			"outro.verdict: holds a value"},
+		{"impact holds a needle", step(obj{"kind": "term", "file": "session.txt", "impact": "Leaks " + specSecret}), exitUsage,
+			"steps[0].impact: holds a value"},
+		{"impact per stage", step(obj{"kind": "term", "file": "session.txt", "impact": []any{"a", "b"}}), exitUsage,
+			"steps[0].impact: takes one line per stage, 1 here, got 2"},
+		{"intro without a title", obj{"intro": true, "steps": []any{obj{"kind": "term", "file": "session.txt"}}}, exitUsage,
+			`intro: the card shows the flow's title; give "title"`},
+		{"unknown card key", func() obj { s := goodSpec(); s["intro"] = obj{"sumary": "x"}; return s }(), exitUsage,
+			`intro.sumary: unknown key (did you mean "summary"?)`},
+		{"card of the wrong type", func() obj { s := goodSpec(); s["outro"] = 3; return s }(), exitUsage,
+			"outro: must be true, false or an object, got a number"},
+		{"impact wider than the card", func() obj {
+			s := goodSpec()
+			s["outro"] = true
+			s["steps"] = []any{obj{"kind": "term", "file": "session.txt", "impact": strings.Repeat("palabra ", 30)}}
+			return s
+		}(), exitUsage, "steps[0].impact: is wider than the card's"},
+		{"verdict wider than the card", func() obj { s := goodSpec(); s["outro"] = obj{"verdict": strings.Repeat("palabra ", 30)}; return s }(), exitUsage,
+			"outro.verdict: is wider than the card's"},
 		{"unknown theme", func() obj { s := goodSpec(); s["theme"] = "nope"; return s }(), exitUsage, `theme: unknown "nope" (valid: `},
 		{"bad hold", func() obj { s := goodSpec(); s["hold"] = 99; return s }(), exitUsage, `hold: must be 0.2 to 60 seconds`},
 		{"bad loop", func() obj { s := goodSpec(); s["loop"] = -1; return s }(), exitUsage, `loop: must be 0 (forever)`},

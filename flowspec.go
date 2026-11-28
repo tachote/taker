@@ -43,6 +43,11 @@ type flowSpec struct {
 	RedactRe   []string
 	Steps      []specStep
 	dir        string
+	// Intro and Outro are the optional title and recap cards.
+	Intro   bool
+	Summary string
+	Outro   bool
+	Verdict string
 }
 
 type specStep struct {
@@ -53,8 +58,9 @@ type specStep struct {
 	Say       []string
 	SayAt     []string // the moment each beat starts at; "" plays it in order
 	SayFX     []render.BeatFX
-	labelsKey bool // the labels came as "labels", not "label"
-	sayList   bool // "say" came as a list: messages index its beats
+	Impact    []string // the outro's line for each stage
+	labelsKey bool     // the labels came as "labels", not "label"
+	sayList   bool     // "say" came as a list: messages index its beats
 	Anim      string
 
 	File, Request, Response string
@@ -89,9 +95,11 @@ func usageAt(at, format string, args ...any) error {
 
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
-		"hold", "last_hold", "loop", "steps"}
+		"hold", "last_hold", "loop", "steps", "intro", "outro"}
+	specIntroKeys  = []string{"summary"}
+	specOutroKeys  = []string{"verdict"}
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
-		"max_marks", "redact", "redact_re", "redact_keep"}
+		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
 		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line"},
 		"http":  {"request", "response", "file", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
@@ -149,6 +157,13 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 	sp.RedactRe = g.strs("redact_re")
 	if g.err != nil {
 		return nil, g.err
+	}
+	var err2 error
+	if sp.Intro, err2 = g.card("intro", specIntroKeys, map[string]*string{"summary": &sp.Summary}); err2 != nil {
+		return nil, err2
+	}
+	if sp.Outro, err2 = g.card("outro", specOutroKeys, map[string]*string{"verdict": &sp.Verdict}); err2 != nil {
+		return nil, err2
 	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
 		return nil, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang)
@@ -268,6 +283,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			return st, usageAt(where, "holds a control or private-use character; the band draws one line")
 		}
 	}
+	st.Impact = g.strs("impact")
 	st.Say, st.SayAt, st.SayFX = g.says("say")
 	_, sayStr := obj["say"].(string)
 	st.sayList = len(st.Say) > 0 && !sayStr
@@ -775,6 +791,8 @@ const exampleSpec = `{
   "loop": 0,
   "redact": ["sk_live_4xT9mK2pQrN8vW1"],
   "redact_re": ["eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+"],
+  "intro": {"summary": "A leaked client secret is enough to get a token scoped for the admin API."},
+  "outro": {"verdict": "Impact: privilege escalation to admin"},
   "steps": [
     {
       "labels": ["Request", "Response"],
@@ -788,8 +806,9 @@ const exampleSpec = `{
       "elapsed_ms": 143,
       "say": [
         "The web client asks for a token with its own client secret.",
-        {"text": "The server answers with a token that carries write:admin.", "at": "marks"}
-      ]
+        {"text": "The server answers with a token that carries write:admin.", "at": "marks", "pin": 2, "style": "callout"}
+      ],
+      "impact": ["The client sends its secret.", "The token carries write:admin unasked."]
     },
     {
       "label": "Code",
@@ -798,7 +817,8 @@ const exampleSpec = `{
       "mark": ["scope = request.form[\"scope\"]"],
       "context": 3,
       "caption": "The granted scope is whatever the client asked for",
-      "say": "The token endpoint copies the requested scope without checking it."
+      "say": "The token endpoint copies the requested scope without checking it.",
+      "impact": "The scope is never checked."
     },
     {
       "label": "Effect",
@@ -806,8 +826,10 @@ const exampleSpec = `{
       "file": "session.txt",
       "mark": ["\"role\": \"admin\""],
       "say": [
-        {"text": "With that token, any client lists every admin account.", "at": "cmd:1"}
-      ]
+        {"text": "With that token, any client lists every admin account.", "at": "cmd:1"},
+        {"text": "Two of the accounts it returns have the admin role.", "at": "hold", "focus": true, "zoom": true}
+      ],
+      "impact": "Any client lists the admin accounts."
     }
   ]
 }
@@ -832,6 +854,10 @@ Top level
   loop        integer           0              times the GIF plays; 0 loops forever
   redact      list of strings   none           literals boxed in every rendered step and in all narration
   redact_re   list of strings   none           regular expressions, the same way
+  intro       true or object    none           a title card before step 1: the title, a summary and the
+                                               stages; needs "title". Object: {"summary": "one or two lines"}
+  outro       true or object    none           a recap card after the last step: each stage with its impact
+                                               line. Object: {"verdict": "a red chip under the recap"}
 
 Every step
   kind        string            inferred       http, term, snap or image (http when request/response is given,
@@ -850,6 +876,8 @@ Every step
   redact_re   list of strings   none           this step's own patterns
   redact_keep integer           0              characters of each redacted value left readable in the image;
                                                narration boxes the whole value
+  impact      string or list    none           what the stage showed, one line for the outro card; one per
+                                               stage on a two-label step (a single line goes with the second)
 
 http
   request     path              none           the raw request
@@ -889,6 +917,21 @@ Moments (the "at" of a beat)
   A plain string beat starts at the next moment that opens a step's part and has no beat yet: the
   request, the response, the first command, the reveal. Beats left over follow, each with its own
   pause. Every beat stays up at least 1.5 s, or 290 ms per word, plus the time to type it.
+
+Beats (a say item as an object)
+  text        string            (required)     what the narration says
+  at          string            next moment    when it starts (see Moments)
+  pin         integer           none           a mark to point at, by number: marks are numbered 1, 2, ... in
+                                               reading order, panes left to right, and an hr/hs/hl highlight
+                                               is a mark; the number shows as a badge on the mark
+  style       string            footer         footer (the narration card, 2 lines) or callout (a bubble beside
+                                               the pinned mark, or beside all the marks; 3 lines)
+  focus       bool              false          dim everything but the pinned mark (or all the marks) while the
+                                               beat plays; a pin, a callout or a zoom dims the same way
+  zoom        bool              false          ease in on the pinned mark (or all the marks) and back out; the
+                                               image is scaled, never rendered again
+  Card text, impact lines and callouts go through the same redaction as narration; a value that
+  redact or redact_re hides is refused on a card, which draws one line and cannot box it.
 
 Never: exec, command, cmd, run, sh or shell. A spec does not run commands.
 `
@@ -935,4 +978,30 @@ func statusOf(response string) string {
 		return ""
 	}
 	return strings.TrimSpace(m[1])
+}
+
+// card reads an optional card key: true, false, or an object with the
+// given string keys (an object turns the card on).
+func (g *getter) card(k string, keys []string, out map[string]*string) (bool, error) {
+	v, ok := g.obj[k]
+	if !ok || v == nil {
+		return false, nil
+	}
+	switch t := v.(type) {
+	case bool:
+		return t, nil
+	case map[string]any:
+		if err := checkKeys(k, t, keys); err != nil {
+			return false, err
+		}
+		sub := &getter{obj: t, at: k}
+		for name, dst := range out {
+			*dst = sub.str(name)
+			if sub.err == nil && strings.ContainsFunc(*dst, func(r rune) bool { return unicode.IsControl(r) || r == render.RedactRune }) {
+				sub.fail(name, "holds a control or private-use character; the card draws one line")
+			}
+		}
+		return true, sub.err
+	}
+	return false, usageAt(k, "must be true, false or an object, got %s", jsonKind(v))
 }

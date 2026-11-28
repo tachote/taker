@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/tachote/taker/render"
 )
@@ -29,6 +30,9 @@ type flowOpts struct {
 	speed      float64
 	title      string
 	lang       string
+	// intro and outro are the spec's cards, nil when it asks for none.
+	intro, outro *render.StoryCard
+	impactAt     []string // each stage's impact key, for messages
 }
 
 // Narration-era defaults: a step's own animation and beats take the time;
@@ -221,6 +225,9 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			}
 		}
 		st.Label = st.Labels[0]
+	}
+	if code := specCards(sp, opts, rep, norm, hides); code != 0 {
+		return code
 	}
 	// The spec is hashed with its needles masked, like every input: the
 	// raw hash would let anyone holding the GIF test guesses at them.
@@ -622,6 +629,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
 		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "",
+		Intro: o.intro, Outro: o.outro,
 	}
 	webm := isWebM(cmd.Output)
 	var (
@@ -658,6 +666,21 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		}
 		renderErr = err
 	}
+	if ce := (*render.CardError)(nil); errors.As(renderErr, &ce) {
+		at := "intro." + ce.Field
+		switch {
+		case ce.Field == "title":
+			at = "title"
+		case ce.Field == "impact":
+			at = fmt.Sprintf("stage %d impact", ce.Stage+1)
+			if ce.Stage < len(o.impactAt) {
+				at = o.impactAt[ce.Stage]
+			}
+		case ce.Outro:
+			at = "outro." + ce.Field
+		}
+		return rep.fail(exitUsage, kindUsage, "%s: is wider than the card's %d px; shorten it", at, ce.Max)
+	}
 	if be := (*render.BeatError)(nil); errors.As(renderErr, &be) {
 		return rep.fail(exitUsage, kindUsage, "%s.at: no moment %q in this step (it has %s)", beatAt(be.Step, be.Beat), be.At, strings.Join(be.Moments, ", "))
 	}
@@ -679,7 +702,11 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	rep.rep.Transition = string(o.transition)
 	rep.rep.Frames = frames
 	rep.rep.DurationMS = duration
-	rep.rep.Description = flowDescription(reports, o.lang)
+	verdict := ""
+	if o.outro != nil {
+		verdict = o.outro.Verdict
+	}
+	rep.rep.Description = flowDescription(reports, o.lang, verdict)
 	kind := "GIF"
 	if webm {
 		kind = "WebM"
@@ -751,4 +778,72 @@ func checkBeatFX(st *specStep, ss *render.StoryStep) error {
 		}
 	}
 	return nil
+}
+
+// specCards checks the intro's and outro's words — drawn as typed, where no
+// box can go, so one that holds a needle is refused like a title — and
+// builds the cards.
+func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) string, hides func(string) bool) int {
+	refuse := func(at string) int {
+		return rep.fail(exitUsage, kindUsage, "%s: holds a value that redact or redact_re hides; a card cannot box it, so reword it", at)
+	}
+	var stages []render.CardStage
+	var where []string
+	impacts := false
+	for i := range sp.Steps {
+		st := &sp.Steps[i]
+		if len(st.Impact) > len(st.Labels) {
+			return rep.fail(exitUsage, kindUsage, "%s.impact: takes one line per stage, %d here, got %d", st.at, len(st.Labels), len(st.Impact))
+		}
+		for j := range st.Impact {
+			st.Impact[j] = norm(st.Impact[j])
+			at := st.at + ".impact"
+			if len(st.Impact) > 1 {
+				at = fmt.Sprintf("%s.impact[%d]", st.at, j)
+			}
+			if hides(st.Impact[j]) {
+				return refuse(at)
+			}
+			if strings.ContainsFunc(st.Impact[j], func(r rune) bool { return unicode.IsControl(r) || r == render.RedactRune }) {
+				return rep.fail(exitUsage, kindUsage, "%s: holds a control or private-use character; the card draws one line", at)
+			}
+		}
+		// One line for a two-stage step goes with its last stage: the
+		// response shows what the request did.
+		off := len(st.Labels) - len(st.Impact)
+		for j, l := range st.Labels {
+			cs := render.CardStage{Label: l}
+			at := st.at + ".impact"
+			if k := j - off; k >= 0 {
+				cs.Impact = st.Impact[k]
+				impacts = true
+				if len(st.Impact) > 1 {
+					at = fmt.Sprintf("%s.impact[%d]", st.at, k)
+				}
+			}
+			stages = append(stages, cs)
+			where = append(where, at)
+		}
+	}
+	o.impactAt = where
+	if sp.Intro {
+		if o.title == "" {
+			return rep.fail(exitUsage, kindUsage, "intro: the card shows the flow's title; give \"title\"")
+		}
+		sum := norm(sp.Summary)
+		if hides(sum) {
+			return refuse("intro.summary")
+		}
+		o.intro = &render.StoryCard{Title: o.title, Summary: sum, Stages: stages, Lang: o.lang}
+	}
+	if sp.Outro {
+		v := norm(sp.Verdict)
+		if hides(v) {
+			return refuse("outro.verdict")
+		}
+		o.outro = &render.StoryCard{Title: o.title, Stages: stages, Verdict: v, Lang: o.lang}
+	} else if impacts {
+		rep.warn("impact shows on the outro card; add \"outro\": true to show it")
+	}
+	return 0
 }
