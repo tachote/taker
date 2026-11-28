@@ -169,7 +169,28 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 	}
 	x = fit(float64(r.Min.X+r.Max.X)/2, w, float64(keep.Min.X), float64(keep.Max.X), W)
 	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), H)
+	y = st.snapTop(y, h, float64(keep.Min.Y), float64(keep.Max.Y), H)
 	return x, y, w, h
+}
+
+// snapTop moves the top of a zoom window off a text row it would cut in
+// half, which reads as a damaged line: up to show the row whole while the
+// marked lines (keepMin..keepMax) stay in view, else down to leave it out.
+func (st *storyStep) snapTop(y, h, keepMin, keepMax, total float64) float64 {
+	for _, r := range st.Geo.Rows {
+		top, bot := float64(r.Rect.Min.Y), float64(r.Rect.Max.Y)
+		if r.Gap || y <= top+0.5 || y >= bot-0.5 {
+			continue
+		}
+		if top >= 0 && top+h >= keepMax {
+			return top
+		}
+		if bot <= keepMin && bot+h >= keepMax && bot+h <= total {
+			return bot
+		}
+		return y
+	}
+	return y
 }
 
 // view is the window shown at zoom k (0..1): the whole area eased toward

@@ -150,6 +150,47 @@ func TestZoomKeepsMarkedLines(t *testing.T) {
 	}
 }
 
+// The top of a zoom window shows a text row whole or not at all, and the
+// marked lines stay in view either way.
+func TestZoomTopCutsNoRow(t *testing.T) {
+	st := &storyStep{StoryStep: StoryStep{Geo: &Geometry{Rows: []RowGeom{
+		{Rect: image.Rect(0, 0, 100, 40)}, {Rect: image.Rect(0, 40, 100, 80)},
+		{Rect: image.Rect(0, 80, 100, 120)}, {Rect: image.Rect(0, 120, 100, 160)},
+	}}}}
+	for _, tc := range []struct {
+		y, h, keepMin, keepMax, want float64
+	}{
+		{50, 100, 80, 120, 40}, // up: row 2 whole, the marks still in view
+		{50, 75, 80, 120, 80},  // up would drop the marks: leave row 2 out
+		{50, 75, 80, 160, 50},  // neither keeps the marks: as it was
+		{40, 100, 80, 120, 40}, // on a row edge already
+	} {
+		if got := st.snapTop(tc.y, tc.h, tc.keepMin, tc.keepMax, 200); got != tc.want {
+			t.Errorf("snapTop(%v, h %v, keep %v..%v) = %v, want %v", tc.y, tc.h, tc.keepMin, tc.keepMax, got, tc.want)
+		}
+	}
+	// On the fixture the whole peak view still keeps its marked lines.
+	steps := storySteps(t)
+	for i := range steps {
+		steps[i].BeatFX = []BeatFX{{Zoom: true}}
+	}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range s.steps {
+		if st.region(0).Empty() {
+			continue
+		}
+		_, y, _, _ := s.peak(st, 0)
+		for _, r := range st.Geo.Rows {
+			if !r.Gap && float64(r.Rect.Min.Y)+0.5 < y && y < float64(r.Rect.Max.Y)-0.5 {
+				t.Errorf("step %d: the view top %.1f cuts row %v", st.idx, y, r.Rect)
+			}
+		}
+	}
+}
+
 // A keyframe stands alone: the step settled, unzoomed and undimmed — every
 // evidence pixel no overlay drew is the step's Final pixel — and the card
 // holds the beat's text, a callout's included.
