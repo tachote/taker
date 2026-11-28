@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	customfont "github.com/tachote/taker/font"
 )
 
 // A story is a flow whose steps play out instead of popping in: an HTTP
@@ -59,7 +61,9 @@ const (
 	narrSizePt      = 17.0 // the narrator's sans, ~17px at 1x
 	chipSizePt      = 10.5 // the stage chip
 	calloutSizePt   = 13.5
-	badgeSizePt     = 9.0
+	badgeSizePt     = 10.0 // a mark's letter, a card's stage number
+	bandSizePt      = 13.0 // the band's title, labels and numbers
+	redactSizePt    = 11.0 // the band's redaction badge
 	stampSizePt     = 10.0 // the honesty stamp at the canvas foot
 	stampPadY       = 7
 	narrPadY        = 20
@@ -298,7 +302,7 @@ func wrapNarration(text string, cols int) []string { return wrapBy(text, cols, n
 
 // storyFonts are the sans sizes a story draws with.
 type storyFonts struct {
-	narr, chip, callout, badge, stamp *uiFont
+	narr, chip, callout, badge, stamp, redact *uiFont
 }
 
 var storyFontsFor = sync.OnceValues(func() (*storyFonts, error) {
@@ -307,7 +311,7 @@ var storyFontsFor = sync.OnceValues(func() (*storyFonts, error) {
 	for _, x := range []struct {
 		dst  **uiFont
 		size float64
-	}{{&f.narr, narrSizePt}, {&f.chip, chipSizePt}, {&f.callout, calloutSizePt}, {&f.badge, badgeSizePt}, {&f.stamp, stampSizePt}} {
+	}{{&f.narr, narrSizePt}, {&f.chip, chipSizePt}, {&f.callout, calloutSizePt}, {&f.badge, badgeSizePt}, {&f.stamp, stampSizePt}, {&f.redact, redactSizePt}} {
 		if *x.dst, err = uiFontFor(x.size); err != nil {
 			return nil, fmt.Errorf("load the story font: %w", err)
 		}
@@ -689,6 +693,10 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	if err != nil {
 		return nil, err
 	}
+	bm, err := bandMetricsFor()
+	if err != nil {
+		return nil, err
+	}
 	fonts, err := storyFontsFor()
 	if err != nil {
 		return nil, err
@@ -728,13 +736,13 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	s := &story{cfg: cfg, lay: lay, m: m, fonts: fonts, ui: theme.UI, speed: speed, stage: stage,
 		tick: storyTickMS, progMS: storyProgMS}
 	s.f = &flow{cfg: &FlowConfig{Transition: cfg.Transition}, lay: FlowLayout{Width: lay.Width, Height: lay.Height, BandH: flowBandH},
-		ui: theme.UI, m: m, pal: newStepperPalette(theme.UI)}
+		ui: theme.UI, m: bm, pal: newStepperPalette(theme.UI)}
 	// The title takes the band's left edge; the stepper centres in the rest.
 	off := 0
 	if t := strings.TrimSpace(cfg.Title); t != "" {
-		s.title = ellipsizeRight(m.uiFace, t, lay.Width*3/10)
+		s.title = ellipsizeRight(bm.uiFace, t, lay.Width*9/25)
 		s.titleX = flowPadX
-		off = s.titleX + textWidth(m.uiFace, s.title) + 2*flowConnGap
+		off = s.titleX + textWidth(bm.uiFace, s.title) + 2*flowConnGap
 	}
 	// The redaction badge takes the band's right end.
 	badgeW := 0
@@ -744,7 +752,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	if badgeW > 0 {
 		badgeW += flowConnGap
 	}
-	band := layoutStepper(m, labels, lay.Width-off-badgeW)
+	band := layoutStepper(bm, labels, lay.Width-off-badgeW)
 	for j := range band.cx {
 		band.cx[j] += off
 		band.labelX[j] += off
@@ -1668,8 +1676,8 @@ func (s *story) drawTitle(img *image.NRGBA) {
 	if s.title == "" {
 		return
 	}
-	base := s.m.baselineUI(0, flowBandH-flowTrackH)
-	drawStringBold(img, s.m.uiFace, s.title, s.titleX, base, s.f.pal.done)
+	base := s.f.m.baselineUI(0, flowBandH-flowTrackH)
+	drawStringBold(img, s.f.m.uiFace, s.title, s.titleX, base, s.f.pal.done)
 }
 
 // transition walks from frame a (step ia's last) to frame b (step ib's
@@ -2327,3 +2335,20 @@ func (s *story) drawStamp(img *image.NRGBA) {
 	x := s.lay.Width - chromeMargin - f.width(s.cfg.Stamp, false)
 	f.draw(imgPainter{img}, s.cfg.Stamp, -1, x, f.baseline(y0, s.lay.FootH), fg, 1, false)
 }
+
+// bandMetricsFor is the metrics a story's band draws with: the UI face at
+// bandSizePt, legible on a canvas shown at half its width.
+var bandMetricsFor = sync.OnceValues(func() (*metrics, error) {
+	m, err := metricsFor()
+	if err != nil {
+		return nil, err
+	}
+	face, err := customfont.LoadFace(bandSizePt, fontDPI)
+	if err != nil {
+		return nil, fmt.Errorf("load the band font: %w", err)
+	}
+	bm := *m
+	fm := face.Metrics()
+	bm.uiFace, bm.uiAscent, bm.uiDescent = newCachedFace(face), fm.Ascent.Ceil(), fm.Descent.Ceil()
+	return &bm, nil
+})

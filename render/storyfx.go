@@ -758,7 +758,7 @@ func (s *story) redactBadgeW(st *StoryStep) int {
 	if t == "" {
 		return 0
 	}
-	return s.fonts.chip.width(t, true) + redactBadgeIcon + redactBadgeGap + 2*chipPadX
+	return s.fonts.redact.width(t, true) + redactBadgeIcon + redactBadgeGap + 2*chipPadX
 }
 
 // drawRedactBadge declares the step's redactions at the band's right end:
@@ -768,7 +768,7 @@ func (s *story) drawRedactBadge(img *image.NRGBA, st *storyStep, alpha float64) 
 	if t == "" || alpha <= 0 {
 		return
 	}
-	f := s.fonts.chip
+	f := s.fonts.redact
 	p := imgPainter{img}
 	bg := s.f.pal.bg
 	w := s.redactBadgeW(&st.StoryStep)

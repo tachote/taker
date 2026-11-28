@@ -602,3 +602,22 @@ func storyLayoutOf(t *testing.T, steps []StoryStep) StoryLayout {
 	}
 	return lay
 }
+
+// TestLegibleSizes keeps every text a flow draws at least ~9px tall when
+// the example's 2098px canvas is shown 1000px wide.
+func TestLegibleSizes(t *testing.T) {
+	const canvas, shown, minPx = 2098.0, 1000.0, 9.0
+	for name, pt := range map[string]float64{
+		"narration": narrSizePt, "chip": chipSizePt, "callout": calloutSizePt,
+		"badge": badgeSizePt, "band": bandSizePt, "redact": redactSizePt,
+		"stamp": stampSizePt, "card title": cardTitlePt, "card summary": cardSummaryPt,
+		"card row": cardRowPt, "card kicker": cardKickerPt, "pane ui": uiSizePt,
+	} {
+		if px := pt * fontDPI / 72 * shown / canvas; px < minPx {
+			t.Errorf("%s: %.1fpt shows at %.1fpx, want >= %.0fpx", name, pt, px, minPx)
+		}
+	}
+	if bandSizePt != 13 || redactSizePt != 11 || 2*badgeR != 28 {
+		t.Errorf("band %.0fpt, redaction badge %.0fpt, mark badge %.0fpx; want 13, 11, 28", bandSizePt, redactSizePt, 2*badgeR)
+	}
+}
