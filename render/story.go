@@ -117,6 +117,10 @@ type StoryConfig struct {
 	HoldMS     int     // the still moment that ends a step
 	LastHoldMS int
 	Loop       int
+	// FPS is a video's frame rate (RenderStoryVideo; 30 when unset).
+	FPS int
+	// Keyframes keeps the frame on screen as each beat ends.
+	Keyframes bool
 
 	// observe, in tests, sees every frame before it is quantized, with the
 	// mask of pixels drawn by an overlay.
@@ -152,7 +156,8 @@ type StoryLayout struct {
 // StoryGIF is an encoded story and its timeline.
 type StoryGIF struct {
 	FlowGIF
-	Steps []StepTiming
+	Steps     []StepTiming
+	Keyframes []Keyframe // with cfg.Keyframes
 }
 
 // StepTiming is when a step plays, in ms from the start of the GIF.
@@ -381,6 +386,10 @@ type story struct {
 	speed  float64
 	titleX int
 	title  string
+	// tick and progMS are how often a moving and a still moment are
+	// sampled; fps, for a video, sets the frame count of a transition.
+	tick, progMS, fps float64
+	keys              []Keyframe
 }
 
 // RenderStory composes and encodes a story.
@@ -389,7 +398,17 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 	if err != nil {
 		return nil, err
 	}
-	sink := newFrameSink(s.lay.Width, s.lay.Height)
+	fs := newFrameSink(s.lay.Width, s.lay.Height)
+	timing, _ := s.run(gifSink{fs})
+	g, err := fs.encode(cfg.Loop)
+	if err != nil {
+		return nil, err
+	}
+	return &StoryGIF{FlowGIF: *g, Steps: timing, Keyframes: s.keys}, nil
+}
+
+// run plays every step into sink and returns the timeline and its length.
+func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
 	var timing []StepTiming
 	clock := 0.0
@@ -407,20 +426,17 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 				StartMS: int(math.Round(clock + ph.start)), EndMS: int(math.Round(clock + ph.start + ph.dur)),
 			})
 		}
-		s.play(sink, buf, st)
+		s.play(sink, buf, st, clock)
 		clock += st.dur
 		tm.EndMS = int(math.Round(clock))
 		timing = append(timing, tm)
 		prevLast = cloneNRGBA(buf)
-		if i == n-1 && cfg.Loop == 0 && n > 1 {
+		// A GIF loops back to the first step; a video ends on the last.
+		if i == n-1 && s.cfg.Loop == 0 && n > 1 && s.fps == 0 {
 			clock += s.transition(sink, prevLast, s.firstFrame(s.steps[0]), s.lastStage(i), 0, -1)
 		}
 	}
-	g, err := sink.encode(cfg.Loop)
-	if err != nil {
-		return nil, err
-	}
-	return &StoryGIF{FlowGIF: *g, Steps: timing}, nil
+	return timing, clock
 }
 
 // lastStage is the band position step i ends at.
@@ -476,7 +492,8 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		return nil, fmt.Errorf("the story canvas would be %dx%d, past the %dpx browsers can decode",
 			lay.Width, lay.Height, MaxImageSide)
 	}
-	s := &story{cfg: cfg, lay: lay, m: m, nm: nm, ui: theme.UI, speed: speed, stage: stage}
+	s := &story{cfg: cfg, lay: lay, m: m, nm: nm, ui: theme.UI, speed: speed, stage: stage,
+		tick: storyTickMS, progMS: storyProgMS}
 	s.f = &flow{cfg: &FlowConfig{Transition: cfg.Transition}, lay: FlowLayout{Width: lay.Width, Height: lay.Height, BandH: flowBandH},
 		ui: theme.UI, m: m, pal: newStepperPalette(theme.UI)}
 	// The title takes the band's left edge; the stepper centres in the rest.
@@ -979,7 +996,7 @@ type frameKey struct {
 }
 
 // play emits a step's frames into sink, leaving its last frame in buf.
-func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
+func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock float64) {
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	var mask *image.Alpha
 	if s.cfg.observe != nil {
@@ -990,10 +1007,16 @@ func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
 	first := true
 	var lastC contentState
 	haveC := false
+	beat := -2 // the beat on screen in buf
+	keep := func(at float64, end bool) {
+		if s.cfg.Keyframes && !first && (beat >= 0 || end && beat == -1) {
+			s.keys = append(s.keys, Keyframe{Step: st.idx, Beat: beat, AtMS: int(math.Round(clock + at)), Image: cloneNRGBA(buf)})
+		}
+	}
 	for _, ph := range st.phases {
 		sentKey := false
 		for t := 0.0; t < ph.dur-1e-6; {
-			dt := storyTickMS
+			dt := s.tick
 			mt := math.Min(t, ph.anim)
 			if ph.live {
 				mt = t
@@ -1003,15 +1026,18 @@ func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
 			n := st.narrAt(stepT, s.speed)
 			still := t >= ph.anim && !n.caret && !ph.live
 			if still {
-				dt = storyProgMS
+				dt = s.progMS
 			}
 			dt = math.Min(dt, ph.dur-t)
-			prog := int(math.Round(float64(s.lay.Width) * math.Min(1, math.Floor(stepT/storyProgMS)*storyProgMS/st.dur)))
+			prog := int(math.Round(float64(s.lay.Width) * math.Min(1, math.Floor(stepT/s.progMS)*s.progMS/st.dur)))
 			k := frameKey{c, n, prog}
 			if !first && k == prev && !(ph.key && !sentKey) {
-				sink.delays[len(sink.delays)-1] += dt
+				sink.extend(dt)
 				t += dt
 				continue
+			}
+			if n.beat != beat && n.beat >= 0 {
+				keep(stepT, false)
 			}
 			if !haveC || c != lastC {
 				if mask != nil {
@@ -1036,16 +1062,20 @@ func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
 				s.cfg.observe(buf, mask, frameInfo{step: st.idx})
 			}
 			if first || (ph.key && !sentKey) {
-				sink.keyCopy(buf, dt)
+				sink.frame(buf, dt, true)
 				sentKey = true
 			} else {
-				sink.delta(buf, dt)
+				sink.frame(buf, dt, false)
 			}
 			first = false
 			prev = k
+			if n.beat >= 0 || beat == -2 {
+				beat = n.beat
+			}
 			t += dt
 		}
 	}
+	keep(st.dur, true)
 }
 
 // firstFrame is a step's opening frame, the end point of the transition
@@ -1082,7 +1112,7 @@ func (s *story) drawTitle(img *image.NRGBA) {
 
 // transition walks from frame a (step ia's last) to frame b (step ib's
 // first) and returns how long it took.
-func (s *story) transition(sink *frameSink, a, b *image.NRGBA, ia, ib, dir int) float64 {
+func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib, dir int) float64 {
 	frames, ms := 0, 0
 	switch s.cfg.Transition {
 	case TransitionFade:
@@ -1091,6 +1121,10 @@ func (s *story) transition(sink *frameSink, a, b *image.NRGBA, ia, ib, dir int) 
 		frames, ms = flowSlideFrames, flowSlideMS
 	default:
 		return 0
+	}
+	if s.fps > 0 {
+		// A video samples every frame: the transition gets one per sample.
+		frames = max(frames, int(math.Round(float64(ms)/s.speed*s.fps/1000)))
 	}
 	delay := float64(ms) / float64(frames) / s.speed
 	below := func(img *image.NRGBA) *image.NRGBA {
@@ -1116,7 +1150,7 @@ func (s *story) transition(sink *frameSink, a, b *image.NRGBA, ia, ib, dir int) 
 		if s.cfg.observe != nil {
 			s.cfg.observe(fr, nil, frameInfo{step: ib, transition: true, from: a, to: b})
 		}
-		sink.delta(fr, delay)
+		sink.frame(fr, delay, false)
 		total += delay
 	}
 	return total

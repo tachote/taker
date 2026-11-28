@@ -2490,45 +2490,11 @@ func writePNG(img image.Image, path string, rep *reporter) error {
 // reported before the work of encoding is spent. ext names the temporary
 // file only.
 func writeOutput(path, ext string, rep *reporter, encode func() ([]byte, error)) error {
-	if path == "" {
-		return fmt.Errorf("%w: the path is empty", errOutUsage)
-	}
-	if path == "-" {
-		return fmt.Errorf("%w: '-' is not a real path", errOutUsage)
-	}
-	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
-		return fmt.Errorf("%w: %s is a directory", errOutUsage, path)
-	}
-	prev, statErr := os.Stat(path)
-	if statErr == nil {
-		rep.warn("overwriting existing %s", path)
-	}
-	dir := filepath.Dir(path)
-	tmp, err := createTemp(dir, ext)
+	tmp, err := openOutputTemp(path, ext, rep)
 	if err != nil {
-		// A missing directory is a typo in -o, the caller's to fix — the
-		// same class as "-o is a directory".
-		if _, derr := os.Stat(dir); errors.Is(derr, fs.ErrNotExist) {
-			return fmt.Errorf("%w: directory %s does not exist", errOutUsage, dir)
-		}
-		// The temp name is an implementation detail — report the target.
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
-		}
-		return fmt.Errorf("create output: %s: %v", path, err)
+		return err
 	}
 	tmpName := tmp.Name()
-	// Overwriting keeps the mode the evidence file already had, rather than
-	// whatever the new one was created with.
-	if statErr == nil {
-		if err := tmp.Chmod(prev.Mode().Perm()); err != nil {
-			tmp.Close()
-			os.Remove(tmpName)
-			return fmt.Errorf("create output: %s: %v", path, err)
-		}
-	}
-
 	fail := func(err error) error {
 		tmp.Close()
 		os.Remove(tmpName)
@@ -2544,6 +2510,73 @@ func writeOutput(path, ext string, rep *reporter, encode func() ([]byte, error))
 	if err := tmp.Close(); err != nil {
 		return fail(fmt.Errorf("write output: %w", err))
 	}
+	return renameOutput(tmpName, path, rep)
+}
+
+// writeOutputFile is writeOutput for an encoder that writes the file
+// itself — ffmpeg — given the temporary file's name.
+func writeOutputFile(path, ext string, rep *reporter, fill func(tmp string) error) error {
+	tmp, err := openOutputTemp(path, ext, rep)
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("create output: %s: %v", path, err)
+	}
+	if err := fill(tmpName); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return renameOutput(tmpName, path, rep)
+}
+
+// openOutputTemp applies the -o refusals and opens the temporary file the
+// output is written to.
+func openOutputTemp(path, ext string, rep *reporter) (*os.File, error) {
+	if path == "" {
+		return nil, fmt.Errorf("%w: the path is empty", errOutUsage)
+	}
+	if path == "-" {
+		return nil, fmt.Errorf("%w: '-' is not a real path", errOutUsage)
+	}
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		return nil, fmt.Errorf("%w: %s is a directory", errOutUsage, path)
+	}
+	prev, statErr := os.Stat(path)
+	if statErr == nil {
+		rep.warn("overwriting existing %s", path)
+	}
+	dir := filepath.Dir(path)
+	tmp, err := createTemp(dir, ext)
+	if err != nil {
+		// A missing directory is a typo in -o, the caller's to fix — the
+		// same class as "-o is a directory".
+		if _, derr := os.Stat(dir); errors.Is(derr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: directory %s does not exist", errOutUsage, dir)
+		}
+		// The temp name is an implementation detail — report the target.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return nil, fmt.Errorf("create output: %s: %v", path, err)
+	}
+	// Overwriting keeps the mode the evidence file already had, rather than
+	// whatever the new one was created with.
+	if statErr == nil {
+		if err := tmp.Chmod(prev.Mode().Perm()); err != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+			return nil, fmt.Errorf("create output: %s: %v", path, err)
+		}
+	}
+	return tmp, nil
+}
+
+// renameOutput moves a complete temporary file into place.
+func renameOutput(tmpName, path string, rep *reporter) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		os.Remove(tmpName)
 		// The temp name is an implementation detail — report the target.

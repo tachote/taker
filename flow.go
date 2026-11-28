@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +23,7 @@ import (
 type FlowCmd struct {
 	Images     []string `arg:"" name:"image" optional:"" help:"Rendered taker PNGs, one per step, in order (2 to 8)."`
 	Step       []string `short:"s" name:"step" sep:"none" help:"Label of the next step, in order; repeat -s per step (default: Step N)."`
-	Output     string   `short:"o" default:"output.gif" help:"Output GIF file path."`
+	Output     string   `short:"o" default:"output.gif" help:"Output file: .gif, or .webm (VP9, needs ffmpeg) for upload forms that refuse GIF."`
 	Transition string   `name:"transition" default:"fade" help:"How one step gives way to the next: fade, slide or none."`
 	Hold       float64  `name:"hold" default:"2.5" help:"PNG steps: seconds each stays on screen (default 2.5). With --spec: seconds a step stays settled after its animation (default 1.2). 0.2 to 60."`
 	LastHold   float64  `name:"last-hold" default:"0" help:"Seconds on the last step (default: twice --hold)."`
@@ -36,6 +35,9 @@ type FlowCmd struct {
 	Say        []string `name:"say" sep:"none" help:"Narration for the next image, in order; repeat --say per image."`
 	Speed      float64  `name:"speed" default:"1" help:"Playback speed of a narrated flow: 2 plays twice as fast (0.25 to 4)."`
 	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
+	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`
+	Lossless   bool     `name:"webm-lossless" help:"WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it."`
+	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per settled narration beat into DIR."`
 	DryRun     bool     `name:"dry-run" help:"Build the GIF and report without writing it."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
 	TOON       bool     `name:"toon" help:"Write the report as TOON — same document, typically 25-40% fewer tokens than --json."`
@@ -106,14 +108,8 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 			return rep.fail(exitUsage, kindUsage, "step label %q holds a control character; the band draws one line", l)
 		}
 	}
-	if !strings.EqualFold(filepath.Ext(cmd.Output), ".gif") {
-		rep.helpf("taker flow ... -o %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
-		return rep.fail(exitUsage, kindUsage, "-o must end in .gif, got %q", cmd.Output)
-	}
-	for _, in := range cmd.Images {
-		if samePath(cmd.Output, in) {
-			return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
-		}
+	if code := flowOutputOK(cmd, rep, nil); code != 0 {
+		return code
 	}
 	tr := render.Transition(strings.ToLower(cmd.Transition))
 	if tr != render.TransitionFade && tr != render.TransitionSlide && tr != render.TransitionNone {
@@ -194,7 +190,9 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 	rep.rep.Redactions = total
 	rep.rep.Transition = string(tr)
 
-	if len(cmd.Say) > 0 {
+	// A WebM or key frames come from the narrated player, which samples
+	// frames at a fixed rate; without --say it shows each image as it is.
+	if len(cmd.Say) > 0 || isWebM(cmd.Output) || cmd.Keyframes != "" {
 		return sayFlow(cmd, rep, argv, steps, labels)
 	}
 	lay := render.LayoutFlow(steps)

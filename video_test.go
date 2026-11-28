@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// runTakerEnv is runTaker with PATH replaced.
+func runTakerEnv(t *testing.T, dir, path string, args ...string) (int, string, string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), takerMainEnv+"=1", "PATH="+path)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode(), stdout.String(), stderr.String()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0, stdout.String(), stderr.String()
+}
+
+// Without ffmpeg a WebM is refused with the way out, and nothing is
+// written.
+func TestFlowWebMWithoutFFmpeg(t *testing.T) {
+	dir := specDir(t)
+	writeSpec(t, dir, "flow.json", goodSpec())
+	code, stdout, _ := runTakerEnv(t, dir, t.TempDir(), "flow", "--spec", "flow.json", "-o", "poc.webm", "--json")
+	if code == 0 {
+		t.Fatal("a WebM without ffmpeg succeeded")
+	}
+	rep := decodeReport(t, stdout)
+	if rep.Error == nil || !strings.Contains(rep.Error.Message, "ffmpeg") || !strings.Contains(strings.Join(rep.Help, "\n"), ".gif") {
+		t.Errorf("error %+v, help %q", rep.Error, rep.Help)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".webm") {
+			t.Errorf("left %s behind", e.Name())
+		}
+	}
+}
+
+// A WebM is VP9 in a Matroska file, the frames the story plays at --fps,
+// and the report carries the caption and the key frames.
+func TestFlowWebM(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	dir := specDir(t)
+	writeSpec(t, dir, "flow.json", goodSpec())
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.webm", "--fps", "12",
+		"--keyframes", "keys", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	data, err := os.ReadFile(filepath.Join(dir, "poc.webm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}) || bytes.Contains(data, []byte(specSecret)) {
+		t.Errorf("not a clean WebM: % x", data[:4])
+	}
+	if rep.Format != "webm" || rep.FPS != 12 || rep.Width%2 != 0 || rep.Height%2 != 0 || rep.Bytes != int64(len(data)) {
+		t.Errorf("format %q fps %d size %dx%d bytes %d", rep.Format, rep.FPS, rep.Width, rep.Height, rep.Bytes)
+	}
+	if want := rep.DurationMS * 12 / 1000; rep.Frames < want-1 || rep.Frames > want+1 {
+		t.Errorf("%d frames for %d ms at 12 fps", rep.Frames, rep.DurationMS)
+	}
+	if !strings.HasPrefix(rep.Description, "Paso 1 – Request: ") || strings.Contains(rep.Description, specSecret) ||
+		!strings.Contains(rep.Description, "[redactado]") || strings.ContainsAny(rep.Description, "«»…`<>") {
+		t.Errorf("description %q", rep.Description)
+	}
+	if len(rep.Keyframes) != 4 { // two beats, one, one
+		t.Fatalf("keyframes %+v", rep.Keyframes)
+	}
+	for _, k := range rep.Keyframes {
+		raw, err := os.ReadFile(k.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, err := pngText(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta["taker:mode"] != "flow-keyframe" || meta["taker:redactions"] == "" || strings.Contains(string(raw), specSecret) {
+			t.Errorf("%s: meta %v", k.Path, meta)
+		}
+		if _, err := png.Decode(bytes.NewReader(raw)); err != nil {
+			t.Error(err)
+		}
+	}
+	if out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0",
+		filepath.Join(dir, "poc.webm")).Output(); err == nil && strings.TrimSpace(string(out)) != "vp9,yuv420p" {
+		t.Errorf("ffprobe: %q", out)
+	}
+}
+
+func TestFlowWebMFlags(t *testing.T) {
+	dir := specDir(t)
+	writeSpec(t, dir, "flow.json", goodSpec())
+	for _, args := range [][]string{
+		{"-o", "poc.mp4"},
+		{"-o", "poc.webm", "--fps", "5"},
+		{"-o", "poc.webm", "--fps", "120"},
+	} {
+		code, stdout, _ := runTaker(t, dir, append([]string{"flow", "--spec", "flow.json", "--json"}, args...)...)
+		if code != exitUsage {
+			t.Errorf("%v: exit %d\n%s", args, code, stdout)
+		}
+	}
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.webm", "--dry-run", "--json")
+	rep := decodeReport(t, stdout)
+	if code != 0 || !rep.DryRun || rep.Format != "webm" || rep.Frames == 0 || !strings.Contains(stderr, "WebM") {
+		t.Errorf("dry run: exit %d %+v %s", code, rep, stderr)
+	}
+}
+
+func TestFlowDescription(t *testing.T) {
+	steps := []FlowStep{
+		{Label: "Petición", Labels: []string{"Petición", "Respuesta"}, Narration: []string{"Pide un token con <redacted>…", "Vuelve «admin»."}},
+		{Label: "Efecto", Narration: []string{"Lista `todo`"}},
+	}
+	got := flowDescription(steps, "es")
+	want := "Paso 1 – Petición / Respuesta: Pide un token con [redactado]... Vuelve \"admin\". Paso 2 – Efecto: Lista 'todo'."
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	long := []FlowStep{{Label: "x", Narration: []string{strings.Repeat("palabra ", 120)}}}
+	if d := flowDescription(long, "en"); len([]rune(d)) > 500 || !strings.HasSuffix(d, "...") || !strings.HasPrefix(d, "Step 1") {
+		t.Errorf("long: %d runes, %q", len([]rune(d)), d[len(d)-20:])
+	}
+}

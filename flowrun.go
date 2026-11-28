@@ -303,13 +303,26 @@ func narrationNormalizer(lits []string, res []*regexp.Regexp) func(string) strin
 	}
 }
 
-// flowOutputOK checks -o: a GIF, and none of the inputs.
+// flowOutputOK checks -o — a GIF or a WebM, and none of the inputs — and
+// the video and key frame flags. sp is nil in PNG mode.
 func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
-	if !strings.EqualFold(filepath.Ext(cmd.Output), ".gif") {
-		rep.helpf("taker flow ... -o %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
-		return rep.fail(exitUsage, kindUsage, "-o must end in .gif, got %q", cmd.Output)
+	ext := filepath.Ext(cmd.Output)
+	if !strings.EqualFold(ext, ".gif") && !isWebM(cmd.Output) {
+		stem := strings.TrimSuffix(cmd.Output, ext)
+		rep.helpf("taker flow ... -o %s", stem+".gif")
+		rep.helpf("taker flow ... -o %s", stem+".webm")
+		return rep.fail(exitUsage, kindUsage, "-o must end in .gif or .webm, got %q", cmd.Output)
+	}
+	if cmd.FPS < flowMinFPS || cmd.FPS > flowMaxFPS {
+		return rep.fail(exitUsage, kindUsage, "--fps must be %d to %d, got %d", flowMinFPS, flowMaxFPS, cmd.FPS)
+	}
+	if !isWebM(cmd.Output) && (cmd.Lossless || cmd.FPS != 30) {
+		rep.warn("--fps and --webm-lossless apply to a .webm output; the GIF ignores them")
 	}
 	var ins []string
+	if sp == nil {
+		ins = append(ins, cmd.Images...)
+	}
 	if sp != nil {
 		for i := range sp.Steps {
 			for _, s := range sp.sources(&sp.Steps[i]) {
@@ -323,6 +336,10 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 	for _, in := range ins {
 		if samePath(cmd.Output, in) {
 			return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
+		}
+		if cmd.Keyframes != "" && samePath(filepath.Dir(in), cmd.Keyframes) && strings.HasPrefix(filepath.Base(in), "step") &&
+			strings.EqualFold(filepath.Ext(in), ".png") {
+			return rep.fail(exitUsage, kindUsage, "--keyframes %s holds the input %s; key frames named step*.png could overwrite it", cmd.Keyframes, in)
 		}
 	}
 	return 0
@@ -610,18 +627,57 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	if lay.Height > render.WarnImageSide {
 		rep.warn("the flow is %dpx tall; shorter steps make it readable", lay.Height)
 	}
-	g, err := render.RenderStory(&render.StoryConfig{
+	cfg := &render.StoryConfig{
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
-	})
-	if be := (*render.BeatError)(nil); errors.As(err, &be) {
+		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "",
+	}
+	webm := isWebM(cmd.Output)
+	var (
+		timing    []render.StepTiming
+		keys      []render.Keyframe
+		data      []byte
+		w, h      int
+		frames    int
+		duration  int
+		renderErr error
+	)
+	rep.rep.Format = "gif"
+	if webm {
+		rep.rep.Format, rep.rep.FPS = "webm", cmd.FPS
+		if o.loop != 0 {
+			rep.warn("--loop applies to a GIF; a WebM's player decides whether it loops")
+		}
+		v, err := encodeWebM(cmd.Output, rep, cfg, cmd.Lossless, cmd.DryRun, webmMeta(o.title, flowProvenance(rep)))
+		if errors.Is(err, errNoFFmpeg) {
+			rep.helpf("install ffmpeg with libvpx-vp9 (brew install ffmpeg, apt install ffmpeg)")
+			rep.helpf("taker flow ... -o %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
+			rep.helpf("taker flow ... -o %s --keyframes DIR", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
+			return rep.fail(exitFail, kindOutput, "a .webm needs ffmpeg on PATH, and none was found; write a .gif, or --keyframes for still PNGs")
+		}
+		if v != nil {
+			timing, keys, w, h, frames, duration = v.Steps, v.Keyframes, v.Width, v.Height, v.Frames, v.DurationMS
+		}
+		renderErr = err
+	} else {
+		g, err := render.RenderStory(cfg)
+		if g != nil {
+			timing, keys, w, h, frames, duration = g.Steps, g.Keyframes, g.Width, g.Height, g.Frames, g.DurationMS
+			data = gifWithComment(g.Data, flowProvenance(rep))
+		}
+		renderErr = err
+	}
+	if be := (*render.BeatError)(nil); errors.As(renderErr, &be) {
 		return rep.fail(exitUsage, kindUsage, "%s.at: no moment %q in this step (it has %s)", beatAt(be.Step, be.Beat), be.At, strings.Join(be.Moments, ", "))
 	}
-	if err != nil {
-		return rep.fail(exitFail, kindOutput, "render flow: %v", err)
+	if renderErr != nil {
+		if errors.Is(renderErr, errOutUsage) {
+			return rep.fail(exitUsage, kindUsage, "%v", renderErr)
+		}
+		return rep.fail(exitFail, kindOutput, "render flow: %v", renderErr)
 	}
 	for i := range reports {
-		t := g.Steps[i]
+		t := timing[i]
 		start := t.StartMS
 		reports[i].StartMS, reports[i].DurationMS = &start, t.EndMS-t.StartMS
 		for _, p := range t.Phases {
@@ -630,12 +686,38 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	}
 	rep.rep.Steps = reports
 	rep.rep.Transition = string(o.transition)
-	data := gifWithComment(g.Data, flowProvenance(rep))
-	rep.rep.Frames = g.Frames
-	rep.rep.DurationMS = g.DurationMS
-	if g.DurationMS > storyWarnMS {
-		rep.warn("one pass of the GIF lasts %.0f s; shorter beats, fewer steps or a higher speed keep it watchable",
-			float64(g.DurationMS)/1000)
+	rep.rep.Frames = frames
+	rep.rep.DurationMS = duration
+	rep.rep.Description = flowDescription(reports, o.lang)
+	kind := "GIF"
+	if webm {
+		kind = "WebM"
+	}
+	if duration > storyWarnMS {
+		rep.warn("one pass of the %s lasts %.0f s; shorter beats, fewer steps or a higher speed keep it watchable",
+			kind, float64(duration)/1000)
+	}
+	if cmd.Keyframes != "" {
+		kr, err := writeKeyframes(cmd.Keyframes, rep, keys, reports, cmd.DryRun)
+		rep.rep.Keyframes = kr
+		if err != nil {
+			if errors.Is(err, errOutUsage) {
+				return rep.fail(exitUsage, kindUsage, "%v", err)
+			}
+			return rep.fail(exitFail, kindOutput, "%v", err)
+		}
+	}
+	if webm {
+		rep.rep.Width, rep.rep.Height = w, h
+		if cmd.DryRun {
+			rep.rep.Output = cmd.Output
+			return rep.doneDrySize(w, h)
+		}
+		if fi, err := os.Stat(cmd.Output); err == nil && fi.Size() > webmWarnMiB<<20 {
+			rep.warn("the WebM is %.1f MiB, past the %d MiB an evidence slot takes; fewer steps or a higher speed make it lighter",
+				float64(fi.Size())/(1<<20), webmWarnMiB)
+		}
+		return rep.done(cmd.Output)
 	}
 	if len(data) > flowWarnBytes {
 		rep.warn("the GIF is %.1f MB; fewer or smaller steps, or --transition none, make it lighter",
@@ -644,7 +726,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	if cmd.DryRun {
 		rep.rep.Bytes = int64(len(data))
 		rep.rep.Output = cmd.Output
-		return rep.doneDrySize(g.Width, g.Height)
+		return rep.doneDrySize(w, h)
 	}
 	err = writeOutput(cmd.Output, ".gif", rep, func() ([]byte, error) { return data, nil })
 	if err != nil {

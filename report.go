@@ -59,6 +59,13 @@ type Report struct {
 	Frames       int    `json:"frames,omitempty"`
 	DurationMS   int    `json:"duration_ms,omitempty"`
 	Transition   string `json:"transition,omitempty"`
+	// Format is the flow's container (gif or webm) and FPS a WebM's frame
+	// rate. Description is a caption for the upload form, built from the
+	// scrubbed narration; Keyframes are the PNGs --keyframes wrote.
+	Format      string           `json:"format,omitempty"`
+	FPS         int              `json:"fps,omitempty"`
+	Description string           `json:"description,omitempty"`
+	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
 	// Command is the argv line that produced the image and Generated the UTC
 	// time — provenance a reviewer can check without trusting the caption.
 	Command   string       `json:"command,omitempty"`
@@ -84,6 +91,16 @@ type Report struct {
 	// that ate the mark, or a dry run gets the fix instead of a manual.
 	Help  []string     `json:"help,omitempty"`
 	Error *ReportError `json:"error,omitempty"`
+}
+
+// KeyframeReport is one PNG --keyframes wrote: the frame on screen as a
+// beat ends (beat 0: a step without narration, as it ends).
+type KeyframeReport struct {
+	Path       string `json:"path"`
+	Step       int    `json:"step"`
+	Beat       int    `json:"beat"`
+	AtMS       int    `json:"at_ms"`
+	Redactions int    `json:"redactions"`
 }
 
 // FlowStep is one image of a `taker flow` GIF. SHA256 covers the PNG file as
@@ -494,6 +511,10 @@ func (r *reporter) scrubSecrets() {
 		}
 	}
 	r.rep.Output = r.scrub(r.rep.Output)
+	r.rep.Description = r.scrub(r.rep.Description)
+	for i := range r.rep.Keyframes {
+		r.rep.Keyframes[i].Path = r.scrub(r.rep.Keyframes[i].Path)
+	}
 }
 
 // scrubMeta masks one provenance value. ANSI escapes inside a recorded
@@ -707,10 +728,13 @@ func (r *reporter) doneDrySize(w, h int) int {
 	kind := "PNG"
 	if r.rep.Mode == "flow" {
 		kind = "GIF"
+		if r.rep.Format == "webm" {
+			kind = "WebM"
+		}
 	}
 	r.helpf("rerun without --dry-run to write the %s", kind)
 	if r.rep.Mode == "flow" {
-		r.note("dry run: would write a %dx%d GIF", w, h)
+		r.note("dry run: would write a %dx%d %s", w, h, kind)
 	} else {
 		r.note("dry run: would write a %dx%d image", w, h)
 	}

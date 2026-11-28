@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/gif"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -116,11 +117,21 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 	if lay, err = LayoutStory(imgs, beats); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RenderStory(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if len(seen) != len(steps) || frames < 20 || overlays == 0 {
-		t.Fatalf("checked %d frames over steps %v, %d overlay pixels", frames, seen, overlays)
+	// The GIF, and the video, which samples every frame.
+	for _, video := range []bool{false, true} {
+		frames, overlays = 0, 0
+		clear(seen)
+		if video {
+			_, err = RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
+		} else {
+			_, err = RenderStory(cfg)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(seen) != len(steps) || frames < 20 || overlays == 0 {
+			t.Fatalf("video %v: checked %d frames over steps %v, %d overlay pixels", video, frames, seen, overlays)
+		}
 	}
 }
 
