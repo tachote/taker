@@ -723,3 +723,30 @@ func TestRiseContent(t *testing.T) {
 		t.Error("landed, the frame is not the new stage")
 	}
 }
+
+// TestZoomStopsAtTheStep: a step shorter than the area zooms without the
+// empty surface under it in view.
+func TestZoomStopsAtTheStep(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Card = true
+	steps[2].BeatFX = []BeatFX{{Zoom: true}}
+	// One mark on the step's last text row: a view centred on it would
+	// reach under the step.
+	geo := *steps[2].Geo
+	last := geo.Rows[len(geo.Rows)-1].Rect
+	geo.Marks = []MarkGeom{{Rect: image.Rect(last.Min.X, last.Min.Y, last.Min.X+200, last.Max.Y)}}
+	steps[2].Geo = &geo
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[2]
+	bottom := float64(st.oy + st.Final.Rect.Dy() + st.oy/2)
+	if bottom >= float64(s.lay.ContentH) {
+		t.Skipf("the step fills the area (%v of %d)", bottom, s.lay.ContentH)
+	}
+	_, y, _, h := s.peak(st, 0)
+	if y+h > bottom+0.5 && y > 0 {
+		t.Errorf("the zoom shows %v..%v, past the step's bottom %v", y, y+h, bottom)
+	}
+}

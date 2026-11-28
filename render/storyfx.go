@@ -180,9 +180,12 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 		v = math.Max(hi+zoomPad-w, math.Min(v, lo-zoomPad))
 		return math.Max(0, math.Min(total-w, v))
 	}
+	// Below a step shorter than the area is only surface: the view stops
+	// half a margin under the step, never showing the empty band.
+	bottom := math.Min(H, float64(st.oy+st.Final.Rect.Dy()+st.oy/2))
 	x = fit(float64(r.Min.X+r.Max.X)/2, w, float64(keep.Min.X), float64(keep.Max.X), W)
-	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), H)
-	y = st.snapTop(y, h, float64(keep.Min.Y), float64(keep.Max.Y), H)
+	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
+	y = st.snapTop(y, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
 	return x, y, w, h
 }
 
