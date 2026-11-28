@@ -451,3 +451,21 @@ func TestSendChipAndRedactLabel(t *testing.T) {
 		t.Errorf("unmeasured status chip = %q", got)
 	}
 }
+
+func TestStageChipDropsDefaultLabel(t *testing.T) {
+	cases := []struct {
+		lang, label, want string
+		n                 int
+	}{
+		{"en", "Step 1", "Step 1", 1},
+		{"es", "Step 2", "Paso 2", 2},
+		{"es", "", "Paso 3", 3},
+		{"es", "Respuesta", "Paso 2 · Respuesta", 2},
+		{"en", "Step 1", "Step 2 · Step 1", 2},
+	}
+	for _, c := range cases {
+		if got := stageChip(c.lang, c.n, c.label); got != c.want {
+			t.Errorf("stageChip(%q, %d, %q) = %q, want %q", c.lang, c.n, c.label, got, c.want)
+		}
+	}
+}

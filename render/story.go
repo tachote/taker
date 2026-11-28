@@ -294,7 +294,13 @@ func stageChip(lang string, n int, label string) string {
 	if lang == "es" {
 		word = "Paso"
 	}
-	return word + " " + strconv.Itoa(n) + " · " + label
+	head := word + " " + strconv.Itoa(n)
+	// An unlabelled step falls back to "Step N"; repeating it would read
+	// "Step 1 · Step 1".
+	if label == "" || label == head || label == "Step "+strconv.Itoa(n) {
+		return head
+	}
+	return head + " · " + label
 }
 
 // beatMS is how long a beat needs: typed, then read.
