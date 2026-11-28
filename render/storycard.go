@@ -18,7 +18,9 @@ type StoryCard struct {
 	Summary string      // intro: one line under the title
 	Stages  []CardStage // every stage, in order
 	Verdict string      // outro: a chip under the recap
-	Lang    string
+	// Footnote is a muted line at the outro's foot: how the file was made.
+	Footnote string
+	Lang     string
 }
 
 // CardStage is a stage as a card lists it.
@@ -244,6 +246,17 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 		r := image.Rect(x0, y+dy, x0+cw, y+dy+ch)
 		pill(p, r, float64(ch)/2, mix(ui.ChromeBg, red, 0.2), red, a, a, 1.5)
 		f.chip.draw(p, c.Verdict, -1, x0+20, f.chip.baseline(r.Min.Y, ch), fg, a, true)
+		y = r.Max.Y
+	}
+	// The footnote sits at the foot of the canvas, clear of the recap; a
+	// canvas too short for both leaves it out (the metadata keeps it).
+	if c.Footnote != "" {
+		fh := f.kicker.lineH
+		fy := bottom - 12 - fh
+		if fy >= y+12 {
+			a, _ = alpha()
+			f.kicker.draw(p, c.Footnote, -1, x0, f.kicker.baseline(fy, fh), mix(fg, ui.ChromeBg, 0.5), a, false)
+		}
 	}
 	return img
 }

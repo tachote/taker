@@ -48,6 +48,8 @@ type flowSpec struct {
 	Summary string
 	Outro   bool
 	Verdict string
+	// NoProvenance drops the outro's "Generated with taker" footnote.
+	NoProvenance bool
 }
 
 type specStep struct {
@@ -95,7 +97,7 @@ func usageAt(at, format string, args ...any) error {
 
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
-		"hold", "last_hold", "loop", "steps", "intro", "outro"}
+		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance"}
 	specIntroKeys  = []string{"summary"}
 	specOutroKeys  = []string{"verdict"}
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
@@ -164,6 +166,12 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 	}
 	if sp.Outro, err2 = g.card("outro", specOutroKeys, map[string]*string{"verdict": &sp.Verdict}); err2 != nil {
 		return nil, err2
+	}
+	if _, ok := top["provenance"]; ok {
+		sp.NoProvenance = !g.bool("provenance")
+		if g.err != nil {
+			return nil, g.err
+		}
 	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
 		return nil, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang)
@@ -877,6 +885,8 @@ Top level
                                                stages; needs "title". Object: {"summary": "one or two lines"}
   outro       true or object    none           a recap card after the last step: each stage with its impact
                                                line. Object: {"verdict": "a red chip under the recap"}
+  provenance  boolean           true           the outro's muted footnote "Generated with taker <version> ·
+                                               <UTC>"; false leaves it out (the file metadata keeps it)
 
 Every step
   kind        string            inferred       http, term, snap or image (http when request/response is given,

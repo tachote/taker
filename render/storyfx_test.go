@@ -201,3 +201,33 @@ func TestKeyframesStandAlone(t *testing.T) {
 		}
 	}
 }
+
+// The outro's provenance footnote is a muted line at the canvas foot, below
+// the recap; without it the card is unchanged.
+func TestOutroFootnote(t *testing.T) {
+	steps := storySteps(t)
+	cards := []CardStage{{Label: "Request", Impact: "write:admin"}, {Label: "Code"}, {Label: "Effect"}}
+	frame := func(foot string) *image.NRGBA {
+		cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, Outro: &StoryCard{Stages: cards, Verdict: "Admin", Footnote: foot, Lang: "en"}}
+		s, err := newStory(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.cardFrame(cfg.Outro, true, 1e6)
+	}
+	plain, noted := frame(""), frame("Generated with taker vtest · 2026-11-28T00:00:00Z")
+	top := plain.Rect.Max.Y
+	for y := plain.Rect.Min.Y; y < plain.Rect.Max.Y; y++ {
+		for x := plain.Rect.Min.X; x < plain.Rect.Max.X; x++ {
+			if plain.NRGBAAt(x, y) != noted.NRGBAAt(x, y) {
+				top = min(top, y)
+			}
+		}
+	}
+	if top == plain.Rect.Max.Y {
+		t.Fatal("the footnote drew nothing")
+	}
+	if top < plain.Rect.Max.Y-40 {
+		t.Errorf("the footnote reaches y=%d, above the canvas foot (%d)", top, plain.Rect.Max.Y)
+	}
+}

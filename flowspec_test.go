@@ -598,3 +598,27 @@ func TestFlowSpecHelpNamesEveryKey(t *testing.T) {
 		}
 	}
 }
+
+// "provenance" turns the outro's footnote off; it takes only a boolean.
+func TestFlowSpecProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		val  any
+		want bool
+	}{{nil, false}, {true, false}, {false, true}} {
+		s := goodSpec()
+		if tc.val != nil {
+			s["provenance"] = tc.val
+		}
+		data, _ := json.Marshal(s)
+		sp, err := parseFlowSpec(data, t.TempDir())
+		if err != nil || sp.NoProvenance != tc.want {
+			t.Errorf("provenance %v: NoProvenance %v, err %v", tc.val, sp != nil && sp.NoProvenance, err)
+		}
+	}
+	s := goodSpec()
+	s["provenance"] = "no"
+	data, _ := json.Marshal(s)
+	if _, err := parseFlowSpec(data, t.TempDir()); err == nil || !strings.Contains(err.Error(), "provenance: must be true or false") {
+		t.Errorf("a string provenance: %v", err)
+	}
+}

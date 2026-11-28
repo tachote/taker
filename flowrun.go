@@ -872,6 +872,14 @@ func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) strin
 			return refuse("outro.verdict")
 		}
 		o.outro = &render.StoryCard{Title: o.title, Stages: stages, Verdict: v, Lang: o.lang}
+		if !sp.NoProvenance {
+			// The same version and time the file's metadata records.
+			f := "Generated with taker %s · %s"
+			if o.lang == "es" {
+				f = "Generado con taker %s · %s"
+			}
+			o.outro.Footnote = fmt.Sprintf(f, version, rep.rep.Generated)
+		}
 	} else if impacts {
 		rep.warn("impact shows on the outro card; add \"outro\": true to show it")
 	}

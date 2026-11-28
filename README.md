@@ -382,6 +382,7 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `loop` | `0` | Times the GIF plays; `0` loops forever |
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
 | `outro` | | `true` or `{"verdict": "..."}`: a card after the last step, one row per stage with its `impact` line, and the verdict in a red chip |
+| `provenance` | `true` | The outro card's muted footnote `Generated with taker <version> · <UTC>` (`Generado con taker` in Spanish), the same version and time the file's metadata records; `false` leaves it out. The GIF comment, the WebM tags and each key frame's PNG text keep the version, the UTC time and the sha256 of every input either way |
 
 Every step takes these keys:
 
