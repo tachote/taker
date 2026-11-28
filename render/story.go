@@ -1358,6 +1358,19 @@ func anyCommand(st *storyStep, rows []int) bool {
 	return false
 }
 
+// narrAt is st.narrAt as played: in the rest that ends a stage the caret
+// stops blinking, so the stage's settled frame, its key frame, has the
+// beat typed and no caret.
+func (s *story) narrAt(st *storyStep, t float64) narrState {
+	n := st.narrAt(t, s.speed)
+	if n.caret && n.beat >= 0 && n.chars >= st.chars(n.beat) {
+		if _, to := st.beatSpan(n.beat); t >= to-s.settleMS(st, n.beat) {
+			n.caret = false
+		}
+	}
+	return n
+}
+
 func (st *storyStep) narrAt(t, speed float64) narrState {
 	ns := narrState{beat: -1}
 	for b, at := range st.beatAt {
@@ -1423,13 +1436,13 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			}
 			c := ph.motion(mt)
 			stepT := ph.start + t
-			n := st.narrAt(stepT, s.speed)
+			n := s.narrAt(st, stepT)
 			fx := s.fxAt(st, n.beat, stepT)
 			still := t >= ph.anim && !n.caret && !ph.live
 			if still {
 				// Hold, unless an effect moves before the next look.
 				nt := stepT + s.progMS
-				if s.fxAt(st, st.narrAt(nt, s.speed).beat, nt) == fx {
+				if s.fxAt(st, s.narrAt(st, nt).beat, nt) == fx {
 					dt = s.progMS
 				}
 			}

@@ -10,7 +10,7 @@
     "summary": "La app pide un token solo con read:users y el servidor le da también write:admin."
   },
   "outro": {
-    "verdict": "Impacto: un token pedido con read:users trae write:admin y lee la API de administración"
+    "verdict": "Impacto: el token trae write:admin sin pedirlo y lee cuentas admin"
   },
   "steps": [
     {

@@ -888,3 +888,34 @@ func TestKeyframesAreVideoFrames(t *testing.T) {
 		}
 	}
 }
+
+// A stage's settled rest, where its key frame is taken, shows the beat fully
+// typed and no caret, on the last step too, where the caret used to blink
+// to the end so the stage never settled.
+func TestSettledBeatHasNoCaret(t *testing.T) {
+	steps := storySteps(t)
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 3, HoldMS: 200, LastHoldMS: 3000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, st := range s.steps {
+		for b := range st.beatAt {
+			settle := s.settleMS(st, b)
+			if settle == 0 {
+				continue
+			}
+			_, to := st.beatSpan(b)
+			for _, at := range []float64{to - settle, to - 1} {
+				n := s.narrAt(st, at)
+				if n.beat != b || n.chars < st.chars(b) || n.caret {
+					t.Errorf("step %d beat %d at %.0f ms (rest from %.0f): %+v, want beat typed, no caret", st.idx, b, at, to-settle, n)
+				}
+			}
+			checked++
+		}
+	}
+	if checked < len(s.steps) {
+		t.Fatalf("checked %d settled beats over %d steps", checked, len(s.steps))
+	}
+}
