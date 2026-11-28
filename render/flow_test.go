@@ -175,7 +175,7 @@ func TestRenderFlowHoldFramesAreExact(t *testing.T) {
 func TestRenderFlowFidelityOnARealCapture(t *testing.T) {
 	a := codeStep(t)
 	b := flatStep(a.Rect.Dx(), 200, color.NRGBA{40, 40, 40, 255}, color.NRGBA{200, 200, 200, 255})
-	if _, ok := exactPalette(a); ok {
+	if _, ok := exactPalette(a, 256); ok {
 		t.Fatal("the code step fits 256 colours; it does not exercise the histogram path")
 	}
 	g, err := RenderFlow(&FlowConfig{

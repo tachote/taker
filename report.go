@@ -101,6 +101,37 @@ type FlowStep struct {
 	TakerMode    *string `json:"taker_mode"`
 	TakerVersion *string `json:"taker_version"`
 	Redactions   *int    `json:"redactions"`
+	// The rest describe a step that taker flow played rather than showed:
+	// spec steps and steps with narration. Kind is the spec's (http, term,
+	// snap, image); Sources hash each input the step read, after masking,
+	// like a PNG's taker:sha256 (Path and SHA256 above repeat the first);
+	// Narration is what the band said, with <redacted> where it drew a
+	// box; StartMS and DurationMS place the step in one pass of the GIF
+	// and Phases its moments.
+	Kind       string        `json:"kind,omitempty"`
+	Animate    string        `json:"animate,omitempty"`
+	Sources    []StepSource  `json:"sources,omitempty"`
+	Narration  []string      `json:"narration,omitempty"`
+	Marks      []MarkReport  `json:"marks,omitempty"`
+	StartMS    int           `json:"start_ms,omitempty"`
+	DurationMS int           `json:"duration_ms,omitempty"`
+	Phases     []PhaseReport `json:"phases,omitempty"`
+}
+
+// StepSource is one input file of a played step.
+type StepSource struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// PhaseReport is one moment of a played step, in ms from the GIF's start.
+// Beat is the narration beat that starts with it, -1 for none.
+type PhaseReport struct {
+	Name    string `json:"name"`
+	StartMS int    `json:"start_ms"`
+	EndMS   int    `json:"end_ms"`
+	Beat    int    `json:"beat"`
 }
 
 // SourceHash names one rendered input and its fingerprint: "source" for a
@@ -209,6 +240,13 @@ type reporter struct {
 	// fragment behind. The image masks them only as whole tokens (see
 	// redactFragRes).
 	fragOnly []string
+	// quiet is a flow step's reporter: what it finds goes to the flow's
+	// report, not to stderr or stdout of its own.
+	quiet bool
+	// drop, when set, swallows a warning before it is scrubbed — the flow
+	// uses it for the "matched nothing" of a needle that applies to every
+	// step, which is news only if it matched nowhere.
+	drop func(msg string) bool
 }
 
 func newReporter(format, mode string) *reporter {
@@ -305,7 +343,11 @@ func scrubRedactArgs(s string) string {
 // another would mask the shorter one first. A single scan emitting the marker
 // and skipping the match does neither, and it also covers the %q-quoted form
 // a warning produces for a needle holding " or \.
-func (r *reporter) scrub(s string) string {
+func (r *reporter) scrub(s string) string { return r.scrubTo(s, "<redacted>") }
+
+// scrubTo is scrub with another marker: narration drawn in a GIF marks a
+// hidden span with a box glyph instead of the word.
+func (r *reporter) scrubTo(s, marker string) string {
 	if len(r.secrets) == 0 && len(r.secretRes) == 0 {
 		return s
 	}
@@ -317,13 +359,13 @@ func (r *reporter) scrub(s string) string {
 		// document — format-time, the mid-run pass, emit — and a needle that
 		// matched inside <redacted> would nest markers every pass. Skipping
 		// it is what makes re-scrubbing idempotent.
-		if strings.HasPrefix(s[i:], "<redacted>") {
-			b.WriteString("<redacted>")
-			i += len("<redacted>")
+		if strings.HasPrefix(s[i:], marker) {
+			b.WriteString(marker)
+			i += len(marker)
 			continue
 		}
 		if n := m.matchLen(s, i); n > 0 {
-			b.WriteString("<redacted>")
+			b.WriteString(marker)
 			i += n
 			continue
 		}
@@ -566,6 +608,9 @@ func (r *reporter) helpf(format string, args ...any) {
 // note prints a human line that the report does not need to carry — scrubbed
 // like every channel, because stderr is what people pipe into logs.
 func (r *reporter) note(format string, args ...any) {
+	if r.quiet {
+		return
+	}
 	fmt.Fprint(os.Stderr, "taker: "+r.scrub(fmt.Sprintf(format, args...))+"\n")
 }
 
@@ -578,6 +623,9 @@ func (r *reporter) note(format string, args ...any) {
 // report's warnings array has to be able to tell a caveat from an ordinary line,
 // and the same text travels in all three.
 func (r *reporter) warn(format string, args ...any) {
+	if r.drop != nil && r.drop(fmt.Sprintf(format, args...)) {
+		return
+	}
 	msg := r.scrub(fmt.Sprintf(format, args...))
 	r.note("warning: %s", msg)
 	r.rep.Warnings = append(r.rep.Warnings, msg)
@@ -662,6 +710,9 @@ func (r *reporter) emit(code int) int {
 	// secrets were known, a warning carrying a secret — survives into the
 	// document. Scrubbing is idempotent; ordering never decides safety.
 	r.scrubSecrets()
+	if r.quiet {
+		return code
+	}
 	switch {
 	case r.format == "json":
 		// No HTML escaping: this is not going into a web page, and the

@@ -30,6 +30,11 @@ type FlowCmd struct {
 	LastHold   float64  `name:"last-hold" default:"0" help:"Seconds on the last step (default: twice --hold)."`
 	Loop       int      `name:"loop" default:"0" help:"Times the GIF plays; 0 loops forever."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme of the step band. Use --list-themes to see options."`
+	Spec       string   `name:"spec" placeholder:"FILE" help:"Play the steps a JSON spec describes, with narration ('-' reads stdin). See --example-spec."`
+	Example    bool     `name:"example-spec" help:"Print a complete example spec and exit."`
+	Say        []string `name:"say" sep:"none" help:"Narration for the next image, in order; repeat --say per image."`
+	Speed      float64  `name:"speed" default:"1" help:"Playback speed of a narrated flow: 2 plays twice as fast (0.25 to 4)."`
+	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
 	DryRun     bool     `name:"dry-run" help:"Build the GIF and report without writing it."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
 	TOON       bool     `name:"toon" help:"Write the report as TOON — same document, typically 25-40% fewer tokens than --json."`
@@ -53,6 +58,18 @@ type flowInput struct {
 }
 
 func runFlow(cmd *FlowCmd, rep *reporter) int {
+	argv := os.Args[1:]
+	if cmd.Example {
+		fmt.Fprint(rep.out, exampleSpec)
+		return exitOK
+	}
+	if cmd.Spec != "" {
+		if len(cmd.Images) > 0 || len(cmd.Step) > 0 || len(cmd.Say) > 0 {
+			rep.helpf("put the images, labels and narration in the spec's steps")
+			return rep.fail(exitUsage, kindUsage, "--spec takes no images, -s or --say")
+		}
+		return runFlowSpec(cmd, rep, argv)
+	}
 	example := "taker flow request.png response.png effect.png -s Request -s Response -s Effect -o poc.gif"
 	n := len(cmd.Images)
 	if n < render.MinFlowSteps || n > render.MaxFlowSteps {
@@ -67,8 +84,17 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 	// Kong drops an empty value from a string slice, which would shift every
 	// later label onto the wrong step; the raw argv is the only place an
 	// empty -s is still visible.
-	if code := flowEmptyStep(rep, os.Args[1:]); code != 0 {
+	if code := flowEmptyStep(rep, argv); code != 0 {
 		return code
+	}
+	if len(cmd.Say) > n {
+		rep.helpf("give one --say per image, in order")
+		return rep.fail(exitUsage, kindUsage, "%d --say for %d images", len(cmd.Say), n)
+	}
+	for _, s := range cmd.Say {
+		if strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == render.RedactRune }) {
+			return rep.fail(exitUsage, kindUsage, "--say %q holds a control or private-use character", s)
+		}
 	}
 	for _, l := range cmd.Step {
 		if strings.ContainsFunc(l, unicode.IsControl) {
@@ -163,6 +189,9 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 	rep.rep.Redactions = total
 	rep.rep.Transition = string(tr)
 
+	if len(cmd.Say) > 0 {
+		return sayFlow(cmd, rep, argv, steps, labels)
+	}
 	lay := render.LayoutFlow(steps)
 	if lay.Width > render.MaxImageSide || lay.Height > render.MaxImageSide {
 		rep.helpf("render the tallest step with fewer lines, or split the flow")
@@ -218,6 +247,14 @@ func flowEmptyStep(rep *reporter, argv []string) int {
 			empty = i+1 >= len(argv) || argv[i+1] == ""
 		case a == "--step=" || a == "-s=":
 			empty = true
+		case a == "--say":
+			if i+1 >= len(argv) || argv[i+1] == "" {
+				rep.helpf("leave --say out for the last images to show them without narration")
+				return rep.fail(exitUsage, kindUsage, "--say needs a non-empty value")
+			}
+		case a == "--say=":
+			rep.helpf("leave --say out for the last images to show them without narration")
+			return rep.fail(exitUsage, kindUsage, "--say needs a non-empty value")
 		}
 		if empty {
 			rep.helpf("leave -s out for a step to get its default label, Step N")
@@ -288,4 +325,22 @@ func flowProvenance(rep *reporter) [][2]string {
 		meta = append(meta, [2]string{"taker:sha256:" + h.Name, h.Sum})
 	}
 	return slices.Clip(meta)
+}
+
+// sayFlow plays finished PNGs with narration: each image as it is — a PNG
+// has no layers to play from — under the band that says what it shows.
+func sayFlow(cmd *FlowCmd, rep *reporter, argv []string, imgs []image.Image, labels []string) int {
+	o, code := storyOptions(cmd, rep, nil, argv)
+	if o == nil {
+		return code
+	}
+	steps := make([]render.StoryStep, len(imgs))
+	for i, img := range imgs {
+		steps[i] = render.StoryStep{Label: labels[i], Final: toNRGBA(img), Animate: render.AnimNone, ElapsedMS: -1}
+		if i < len(cmd.Say) {
+			steps[i].Beats = []string{rep.scrubTo(cmd.Say[i], string(render.RedactRune))}
+			rep.rep.Steps[i].Narration = []string{reportNarration(steps[i].Beats[0])}
+		}
+	}
+	return playStory(cmd, rep, o, steps, rep.rep.Steps, func(i, _ int) string { return fmt.Sprintf("--say #%d", i+1) })
 }

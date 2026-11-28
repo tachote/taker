@@ -177,6 +177,18 @@ func uniformKeys(arr []any) ([]string, bool) {
 	if !ok {
 		return nil, false
 	}
+	// A table row holds scalars; an item with a nested array or object
+	// (a flow step's sources) goes out as a list item instead.
+	for _, item := range arr {
+		if obj, ok := item.(*toonObj); ok {
+			for _, v := range obj.vals {
+				switch v.(type) {
+				case *toonObj, []any:
+					return nil, false
+				}
+			}
+		}
+	}
 	for _, item := range arr[1:] {
 		obj, ok := item.(*toonObj)
 		if !ok || len(obj.keys) != len(first.keys) {

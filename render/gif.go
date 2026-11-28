@@ -168,6 +168,52 @@ func (s *frameSink) full(img *image.NRGBA, ms float64) {
 	s.emit(r, img, ms)
 }
 
+// keyCopy sends img whole, like key, but copies it: the caller may reuse
+// its buffer for the next frame.
+func (s *frameSink) keyCopy(img *image.NRGBA, ms float64) {
+	copy(s.cur.Pix, img.Pix)
+	s.emit(img.Rect, s.cur, ms)
+}
+
+// delta sends what changed since the previous frame, copying img so the
+// caller may reuse its buffer. Inside the changed rectangle, pixels that did
+// not change are sent transparent: a frame that types one word into the
+// narration and ticks the progress bar changes two strips far apart, and
+// their bounding box is most of the canvas. Transparent runs cost the LZW
+// coder next to nothing, and with disposal none they leave the previous
+// pixels — exact, as quantized when they were last drawn — in place.
+func (s *frameSink) delta(img *image.NRGBA, ms float64) {
+	if len(s.rects) == 0 {
+		s.keyCopy(img, ms)
+		return
+	}
+	r := diffRect(s.cur, img, img.Rect)
+	if r.Empty() {
+		s.delays[len(s.delays)-1] += ms
+		return
+	}
+	crop := image.NewNRGBA(r)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		src := img.Pix[img.PixOffset(r.Min.X, y):img.PixOffset(r.Max.X, y)]
+		cur := s.cur.Pix[s.cur.PixOffset(r.Min.X, y):s.cur.PixOffset(r.Max.X, y)]
+		dst := crop.Pix[crop.PixOffset(r.Min.X, y):crop.PixOffset(r.Max.X, y)]
+		for i := 0; i < len(src); i += 4 {
+			if src[i] != cur[i] || src[i+1] != cur[i+1] || src[i+2] != cur[i+2] {
+				copy(dst[i:i+4], src[i:i+4])
+				dst[i+3] = 0xff
+				copy(cur[i:i+4], src[i:i+4])
+			}
+		}
+	}
+	i := len(s.rects)
+	s.rects = append(s.rects, r)
+	s.delays = append(s.delays, ms)
+	s.mu.Lock()
+	s.out = append(s.out, nil)
+	s.mu.Unlock()
+	s.jobs <- sinkJob{i: i, img: crop}
+}
+
 // patch paints r with c and sends it.
 func (s *frameSink) patch(r image.Rectangle, c color.NRGBA, ms float64) {
 	r = r.Intersect(s.cur.Rect)
@@ -297,15 +343,27 @@ func diffRect(a, b *image.NRGBA, r image.Rectangle) image.Rectangle {
 // every chosen colour — a red mark border or a black redaction box covers
 // few pixels and must not be traded for a fifth grey. Every pixel then maps
 // through a 32k lookup table, so the per-pixel cost is a shift and a load.
+//
+// A pixel with alpha 0 is "unchanged" (see delta): it maps to a transparent
+// entry kept at the end of the palette, and the colours get one entry less.
 func quantize(img *image.NRGBA) *image.Paletted {
-	if pal, ok := exactPalette(img); ok {
-		return mapExact(img, pal)
+	clear := hasClear(img)
+	size := 256
+	if clear {
+		size = 255
+	}
+	if pal, ok := exactPalette(img, size); ok {
+		return mapExact(img, pal, clear)
 	}
 	var h histogram
 	h.add(img)
-	pal := h.palette(256)
+	pal := h.palette(size)
 	var lut [1 << 15]uint8
 	h.fillLUT(&lut, pal)
+	ti := uint8(len(pal))
+	if clear {
+		pal = append(pal, color.NRGBA{})
+	}
 	out := image.NewPaletted(img.Rect, pal)
 	pix := img.Pix
 	b := img.Rect
@@ -313,11 +371,29 @@ func quantize(img *image.NRGBA) *image.Paletted {
 		src := pix[y*img.Stride : y*img.Stride+b.Dx()*4]
 		dst := out.Pix[y*out.Stride : y*out.Stride+b.Dx()]
 		for x := range dst {
-			p := src[x*4 : x*4+3 : x*4+3]
+			p := src[x*4 : x*4+4 : x*4+4]
+			if p[3] == 0 {
+				dst[x] = ti
+				continue
+			}
 			dst[x] = lut[bucket(p[0], p[1], p[2])]
 		}
 	}
 	return out
+}
+
+// hasClear reports whether img holds a pixel with alpha 0.
+func hasClear(img *image.NRGBA) bool {
+	b := img.Rect
+	for y := 0; y < b.Dy(); y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+b.Dx()*4]
+		for i := 3; i < len(row); i += 4 {
+			if row[i] == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func bucket(r, g, b uint8) int { return int(r>>3)<<10 | int(g>>3)<<5 | int(b>>3) }
@@ -327,20 +403,23 @@ func rgbKey(r, g, b uint8) uint32 { return uint32(r)<<16 | uint32(g)<<8 | uint32
 // exactPalette collects the distinct colours of img, giving up past 256.
 // Runs of one colour are the common case, so the map is only consulted when
 // the colour changes.
-func exactPalette(img *image.NRGBA) (map[uint32]uint8, bool) {
+func exactPalette(img *image.NRGBA, size int) (map[uint32]uint8, bool) {
 	seen := make(map[uint32]uint8, 64)
 	last := uint32(1 << 31)
 	b := img.Rect
 	for y := 0; y < b.Dy(); y++ {
 		row := img.Pix[y*img.Stride : y*img.Stride+b.Dx()*4]
 		for i := 0; i < len(row); i += 4 {
+			if row[i+3] == 0 {
+				continue
+			}
 			k := rgbKey(row[i], row[i+1], row[i+2])
 			if k == last {
 				continue
 			}
 			last = k
 			if _, ok := seen[k]; !ok {
-				if len(seen) == 256 {
+				if len(seen) == size {
 					return nil, false
 				}
 				seen[k] = uint8(len(seen))
@@ -350,10 +429,14 @@ func exactPalette(img *image.NRGBA) (map[uint32]uint8, bool) {
 	return seen, true
 }
 
-func mapExact(img *image.NRGBA, idx map[uint32]uint8) *image.Paletted {
+func mapExact(img *image.NRGBA, idx map[uint32]uint8, clear bool) *image.Paletted {
 	pal := make(color.Palette, len(idx))
 	for k, i := range idx {
 		pal[i] = color.NRGBA{uint8(k >> 16), uint8(k >> 8), uint8(k), 0xff}
+	}
+	ti := uint8(len(pal))
+	if clear {
+		pal = append(pal, color.NRGBA{})
 	}
 	out := image.NewPaletted(img.Rect, pal)
 	b := img.Rect
@@ -362,6 +445,10 @@ func mapExact(img *image.NRGBA, idx map[uint32]uint8) *image.Paletted {
 		row := img.Pix[y*img.Stride : y*img.Stride+b.Dx()*4]
 		dst := out.Pix[y*out.Stride : y*out.Stride+b.Dx()]
 		for x := range dst {
+			if row[x*4+3] == 0 {
+				dst[x] = ti
+				continue
+			}
 			k := rgbKey(row[x*4], row[x*4+1], row[x*4+2])
 			if k != last {
 				last, li = k, idx[k]
@@ -386,6 +473,9 @@ func (h *histogram) add(img *image.NRGBA) {
 	for y := 0; y < b.Dy(); y++ {
 		row := img.Pix[y*img.Stride : y*img.Stride+b.Dx()*4]
 		for i := 0; i < len(row); i += 4 {
+			if row[i+3] == 0 {
+				continue
+			}
 			r, g, bl := row[i], row[i+1], row[i+2]
 			k := bucket(r, g, bl)
 			c := rgbKey(r, g, bl)

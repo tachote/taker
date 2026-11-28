@@ -1,0 +1,292 @@
+package render
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/gif"
+	"image/png"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/tachote/taker/highlight"
+)
+
+const termSecret = "sk_live_ABCDEFGH12345678"
+
+// termVariants renders a transcript whose command carries a secret that a
+// pattern redacts — but only whole: its first half does not match.
+func termVariants(t *testing.T) ([3]*image.NRGBA, *Geometry, map[int]bool) {
+	t.Helper()
+	src := "$ curl -s -H 'Authorization: Bearer " + termSecret + "' https://api.example.test/users\n" +
+		"[{\"id\":1,\"name\":\"admin\",\"role\":\"admin\"}]\n" +
+		"$ echo done\n" +
+		"done\n"
+	lines, err := highlight.TokenizeTabs(src, "text", "session.txt", DefaultTheme.Chroma, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := strings.Index(src, termSecret) // the secret is on line 1
+	var out [3]*image.NRGBA
+	geo := &Geometry{}
+	for v := VariantFinal; v <= VariantBlank; v++ {
+		cfg := &Config{
+			Lines: lines, Title: "session", Theme: DefaultTheme, noWarn: true, Terminal: true,
+			Wrap: true, WrapWidth: 60,
+			HighlightLines: highlight.Marks{2: {{Start: 25, End: 39}}},
+			RedactRegions:  highlight.Marks{1: {{Start: at, End: at + len(termSecret)}}},
+			RedactAsked:    true, WindowChrome: true, Variant: v,
+		}
+		if v == VariantFinal {
+			cfg.Geometry = geo
+		}
+		img, err := Render(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[v] = img
+	}
+	return out, geo, map[int]bool{1: true, 3: true}
+}
+
+func storySteps(t *testing.T) []StoryStep {
+	h, hg := httpVariants(t)
+	s, sg := snapVariants(t)
+	tm, tg, typed := termVariants(t)
+	return []StoryStep{
+		{Label: "Request", Theme: BurpTheme, Final: h[0], NoMarks: h[1], Blank: h[2], Geo: hg, Animate: AnimSend,
+			Beats:  []string{"The attacker logs in with a password of \uE000.", "The server answers with an admin token."},
+			Status: "200 OK", ElapsedMS: 143, Lang: "en"},
+		{Label: "Code", Final: s[0], NoMarks: s[1], Blank: s[2], Geo: sg, Animate: AnimReveal,
+			Beats: []string{"The query is built by concatenating user input."}},
+		{Label: "Effect", Final: tm[0], NoMarks: tm[1], Blank: tm[2], Geo: tg, Animate: AnimType, TypeLines: typed,
+			Beats: []string{"With the token the attacker lists every user."}},
+	}
+}
+
+// Every pixel of every frame's evidence area is a pixel of one of the
+// step's renders at the same place, or was drawn by an overlay; nothing in
+// the redacted span ever shows anything but the box or the empty row.
+func TestStoryFramesComeFromRenders(t *testing.T) {
+	steps := storySteps(t)
+	frames, overlays := 0, 0
+	seen := map[int]bool{}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Speed: 4, HoldMS: 300, LastHoldMS: 300}
+	lay := StoryLayout{}
+	cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
+		if info.transition {
+			return
+		}
+		frames++
+		st := steps[info.step]
+		ox := (fr.Rect.Dx() - st.Final.Rect.Dx()) / 2
+		for y := flowBandH; y < flowBandH+lay.ContentH; y++ {
+			for x := 0; x < fr.Rect.Dx(); x++ {
+				if mask.AlphaAt(x, y).A != 0 {
+					overlays++
+					continue
+				}
+				got := fr.NRGBAAt(x, y)
+				p := image.Pt(x-ox, y-flowBandH)
+				if !p.In(st.Final.Rect) {
+					if got != DefaultTheme.UI.ChromeBg {
+						t.Fatalf("step %d: pixel (%d,%d) outside the step is %v", info.step, x, y, got)
+					}
+					continue
+				}
+				f, n, b := st.Final.NRGBAAt(p.X, p.Y), st.NoMarks.NRGBAAt(p.X, p.Y), st.Blank.NRGBAAt(p.X, p.Y)
+				if got != f && got != n && got != b {
+					t.Fatalf("step %d: pixel (%d,%d) = %v is in no render (final %v, no marks %v, blank %v)",
+						info.step, x, y, got, f, n, b)
+				}
+			}
+		}
+		seen[info.step] = true
+	}
+	imgs := make([]image.Image, len(steps))
+	beats := make([][]string, len(steps))
+	for i, s := range steps {
+		imgs[i], beats[i] = s.Final, s.Beats
+	}
+	var err error
+	if lay, err = LayoutStory(imgs, beats); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenderStory(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != len(steps) || frames < 20 || overlays == 0 {
+		t.Fatalf("checked %d frames over steps %v, %d overlay pixels", frames, seen, overlays)
+	}
+}
+
+// A partial render of the typed command would put the secret's first half
+// on screen: the pattern only matches it whole. The story never renders a
+// partial line, so while the command is typed the secret's cells show the
+// empty row or the box, never ink.
+func TestStoryTypingNeverShowsAPartialSecret(t *testing.T) {
+	re := regexp.MustCompile(`sk_live_[A-Za-z0-9]{16,}`)
+	if re.MatchString(termSecret[:16]) {
+		t.Fatal("the test needs a prefix the pattern does not match")
+	}
+	imgs, geo, typed := termVariants(t)
+	// The redaction box: where Final differs from Blank but agrees with
+	// NoMarks on line 1, past the secret's start cell.
+	var row RowGeom
+	for _, r := range geo.Rows {
+		if r.Line == 1 && !r.Continuation {
+			row = r
+			break
+		}
+	}
+	src := "$ curl -s -H 'Authorization: Bearer "
+	at := len([]rune(src))
+	if row.Cells() <= at {
+		t.Fatalf("row 1 has %d cells", row.Cells())
+	}
+	box := image.Rect(row.Stops[at-1], row.Rect.Min.Y, row.Rect.Max.X, row.Rect.Max.Y)
+	st := StoryStep{Label: "x", Final: imgs[0], NoMarks: imgs[1], Blank: imgs[2], Geo: geo, Animate: AnimType, TypeLines: typed}
+	partial := 0
+	cfg := &StoryConfig{Steps: []StoryStep{st}, Theme: DefaultTheme, HoldMS: 100, LastHoldMS: 100}
+	cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
+		ox := (fr.Rect.Dx() - imgs[0].Rect.Dx()) / 2
+		inked := false
+		for y := box.Min.Y; y < box.Max.Y; y++ {
+			for x := box.Min.X; x < box.Max.X; x++ {
+				fx, fy := x+ox, y+flowBandH
+				if mask.AlphaAt(fx, fy).A != 0 {
+					continue
+				}
+				got := fr.NRGBAAt(fx, fy)
+				if got != imgs[0].NRGBAAt(x, y) && got != imgs[2].NRGBAAt(x, y) {
+					t.Fatalf("pixel (%d,%d) of the redacted span shows %v", x, y, got)
+				}
+				if got != imgs[2].NRGBAAt(x, y) {
+					inked = true
+				}
+			}
+		}
+		if inked {
+			partial++
+		}
+	}
+	if _, err := RenderStory(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if partial == 0 {
+		t.Fatal("the box never showed")
+	}
+}
+
+// Narration wraps inside the band and refuses nothing it can fit; a
+// redaction box counts as a fixed number of cells.
+func TestWrapNarration(t *testing.T) {
+	got := wrapNarration("one two three four five", 9)
+	want := []string{"one two", "three", "four five"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("wrap = %q, want %q", got, want)
+	}
+	if got := wrapNarration("ab \uE000 cd", 8); len(got) != 3 {
+		t.Errorf("a box of %d cells should push cd down: %q", narrBoxRune, got)
+	}
+	if got := wrapNarration("abcdefghijkl", 5); fmt.Sprint(got) != "[abcde fghij kl]" {
+		t.Errorf("long word = %q", got)
+	}
+	if got := wrapNarration("a\nb", 20); len(got) != 2 {
+		t.Errorf("newline = %q", got)
+	}
+}
+
+// A beat lasts as long as it takes to type and read; a step lasts at least
+// as long as its beats; speed shortens everything.
+func TestStoryTiming(t *testing.T) {
+	steps := storySteps(t)
+	g1, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 1000, LastHoldMS: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 2, HoldMS: 1000, LastHoldMS: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, st := range g1.Steps {
+		need := 0.0
+		for _, b := range steps[i].Beats {
+			need += beatMS(b, 1)
+		}
+		if d := float64(st.EndMS - st.StartMS); d < need {
+			t.Errorf("step %d lasts %.0fms, its beats need %.0fms", i, d, need)
+		}
+		if st.Phases[0].Beat != 0 {
+			t.Errorf("step %d: the first beat does not start with the first phase", i)
+		}
+	}
+	if steps[0].Animate == AnimSend {
+		names := []string{}
+		for _, p := range g1.Steps[0].Phases {
+			names = append(names, p.Name)
+		}
+		if strings.Join(names, ",") != "request,send,response,hold" {
+			t.Errorf("send phases = %v", names)
+		}
+		// The second beat comes in with the response.
+		if g1.Steps[0].Phases[2].Beat != 1 {
+			t.Errorf("beat 2 is not at the response")
+		}
+	}
+	d1, d2 := g1.Steps[2].EndMS, g2.Steps[2].EndMS
+	if !(d2 < d1*6/10) {
+		t.Errorf("speed 2 ends at %dms, speed 1 at %dms", d2, d1)
+	}
+	if testing.Verbose() {
+		for i, st := range g1.Steps {
+			for _, p := range st.Phases {
+				t.Logf("step %d %-9s %6d–%6d beat %d", i, p.Name, p.StartMS, p.EndMS, p.Beat)
+			}
+		}
+		t.Logf("%d bytes", len(g1.Data))
+	}
+}
+
+// TAKER_STORY_DUMP=dir writes the story and every distinct frame, for a
+// person to look at.
+func TestStoryDump(t *testing.T) {
+	dir := os.Getenv("TAKER_STORY_DUMP")
+	if dir == "" {
+		t.Skip("set TAKER_STORY_DUMP")
+	}
+	for _, th := range []*Theme{DefaultTheme, mustTheme(t, "github-light")} {
+		steps := storySteps(t)
+		n := 0
+		cfg := &StoryConfig{Steps: steps, Theme: th, Title: "IDOR · admin", Transition: TransitionFade, Speed: 1, HoldMS: 1200, LastHoldMS: 2500}
+		sub := filepath.Join(dir, th.Name)
+		_ = os.MkdirAll(sub, 0o755)
+		cfg.observe = func(fr *image.NRGBA, _ *image.Alpha, info frameInfo) {
+			n++
+			var b bytes.Buffer
+			_ = png.Encode(&b, fr)
+			_ = os.WriteFile(filepath.Join(sub, fmt.Sprintf("f%04d-s%d.png", n, info.step)), b.Bytes(), 0o644)
+		}
+		g, err := RenderStory(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(dir, th.Name+".gif"), g.Data, 0o644)
+		dec, err := gif.DecodeAll(bytes.NewReader(g.Data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d frames observed, %d in gif, %d bytes", th.Name, n, len(dec.Image), len(g.Data))
+	}
+}
+
+func mustTheme(t *testing.T, name string) *Theme {
+	th, ok := Themes[name]
+	if !ok {
+		t.Fatalf("no theme %s", name)
+	}
+	return th
+}

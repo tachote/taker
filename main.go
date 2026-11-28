@@ -1550,7 +1550,8 @@ type terminalRun struct {
 	redactAsked bool
 	output      string
 	dryRun      bool
-	trimHelp    string // the next command when the transcript is too tall to render
+	trimHelp    string           // the next command when the transcript is too tall to render
+	geo         *render.Geometry // filled with the layout when a flow plays the transcript
 }
 
 // finishTerminal renders a transcript the way a terminal window looks: no
@@ -1589,6 +1590,7 @@ func terminalConfig(t *terminalRun, rep *reporter) *render.Config {
 		WindowChrome:   t.chrome == "window",
 		Shadow:         t.shadow,
 		Warn:           func(msg string) { rep.warn("%s", msg) },
+		Geometry:       t.geo,
 	}
 }
 

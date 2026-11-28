@@ -1,0 +1,562 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/tachote/taker/render"
+)
+
+// flowOpts is how a story plays, from the spec with the flags typed on the
+// command line on top.
+type flowOpts struct {
+	theme      *render.Theme
+	themeName  string
+	transition render.Transition
+	holdMS     int
+	lastHoldMS int
+	loop       int
+	speed      float64
+	title      string
+	lang       string
+}
+
+// Narration-era defaults: a step's own animation and beats take the time;
+// the hold is the still moment after them.
+const (
+	storyHold     = 1.2
+	storyLastHold = 2.5
+	// Past a minute a GIF is a video nobody watches to the end.
+	storyWarnMS = 60_000
+)
+
+// storyOptions resolves and checks the options. sp is nil in PNG mode.
+func storyOptions(cmd *FlowCmd, rep *reporter, sp *flowSpec, argv []string) (*flowOpts, int) {
+	o := &flowOpts{themeName: cmd.Theme, speed: cmd.Speed, title: cmd.Title, lang: "en", loop: cmd.Loop}
+	trName := cmd.Transition
+	hold, lastHold := cmd.Hold, cmd.LastHold
+	holdGiven := sp == nil || specFlagGiven(argv, "--hold")
+	if sp != nil {
+		o.lang = sp.Lang
+		if sp.Theme != "" && !specFlagGiven(argv, "-T", "--theme") {
+			o.themeName = sp.Theme
+		}
+		if sp.Transition != "" && !specFlagGiven(argv, "--transition") {
+			trName = sp.Transition
+		}
+		if !specFlagGiven(argv, "--speed") {
+			o.speed = sp.Speed
+		}
+		if sp.Title != "" && !specFlagGiven(argv, "--title") {
+			o.title = sp.Title
+		}
+		if sp.HasLoop && !specFlagGiven(argv, "--loop") {
+			o.loop = sp.Loop
+		}
+		if !holdGiven {
+			hold = storyHold
+			if sp.Hold > 0 {
+				hold, holdGiven = sp.Hold, true
+			}
+		}
+		if !specFlagGiven(argv, "--last-hold") {
+			lastHold = sp.LastHold
+			if lastHold == 0 && !holdGiven {
+				lastHold = storyLastHold
+			}
+		}
+	}
+	if strings.ContainsFunc(o.title, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return nil, rep.fail(exitUsage, kindUsage, "the title holds a control character; the band draws one line")
+	}
+	o.transition = render.Transition(strings.ToLower(trName))
+	if o.transition != render.TransitionFade && o.transition != render.TransitionSlide && o.transition != render.TransitionNone {
+		return nil, rep.fail(exitUsage, kindUsage, "transition must be fade, slide or none, got %q", trName)
+	}
+	if !(hold >= flowMinHold && hold <= flowMaxHold) {
+		return nil, rep.fail(exitUsage, kindUsage, "hold must be %g to %g seconds, got %g", flowMinHold, flowMaxHold, hold)
+	}
+	if lastHold == 0 {
+		lastHold = 2 * hold
+	} else if !(lastHold >= flowMinHold && lastHold <= 2*flowMaxHold) {
+		return nil, rep.fail(exitUsage, kindUsage, "last hold must be %g to %g seconds, got %g", flowMinHold, 2*flowMaxHold, lastHold)
+	}
+	if o.loop < 0 || o.loop > flowMaxLoop {
+		return nil, rep.fail(exitUsage, kindUsage, "loop must be 0 (forever) to %d, got %d", flowMaxLoop, o.loop)
+	}
+	if !(o.speed >= 0.25 && o.speed <= 4) {
+		return nil, rep.fail(exitUsage, kindUsage, "speed must be 0.25 to 4, got %g", o.speed)
+	}
+	theme, ok := render.Themes[strings.ToLower(o.themeName)]
+	if !ok {
+		themeHelp(rep)
+		return nil, rep.fail(exitUsage, kindUsage, "unknown theme %q", o.themeName)
+	}
+	o.theme = theme
+	o.holdMS = int(math.Round(hold * 1000))
+	o.lastHoldMS = int(math.Round(lastHold * 1000))
+	return o, 0
+}
+
+// readSpec reads a spec file, or stdin for "-". Relative paths in it start
+// at the directory it is in.
+func readSpec(path string) ([]byte, string, error) {
+	if path == "-" {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return nil, "", fmt.Errorf("read spec from stdin: %w", err)
+		}
+		wd, err := os.Getwd()
+		return data, wd, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, filepath.Dir(path), nil
+}
+
+// runFlowSpec renders every step of a spec and plays them as one story.
+func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
+	data, dir, err := readSpec(cmd.Spec)
+	if err != nil {
+		return rep.fail(exitInput, kindInput, "--spec: %v", err)
+	}
+	// The needles first: from here on no message carries them, the spec's
+	// own errors included.
+	lits, pats := specNeedles(data)
+	rep.setSecretsAll(slices.Concat(lits, pats), lits)
+	var res []*regexp.Regexp
+	for _, p := range pats {
+		if re, err := regexp.Compile(p); err == nil {
+			res = append(res, re)
+		}
+	}
+	rep.secretRes = res
+	rep.scrubSecrets()
+
+	sp, err := parseFlowSpec(data, dir)
+	if err == nil {
+		err = sp.checkFiles()
+	}
+	if err != nil {
+		var se *specErr
+		if errors.As(err, &se) {
+			if se.code == exitUsage {
+				rep.helpf("taker flow --example-spec prints a complete spec to start from")
+			}
+			kind := map[int]string{exitUsage: kindUsage, exitInput: kindInput, exitRefused: kindRefused}[se.code]
+			return rep.fail(se.code, kind, "%s", se.msg)
+		}
+		return rep.fail(exitUsage, kindUsage, "%v", err)
+	}
+	if code := flowOutputOK(cmd, rep, sp); code != 0 {
+		return code
+	}
+	opts, code := storyOptions(cmd, rep, sp, argv)
+	if opts == nil {
+		return code
+	}
+	// The spec is hashed with its needles masked, like every input: the
+	// raw hash would let anyone holding the GIF test guesses at them.
+	rep.addInput("spec", data)
+
+	// A needle of the spec applies to every step; that one step does not
+	// hold it is no news. It is news if no step does.
+	misses := map[string]int{}
+	drop := func(msg string) bool {
+		for _, g := range sp.Redact {
+			if msg == fmt.Sprintf("--redact %q matched nothing", g) {
+				misses["lit:"+g]++
+				return true
+			}
+		}
+		for _, g := range sp.RedactRe {
+			if msg == fmt.Sprintf("--redact-re %q matched nothing", g) {
+				misses["re:"+g]++
+				return true
+			}
+		}
+		return false
+	}
+	scrub := narrationScrubber(rep)
+	steps := make([]render.StoryStep, len(sp.Steps))
+	reports := make([]FlowStep, len(sp.Steps))
+	rendered, total := 0, 0
+	seen := map[string]bool{}
+	for i := range sp.Steps {
+		st := &sp.Steps[i]
+		ss, fs, code := buildSpecStep(sp, st, i, opts, cmd.Output, rep, drop, seen)
+		if ss == nil {
+			return code
+		}
+		for _, b := range st.Say {
+			ss.Beats = append(ss.Beats, scrub(b))
+		}
+		for _, b := range ss.Beats {
+			fs.Narration = append(fs.Narration, reportNarration(b))
+		}
+		if st.Kind != "image" {
+			rendered++
+		}
+		if fs.Redactions != nil {
+			total += *fs.Redactions
+		}
+		steps[i], reports[i] = *ss, fs
+	}
+	for _, g := range sp.Redact {
+		if rendered > 0 && misses["lit:"+g] == rendered {
+			rep.warn("redact %q matched nothing in any step", g)
+		}
+	}
+	for _, g := range sp.RedactRe {
+		if rendered > 0 && misses["re:"+g] == rendered {
+			rep.warn("redact_re %q matched nothing in any step", g)
+		}
+	}
+	rep.rep.Redactions = total
+	return playStory(cmd, rep, opts, steps, reports, func(i, j int) string {
+		at := sp.Steps[i].at + ".say"
+		if len(sp.Steps[i].Say) > 1 {
+			at += "[" + strconv.Itoa(j) + "]"
+		}
+		return at
+	})
+}
+
+// flowOutputOK checks -o: a GIF, and none of the inputs.
+func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
+	if !strings.EqualFold(filepath.Ext(cmd.Output), ".gif") {
+		rep.helpf("taker flow ... -o %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
+		return rep.fail(exitUsage, kindUsage, "-o must end in .gif, got %q", cmd.Output)
+	}
+	var ins []string
+	if sp != nil {
+		for i := range sp.Steps {
+			for _, s := range sp.sources(&sp.Steps[i]) {
+				ins = append(ins, s[1])
+			}
+		}
+		if cmd.Spec != "-" {
+			ins = append(ins, cmd.Spec)
+		}
+	}
+	for _, in := range ins {
+		if samePath(cmd.Output, in) {
+			return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
+		}
+	}
+	return 0
+}
+
+// buildSpecStep renders one step the way its own command would, plus the
+// two layers the story plays it from. The step's messages come back
+// prefixed with where the step is in the spec.
+func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, rep *reporter,
+	drop func(string) bool, seen map[string]bool) (*render.StoryStep, FlowStep, int) {
+	sub := newReporter("", st.Kind)
+	sub.quiet = true
+	sub.drop = drop
+	redact := slices.Concat(sp.Redact, st.Redact)
+	redactRe := slices.Concat(sp.RedactRe, st.RedactRe)
+	ss := &render.StoryStep{Label: st.Label, ElapsedMS: st.ElapsedMS, Lang: o.lang}
+	fs := FlowStep{Label: st.Label, Kind: st.Kind}
+	paths := map[string]string{}
+	fail := func() (*render.StoryStep, FlowStep, int) {
+		forwardWarnings(rep, sub, st.at, seen)
+		for _, h := range sub.rep.Help {
+			rep.helpf("%s", h)
+		}
+		if e := sub.rep.Error; e != nil {
+			return nil, fs, rep.fail(sub.rep.Exit, e.Kind, "%s: %s", st.at, e.Message)
+		}
+		return nil, fs, rep.fail(exitFail, kindOutput, "%s: could not render", st.at)
+	}
+	variant := func(v render.Variant, r func(render.Variant) (*image.NRGBA, error)) *image.NRGBA {
+		img, err := r(v)
+		if err != nil {
+			return nil
+		}
+		return img
+	}
+	var final *image.NRGBA
+	geo := &render.Geometry{}
+	switch st.Kind {
+	case "snap":
+		c := withDefaults(&SnapCmd{})
+		c.File, c.Lines, c.FirstLine, c.Highlight, c.Lang = sp.resolve(st.File), st.Lines, st.FirstLine, st.HL, st.Lang
+		c.Mark, c.MarkRe, c.MaxMarks = st.Mark, st.MarkRe, st.MaxMarks
+		c.Redact, c.RedactRe, c.RedactKeep = redact, redactRe, st.RedactKeep
+		c.Label, c.Context, c.WrapWidth, c.Title, c.Theme, c.Shadow = st.Caption, st.Context, st.WrapWidth, st.Title, o.themeName, st.Shadow
+		if st.Chrome != "" {
+			c.Chrome = st.Chrome
+		}
+		c.Output = out
+		paths["source"] = c.File
+		b, _ := buildSnap(c, sub, nil)
+		if b == nil {
+			return fail()
+		}
+		b.cfg.Geometry = geo
+		if final, _ = renderSnap(b, sub); final == nil {
+			return fail()
+		}
+		ss.Theme = b.cfg.Theme
+		layer := func(v render.Variant) (*image.NRGBA, error) {
+			cfg := *b.cfg
+			cfg.Variant, cfg.Geometry, cfg.Warn = v, nil, nil
+			return render.Render(&cfg)
+		}
+		ss.NoMarks, ss.Blank = variant(render.VariantNoMarks, layer), variant(render.VariantBlank, layer)
+		ss.Animate = render.AnimReveal
+	case "http":
+		c := withDefaults(&HTTPCmd{})
+		c.Request, c.Response, c.File = sp.resolve(st.Request), sp.resolve(st.Response), sp.resolve(st.File)
+		c.ReqHL, c.ResHL, c.ReqLines, c.ResLines = st.HR, st.HS, st.NR, st.NS
+		c.Mark, c.MarkRe, c.MaxMarks = st.Mark, st.MarkRe, st.MaxMarks
+		c.Redact, c.RedactRe, c.RedactKeep = redact, redactRe, st.RedactKeep
+		c.Label, c.Context, c.WrapWidth, c.Output = st.Caption, st.Context, st.WrapWidth, out
+		paths["request"], paths["response"] = c.Request, c.Response
+		if c.File != "" {
+			paths["request"], paths["response"] = c.File, c.File
+		}
+		b, _ := buildHTTP(c, sub, nil)
+		if b == nil {
+			return fail()
+		}
+		b.cfg.Geometry = geo
+		if final, _ = renderHTTP(b, sub); final == nil {
+			return fail()
+		}
+		ss.Theme = render.BurpTheme
+		layer := func(v render.Variant) (*image.NRGBA, error) {
+			cfg := *b.cfg
+			cfg.Variant, cfg.Geometry, cfg.Facts = v, nil, nil
+			return render.RenderHTTP(&cfg)
+		}
+		ss.NoMarks, ss.Blank = variant(render.VariantNoMarks, layer), variant(render.VariantBlank, layer)
+		both := b.cfg.Request != "" && b.cfg.Response != ""
+		ss.Animate = render.AnimReveal
+		if both && st.Anim != "reveal" {
+			ss.Animate = render.AnimSend
+		}
+		if st.Anim == "send" && !both {
+			forwardWarnings(rep, sub, st.at, seen)
+			return nil, fs, rep.fail(exitUsage, kindUsage, "%s.animate: \"send\" needs a request and a response; the capture holds one", st.at)
+		}
+		// The chip says what the image says: nothing, if the status line
+		// is redacted there.
+		if s := statusOf(b.cfg.Response); s != "" && rep.scrub(s) == s && sub.scrub(s) == s {
+			ss.Status = s
+		}
+	case "term":
+		c := withDefaults(&TermCmd{})
+		c.File = sp.resolve(st.File)
+		c.Mark, c.MarkRe, c.MaxMarks = st.Mark, st.MarkRe, st.MaxMarks
+		c.Redact, c.RedactRe, c.RedactKeep = redact, redactRe, st.RedactKeep
+		c.Label, c.Theme, c.Shadow, c.Output = st.Caption, o.themeName, st.Shadow, out
+		if st.WrapWidth > 0 {
+			c.WrapWidth = st.WrapWidth
+		}
+		if st.Title != "" {
+			c.Title = st.Title
+		}
+		if st.Chrome != "" {
+			c.Chrome = st.Chrome
+		}
+		paths["transcript"] = c.File
+		t, _ := buildTerm(c, sub, nil)
+		if t == nil {
+			return fail()
+		}
+		t.geo = geo
+		if final, _ = renderTerminal(t, sub); final == nil {
+			return fail()
+		}
+		ss.Theme = t.theme
+		layer := func(v render.Variant) (*image.NRGBA, error) {
+			cfg := terminalConfig(t, sub)
+			cfg.Variant, cfg.Geometry, cfg.Warn = v, nil, nil
+			return render.Render(cfg)
+		}
+		ss.NoMarks, ss.Blank = variant(render.VariantNoMarks, layer), variant(render.VariantBlank, layer)
+		ss.TypeLines = map[int]bool{}
+		for _, l := range t.lines {
+			var b strings.Builder
+			for _, tok := range l.Tokens {
+				b.WriteString(tok.Text)
+			}
+			if !l.IsGap && strings.HasPrefix(b.String(), promptPrefix) {
+				ss.TypeLines[l.LineNum] = true
+			}
+		}
+		ss.Animate = render.AnimType
+		if st.Anim == "reveal" {
+			ss.Animate = render.AnimReveal
+		}
+	case "image":
+		in, err := readFlowInput(sp.resolve(st.File))
+		if err != nil {
+			return nil, fs, rep.fail(exitInput, kindInput, "%s.file: %v", st.at, err)
+		}
+		final = toNRGBA(in.img)
+		ss.Final, ss.Animate = final, render.AnimNone
+		fs.Path, fs.SHA256 = in.path, sha256Hex(in.data)
+		fs.Width, fs.Height = final.Rect.Dx(), final.Rect.Dy()
+		describeImageStep(rep, &fs, in)
+		fs.Sources = []StepSource{{Name: "image", Path: in.path, SHA256: fs.SHA256}}
+		rep.rep.SHA256 = append(rep.rep.SHA256, SourceHash{Name: fmt.Sprintf("step%d:image", i+1), Sum: fs.SHA256})
+		fs.Animate = string(render.AnimNone)
+		return ss, fs, 0
+	}
+	if st.Anim == "none" || ss.NoMarks == nil || ss.Blank == nil {
+		ss.Animate = render.AnimNone
+	}
+	if ss.Animate != render.AnimNone {
+		ss.Geo = geo
+	}
+	ss.Final = final
+	forwardWarnings(rep, sub, st.at, seen)
+	for _, h := range sub.rep.SHA256 {
+		fs.Sources = append(fs.Sources, StepSource{Name: h.Name, Path: paths[h.Name], SHA256: h.Sum})
+		rep.rep.SHA256 = append(rep.rep.SHA256, SourceHash{Name: fmt.Sprintf("step%d:%s", i+1, h.Name), Sum: h.Sum})
+	}
+	if len(fs.Sources) > 0 {
+		fs.Path, fs.SHA256 = fs.Sources[0].Path, fs.Sources[0].SHA256
+	}
+	fs.Width, fs.Height = final.Rect.Dx(), final.Rect.Dy()
+	mode, ver, red := st.Kind, version, sub.rep.Redactions
+	fs.TakerMode, fs.TakerVersion, fs.Redactions = &mode, &ver, &red
+	fs.Marks = sub.rep.Marks
+	fs.Animate = string(ss.Animate)
+	return ss, fs, 0
+}
+
+// forwardWarnings hands a step's caveats to the flow's report, each once.
+func forwardWarnings(rep, sub *reporter, at string, seen map[string]bool) {
+	for _, w := range sub.rep.Warnings {
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		rep.warn("%s: %s", at, w)
+	}
+}
+
+// describeImageStep fills what a finished PNG says about itself, as the
+// PNG-arguments mode does.
+func describeImageStep(rep *reporter, st *FlowStep, in flowInput) {
+	if v, ok := in.meta["taker:version"]; ok {
+		st.TakerVersion = &v
+		if m := takerModeOf(in.meta); m != "" {
+			st.TakerMode = &m
+		}
+		if r, err := strconv.Atoi(in.meta["taker:redactions"]); err == nil && r >= 0 {
+			st.Redactions = &r
+		} else {
+			rep.warn("%s does not record its redaction count (rendered by an older taker); redactions leaves it out", in.path)
+		}
+		return
+	}
+	rep.warn("%s is not a taker image; its redactions were not checked by taker", in.path)
+}
+
+func toNRGBA(img image.Image) *image.NRGBA {
+	if n, ok := img.(*image.NRGBA); ok && n.Rect.Min == (image.Point{}) {
+		return n
+	}
+	b := img.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(out, out.Rect, img, b.Min, draw.Src)
+	return out
+}
+
+// playStory checks the narration fits, encodes the story and writes it.
+// beatAt names a beat for an error: "steps[1].say[0]".
+func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StoryStep, reports []FlowStep,
+	beatAt func(i, j int) string) int {
+	imgs := make([]image.Image, len(steps))
+	width := 0
+	for i, s := range steps {
+		imgs[i] = s.Final
+		width = max(width, s.Final.Rect.Dx())
+	}
+	for i, s := range steps {
+		for j, b := range s.Beats {
+			lines, err := render.NarrationLines(width, b)
+			if err != nil {
+				return rep.fail(exitFail, kindOutput, "narration: %v", err)
+			}
+			if len(lines) > render.NarrationMaxLines {
+				rep.helpf("give \"say\" a list: one short beat per moment of the step")
+				return rep.fail(exitUsage, kindUsage, "%s: wraps to %d lines at this width, past %d; split it into beats",
+					beatAt(i, j), len(lines), render.NarrationMaxLines)
+			}
+		}
+	}
+	beats := make([][]string, len(steps))
+	for i, s := range steps {
+		beats[i] = s.Beats
+	}
+	lay, err := render.LayoutStory(imgs, beats)
+	if err != nil {
+		return rep.fail(exitFail, kindOutput, "%v", err)
+	}
+	if lay.Width > render.MaxImageSide || lay.Height > render.MaxImageSide {
+		rep.helpf("render the tallest step with fewer lines, or split the flow")
+		return rep.fail(exitRefused, kindRefused, "the flow needs a %dx%d canvas, past the %dpx browsers can decode",
+			lay.Width, lay.Height, render.MaxImageSide)
+	}
+	if lay.Height > render.WarnImageSide {
+		rep.warn("the flow is %dpx tall; shorter steps make it readable", lay.Height)
+	}
+	g, err := render.RenderStory(&render.StoryConfig{
+		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
+		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
+	})
+	if err != nil {
+		return rep.fail(exitFail, kindOutput, "render flow: %v", err)
+	}
+	for i := range reports {
+		t := g.Steps[i]
+		reports[i].StartMS, reports[i].DurationMS = t.StartMS, t.EndMS-t.StartMS
+		for _, p := range t.Phases {
+			reports[i].Phases = append(reports[i].Phases, PhaseReport{Name: p.Name, StartMS: p.StartMS, EndMS: p.EndMS, Beat: p.Beat})
+		}
+	}
+	rep.rep.Steps = reports
+	rep.rep.Transition = string(o.transition)
+	data := gifWithComment(g.Data, flowProvenance(rep))
+	rep.rep.Frames = g.Frames
+	rep.rep.DurationMS = g.DurationMS
+	if g.DurationMS > storyWarnMS {
+		rep.warn("one pass of the GIF lasts %.0f s; shorter beats, fewer steps or a higher speed keep it watchable",
+			float64(g.DurationMS)/1000)
+	}
+	if len(data) > flowWarnBytes {
+		rep.warn("the GIF is %.1f MB; fewer or smaller steps, or --transition none, make it lighter",
+			float64(len(data))/(1<<20))
+	}
+	if cmd.DryRun {
+		rep.rep.Bytes = int64(len(data))
+		return rep.doneDrySize(g.Width, g.Height)
+	}
+	err = writeOutput(cmd.Output, ".gif", rep, func() ([]byte, error) { return data, nil })
+	if err != nil {
+		if errors.Is(err, errOutUsage) {
+			return rep.fail(exitUsage, kindUsage, "%v", err)
+		}
+		return rep.fail(exitFail, kindOutput, "%v", err)
+	}
+	return rep.done(cmd.Output)
+}
