@@ -1,14 +1,16 @@
 {
   "title": "Secreto de cliente → API de administración",
   "lang": "es",
+  "captured_at": "2026-11-27T14:03:00Z",
   "redact_re": [
     "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+"
   ],
+  "last_hold": 1.2,
   "intro": {
-    "summary": "Un secreto de cliente expuesto basta para obtener un token con alcance de administración."
+    "summary": "Un secreto de cliente expuesto da un token de administración."
   },
   "outro": {
-    "verdict": "Impacto: escalada a admin"
+    "verdict": "Impacto: lectura de cuentas admin con un token sobre-privilegiado"
   },
   "steps": [
     {
@@ -33,7 +35,7 @@
       "say": [
         "La app web pide un token con su secreto de cliente, sk_live_4xT9mK2pQrN8vW1.",
         {
-          "text": "El servidor responde con un token Bearer que trae el alcance write:admin, aunque nadie lo pidió.",
+          "text": "El token que vuelve trae el alcance write:admin, aunque nadie lo pidió.",
           "at": "marks",
           "pin": "A",
           "style": "callout"
@@ -41,30 +43,33 @@
       ],
       "impact": [
         "La app envía su secreto de cliente.",
-        "El token concede write:admin sin pedirlo."
+        "El token trae write:admin sin pedirlo."
       ]
     },
     {
       "label": "Efecto",
-      "kind": "term",
-      "file": "session.txt",
+      "kind": "http",
+      "request": "admin-request.http",
+      "response": "admin-response.http",
       "mark": [
         "\"role\": \"admin\""
       ],
-      "wrap_width": 90,
+      "wrap_width": 60,
+      "animate": "send",
+      "elapsed_ms": 98,
       "say": [
         {
-          "text": "Con ese token, cualquier cliente lista las cuentas de administración.",
-          "at": "cmd:1"
+          "text": "Con ese token, la app pide la lista de cuentas de administración.",
+          "at": "request"
         },
         {
-          "text": "Dos de las cuentas devueltas tienen el rol admin.",
-          "at": "hold",
+          "text": "Responde 200 OK con las cuentas: dos tienen el rol admin.",
+          "at": "marks",
           "focus": true,
           "zoom": true
         }
       ],
-      "impact": "Cualquier cliente lista las cuentas de administración."
+      "impact": "El token lee las cuentas de administración."
     }
   ]
 }

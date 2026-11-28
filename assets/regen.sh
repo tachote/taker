@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # regen.sh rewrites the README screenshots from the frozen fixtures in this
 # directory (auth.py, upload.go, settings.py, request.http, response.http,
-# session.txt, flow.json).
+# session.txt, admin-request.http, admin-response.http, flow.json).
 #
 # Why fixtures and not the repo's own source: an image of render/render.go
 # goes stale with the next commit, and then the README shows a command that

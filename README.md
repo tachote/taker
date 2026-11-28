@@ -361,9 +361,9 @@ A finding often takes more than one picture: the request that sends the stolen t
 taker flow --spec flow.json -o example-flow.gif
 ```
 
-![Animated flow: request sent, response streamed, command typed](assets/example-flow.gif)
+![Animated flow: a token request sent, its response streamed, then the token sent to the admin API](assets/example-flow.gif)
 
-The spec behind the GIF above is [`assets/flow.json`](assets/flow.json): synthetic data, Spanish narration, a client secret redacted with `redact` (8 characters kept readable in the image) and the bearer token with `redact_re`, a callout pinned to the scope mark, a zoom on the `"role": "admin"` rows, an intro card, and an outro with a verdict. `-o example-flow.webm` writes the same flow as a WebM.
+The spec behind the GIF above is [`assets/flow.json`](assets/flow.json): synthetic data, Spanish narration, a client secret redacted with `redact` (8 characters kept readable in the image) and the bearer token with `redact_re`, a callout pinned to the scope mark, the token then sent to the admin API with a zoom on the `"role": "admin"` rows of its `200 OK`, an intro card, an outro with a verdict, and `captured_at` for the stamp. `-o example-flow.webm` writes the same flow as a WebM.
 
 #### The spec
 
