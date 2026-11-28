@@ -151,6 +151,13 @@ type Config struct {
 	// and the machine report can declare the masking the image shows.
 	Redacted int
 
+	// Variant picks the layers drawn (see Variant); anything but Final
+	// draws no warnings, since the Final render of the same config has
+	// already reported them.
+	Variant Variant
+	// Geometry, when non-nil, receives the layout this render drew.
+	Geometry *Geometry
+
 	httpTabs []burpTab // view strip for an HTTP panel
 
 	noWarn bool // tests silence warnings with it; nothing in the CLI sets it
@@ -493,6 +500,16 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		cfg.Theme = DefaultTheme
 	}
 	ui := cfg.Theme.UI
+	if cfg.Variant != VariantFinal {
+		cfg.noWarn = true
+	}
+	blank := cfg.Variant == VariantBlank
+	marks := cfg.Variant == VariantFinal
+	geo := cfg.Geometry
+	firstRow, firstPanel, firstMark := 0, 0, 0
+	if geo != nil {
+		firstRow, firstPanel, firstMark = len(geo.Rows), len(geo.Panels), len(geo.Marks)
+	}
 
 	m, err := metricsFor()
 	if err != nil {
@@ -606,11 +623,40 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		drawTabBar(img, l, cfg.Title, ui)
 	}
 
+	if geo != nil {
+		pg := PanelGeom{
+			Name: cfg.Title,
+			Rect: image.Rect(0, 0, l.totalWidth, l.totalHeight),
+			Body: image.Rect(0, l.codeAreaY, l.totalWidth, l.totalHeight),
+		}
+		if cfg.HTTPMode {
+			pg.TitleBand = image.Rect(0, 0, l.totalWidth, burpTitleH-1)
+		}
+		geo.Panels = append(geo.Panels, pg)
+		if l.gutterW > 0 && geo.Gutter.Empty() {
+			geo.Gutter = image.Rect(0, l.codeAreaY, l.gutterW+1, l.totalHeight)
+		}
+	}
+
 	// Pass 3: visual lines
-	var hlRuns []markRun
+	var hlRuns, washRuns []markRun
 	y := l.codeAreaY + l.padY
 
 	for _, vl := range vlines {
+		if geo != nil {
+			r := RowGeom{TextX: l.codeX, CellW: l.charWidth, Line: vl.lineNum, Gap: vl.isGap, Continuation: vl.isContinuation}
+			if vl.isGap {
+				r.Rect = image.Rect(0, y, l.totalWidth, y+gapRowHeight)
+			} else {
+				r.Rect = image.Rect(0, y, l.totalWidth, y+l.lineHeight)
+				r.Stops = stops(l.face, vl, l.codeX)
+			}
+			geo.Rows = append(geo.Rows, r)
+		}
+		if vl.isGap && blank {
+			y += gapRowHeight
+			continue
+		}
 		if vl.isGap {
 			fillRect(img, image.Rect(0, y, l.totalWidth, y+gapRowHeight), ui.GapBg)
 			// Hairlines frame the band as a region; without them it reads as
@@ -634,6 +680,10 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 
 		rowY := y
 		rowBottom := y + l.lineHeight
+		if blank {
+			y += l.lineHeight
+			continue
+		}
 
 		// A whole-line band plus a column box draws a border around the line and
 		// another inside it, which reads as a rendering fault. When a line names
@@ -641,7 +691,11 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		// every border on that line.
 		precise := namesColumns(cfg.HighlightLines[vl.lineNum])
 		for _, box := range l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols) {
+			if !marks {
+				break
+			}
 			fillRect(img, image.Rect(box.x1, rowY, box.x2, rowBottom), ui.HighlightBg)
+			washRuns = append(washRuns, markRun{box.x1, box.x2, rowY, rowBottom})
 			if box.wholeLine && precise {
 				continue
 			}
@@ -658,7 +712,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 				lineNumStr := fmt.Sprintf("%*d", l.digits, vl.lineNum)
 				numX := l.gutterW - l.gutterR - l.digits*l.charWidth
 				numFg := ui.LineNumFg
-				if _, marked := cfg.HighlightLines[vl.lineNum]; marked {
+				if _, marked := cfg.HighlightLines[vl.lineNum]; marked && marks {
 					// Keep the number legible on top of the mark wash.
 					numFg = ui.TabText
 				}
@@ -705,20 +759,37 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	reportUndrawable(cfg, vlines)
 
 	// Pass 4: one border per contiguous run of equally-wide marked rows
-	for _, run := range mergeRuns(hlRuns) {
+	merged := mergeRuns(hlRuns)
+	for _, run := range merged {
 		drawRoundedOutline(img, image.Rect(run.x1, run.y1, run.x2, run.y2),
 			markCornerR, ui.HighlightBorder, highlightBorderW)
+	}
+	if geo != nil {
+		if len(merged) == 0 {
+			merged = mergeRuns(washRuns)
+		}
+		for _, run := range merged {
+			geo.Marks = append(geo.Marks, MarkGeom{Rect: image.Rect(run.x1, run.y1, run.x2, run.y2)})
+		}
 	}
 
 	// Redaction goes last: a masked span must cover whatever it overlaps,
 	// including a mark border. Black on every theme — a redaction bar reads
 	// the same whether the report page is dark or white.
-	for _, run := range mergeRuns(redactRuns) {
-		fillRect(img, image.Rect(run.x1, run.y1, run.x2, run.y2), color.NRGBA{0, 0, 0, 0xff})
+	if !blank {
+		for _, run := range mergeRuns(redactRuns) {
+			fillRect(img, image.Rect(run.x1, run.y1, run.x2, run.y2), color.NRGBA{0, 0, 0, 0xff})
+		}
 	}
 
 	if cfg.HTTPMode {
 		return img, nil // caller composes the panels, then adds the caption
+	}
+	if geo != nil {
+		geo.translate(firstRow, firstPanel, firstMark, snap.origin, -1)
+		if firstPanel == 0 && !geo.Gutter.Empty() {
+			geo.Gutter = geo.Gutter.Add(snap.origin)
+		}
 	}
 	return snap.finish(cfg, ui, m), nil
 }
@@ -730,6 +801,7 @@ type snapCanvas struct {
 	out               *image.NRGBA
 	win               image.Rectangle // the window inside the margin, bar included
 	panel             *image.NRGBA    // zero-origin view of the editor pane inside out
+	origin            image.Point     // where panel's (0,0) sits in out
 	footnote, caption []string
 	footTop, capTop   int // first pixel of each strip, below its gap
 	capH              int // the caption strip's own height, gap excluded
@@ -769,6 +841,7 @@ func newSnapCanvas(cfg *Config, l *layout, m *metrics) *snapCanvas {
 	fillRect(c.out, image.Rect(0, win.Max.Y, sw, c.out.Rect.Max.Y), ui.ChromeBg)
 
 	c.panel = view(c.out, image.Rect(win.Min.X, win.Min.Y+barH, win.Max.X, win.Max.Y))
+	c.origin = image.Pt(win.Min.X, win.Min.Y+barH)
 	return c
 }
 

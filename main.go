@@ -433,40 +433,85 @@ func newParser() *kong.Kong {
 	)
 }
 
+// snapBuild is a snap made ready to draw: every input read, every flag
+// checked, every needle located. runSnap draws it once; a flow step draws it
+// in each animation variant, so a step and `taker snap` cannot drift apart.
+type snapBuild struct {
+	cfg  *render.Config
+	crop Crop
+}
+
 func runSnap(cmd *SnapCmd, rep *reporter) int {
-	rep.setSecretsAll(slices.Concat(cmd.Redact, cmd.RedactRe), cmd.Redact)
-	if code := validateRedact(rep, os.Args[1:], cmd.Redact, cmd.RedactRe, cmd.RedactKeep); code != 0 {
+	b, code := buildSnap(cmd, rep, os.Args[1:])
+	if b == nil {
 		return code
+	}
+	img, code := renderSnap(b, rep)
+	if img == nil {
+		return code
+	}
+	if cmd.DryRun {
+		return rep.doneDry(img)
+	}
+	if err := writePNG(img, cmd.Output, rep); err != nil {
+		if errors.Is(err, errOutUsage) {
+			return rep.fail(exitUsage, kindUsage, "%v", err)
+		}
+		return rep.fail(exitFail, kindOutput, "%v", err)
+	}
+	return rep.done(cmd.Output)
+}
+
+// renderSnap draws a built snap and records what the image shows.
+func renderSnap(b *snapBuild, rep *reporter) (*image.NRGBA, int) {
+	img, err := render.Render(b.cfg)
+	if err != nil {
+		return nil, rep.fail(exitRefused, kindRefused, "render: %v", err)
+	}
+	rep.rep.Redactions = b.cfg.Redacted
+	// What the image shows, measured off the view that was drawn rather than
+	// assumed from the flags that asked for it. Set before the dry-run exit:
+	// a preflight reports the same document, and the crop is what an agent
+	// checks before it decides the image is worth writing.
+	crop := b.crop
+	rep.rep.Crop = &crop
+	return img, 0
+}
+
+func buildSnap(cmd *SnapCmd, rep *reporter, argv []string) (*snapBuild, int) {
+	rep.setSecretsAll(slices.Concat(cmd.Redact, cmd.RedactRe), cmd.Redact)
+	if code := validateRedact(rep, argv, cmd.Redact, cmd.RedactRe, cmd.RedactKeep); code != 0 {
+		return nil, code
 	}
 	redactRe, code := compileRedactRe(rep, cmd.RedactRe)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	if code := normalizeNeedles(rep, &cmd.Redact, &cmd.Mark, cmd.RedactRe); code != 0 {
-		return code
+		return nil, code
 	}
 	for _, c := range [][2]any{
 		{"--context", cmd.Context}, {"--wrap-width", cmd.WrapWidth},
 		{"--first-line", cmd.FirstLine}, {"--max-marks", cmd.MaxMarks},
 	} {
 		if code := nonneg(rep, c[0].(string), c[1].(int)); code != 0 {
-			return code
+			return nil, code
 		}
 	}
 	if cmd.ListThemes {
-		return listThemes(rep)
+		return nil, listThemes(rep)
 	}
 	if cmd.File != "" && samePath(cmd.Output, cmd.File) {
-		return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
+		return nil, rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
 	}
 
 	theme, err := resolveTheme(cmd.Theme, "source code")
 	if err != nil {
 		themeHelp(rep)
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 	if cmd.Chrome != "editor" && cmd.Chrome != "window" {
-		return rep.fail(exitUsage, kindUsage, "--chrome must be 'editor' or 'window', got %q", cmd.Chrome)
+		return nil, rep.fail(exitUsage, kindUsage, "--chrome must be 'editor' or 'window', got %q", cmd.Chrome)
 	}
 
 	// Asking for a column width and not getting wrapping is never what anyone
@@ -480,7 +525,7 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 	origin := sourceInfo{Kind: "stdin"}
 	switch {
 	case cmd.Git != "" && cmd.File != "":
-		return rep.fail(exitUsage, kindUsage, "give either a file or --git, not both")
+		return nil, rep.fail(exitUsage, kindUsage, "give either a file or --git, not both")
 	case cmd.Git != "":
 		src, origin, err = readGitBlobIn(cmd.RepoDir, cmd.Git)
 	case cmd.File != "":
@@ -494,19 +539,19 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 		switch probeStdin(r, 300*time.Millisecond) {
 		case stdinEOF:
 			rep.helpf("taker snap <file> -o out.png — or pipe the source on stdin")
-			return rep.fail(exitInput, kindInput, "stdin is empty")
+			return nil, rep.fail(exitInput, kindInput, "stdin is empty")
 		case stdinStalled:
 			rep.helpf("taker snap <file> -o out.png — or pipe the source on stdin")
-			return rep.fail(exitUsage, kindUsage, "no input: stdin produced no data within 300ms")
+			return nil, rep.fail(exitUsage, kindUsage, "no input: stdin produced no data within 300ms")
 		}
 		src, err = io.ReadAll(r)
 	}
 	if errors.Is(err, errGitUsage) {
 		rep.helpf("taker snap --git HEAD:path/to/file.py -o out.png")
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 	if err != nil {
-		return rep.fail(exitInput, kindInput, "%v", err)
+		return nil, rep.fail(exitInput, kindInput, "%v", err)
 	}
 	// Counted on the raw bytes: the normaliser re-encodes them as U+FFFD,
 	// after which nothing can tell them from a real replacement character.
@@ -524,7 +569,7 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 	// Checked after normalizing: a file of only BOMs or ANSI codes draws
 	// nothing too.
 	if len(bytes.TrimSpace(src)) == 0 {
-		return rep.fail(exitInput, kindInput, "%s is empty", inputName)
+		return nil, rep.fail(exitInput, kindInput, "%s is empty", inputName)
 	}
 	if origin.Ref != "" {
 		rep.note("%s", origin.Ref)
@@ -549,7 +594,7 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 	}
 
 	if cmd.FirstLine < 1 {
-		return rep.fail(exitUsage, kindUsage, "--first-line must be 1 or more")
+		return nil, rep.fail(exitUsage, kindUsage, "--first-line must be 1 or more")
 	}
 
 	lexName := lexFilename(cmd.File, origin)
@@ -566,7 +611,7 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 	}
 	all, err := highlight.Tokenize(string(src), cmd.Lang, lexName, theme.Chroma)
 	if err != nil {
-		return rep.fail(exitInput, kindInput, "tokenize: %v", err)
+		return nil, rep.fail(exitInput, kindInput, "tokenize: %v", err)
 	}
 	// Renumber before anything reads a line number: --lines, --highlight, -m and
 	// the gutter all speak the file's numbering once this has run.
@@ -577,14 +622,14 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 
 	hlLines, err := highlight.ParseHighlightSpecMax(cmd.Highlight, maxLine)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "parse highlight: %v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "parse highlight: %v", err)
 	}
 
 	// Merge before the guard: -m supplies marks just as -H does, and --context
 	// centers on either.
 	markRe, err := compileRegex("--mark-re", cmd.MarkRe)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 	msgs := [][]highlight.LineTokens{all}
 	marked, stats := highlight.FindMarks(msgs, cmd.Mark, cmd.MaxMarks)
@@ -619,7 +664,7 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 				rep.helpf("nothing was masked — check the value or use --redact-re '<pattern>'")
 			}
 		case cmd.RedactKeep > 0 && chars <= cmd.RedactKeep:
-			return rep.fail(exitUsage, kindUsage,
+			return nil, rep.fail(exitUsage, kindUsage,
 				"--redact-keep %d leaves nothing hidden in --redact %q — lower it or drop it",
 				cmd.RedactKeep, st.Literal)
 		case cmd.RedactKeep > 0 && chars-cmd.RedactKeep < 4:
@@ -638,29 +683,29 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 	// known once spans exist. Any match keep consumed is a secret drawn in
 	// full, and one exposed match among five looks exactly like five hidden.
 	if consumed > 0 {
-		return rep.fail(exitUsage, kindUsage, "%s", keepExposesMsg(cmd.RedactKeep, consumed))
+		return nil, rep.fail(exitUsage, kindUsage, "%s", keepExposesMsg(cmd.RedactKeep, consumed))
 	}
 	if cmd.RedactKeep > 0 && matched > 0 && redactMarks == nil {
-		return rep.fail(exitUsage, kindUsage,
+		return nil, rep.fail(exitUsage, kindUsage,
 			"--redact-keep %d leaves nothing hidden — lower it or drop it", cmd.RedactKeep)
 	}
 	rep.addInput("source", src)
 	rep.scrubSecrets()
 	warnMarkRedactOverlap(rep, cmd.Mark, cmd.Redact)
 	if cmd.Context > 0 && len(hlLines) == 0 {
-		return rep.fail(exitUsage, kindUsage, "--context needs --highlight or --mark to center on")
+		return nil, rep.fail(exitUsage, kindUsage, "--context needs --highlight or --mark to center on")
 	}
 
 	lineSpec, err := resolveLineSpec("--lines", cmd.Lines, hlLines, cmd.Context, maxLine, rep)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 	lines := highlight.FilterLines(all, lineSpec)
 	// A spec that matches nothing would emit a blank PNG at exit 0 — exactly the
 	// kind of thing that reaches a report unnoticed.
 	if len(lines) == 0 {
 		rep.helpf("widen --lines/--first-line or drop --highlight/--mark so some lines remain")
-		return rep.fail(exitRefused, kindRefused, "no lines matched (file has %d lines)", len(all))
+		return nil, rep.fail(exitRefused, kindRefused, "no lines matched (file has %d lines)", len(all))
 	}
 	markShown(rep, markBase, stats, func(_ int, st highlight.MarkStats) int { return st.Shown(lines) })
 
@@ -686,17 +731,25 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 		// --json has no stderr to notice them on.
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
-	img, err := render.Render(rcfg)
-	if err != nil {
-		return rep.fail(exitRefused, kindRefused, "render: %v", err)
-	}
-	rep.rep.Redactions = rcfg.Redacted
-	// What the image shows, measured off the view that was drawn rather than
-	// assumed from the flags that asked for it. Set before the dry-run exit:
-	// a preflight reports the same document, and the crop is what an agent
-	// checks before it decides the image is worth writing.
 	crop := cropOf(highlight.Extent(lines), total)
-	rep.rep.Crop = &crop
+	return &snapBuild{cfg: rcfg, crop: crop}, 0
+}
+
+// httpBuild is an HTTP pane made ready to draw (see snapBuild).
+type httpBuild struct {
+	cfg     *render.HTTPConfig
+	srcPath string
+}
+
+func runHTTP(cmd *HTTPCmd, rep *reporter) int {
+	b, code := buildHTTP(cmd, rep, os.Args[1:])
+	if b == nil {
+		return code
+	}
+	img, code := renderHTTP(b, rep)
+	if img == nil {
+		return code
+	}
 	if cmd.DryRun {
 		return rep.doneDry(img)
 	}
@@ -709,24 +762,61 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 	return rep.done(cmd.Output)
 }
 
-func runHTTP(cmd *HTTPCmd, rep *reporter) int {
+// renderHTTP draws a built pane and records what the image shows.
+func renderHTTP(b *httpBuild, rep *reporter) (*image.NRGBA, int) {
+	img, err := render.RenderHTTP(b.cfg)
+	// A keep that would draw a match in full is the caller's misuse, found
+	// only once the renderer had the spans — a usage error, like the literal
+	// check above, not a refused render.
+	var keepErr *render.RedactKeepError
+	if errors.As(err, &keepErr) {
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
+	}
+	if err != nil {
+		return nil, rep.fail(exitRefused, kindRefused, "render: %v", err)
+	}
+	base := len(rep.rep.Marks)
+	recordMarks(rep, b.cfg.Facts.Marks)
+	// The renderer trimmed the panels, so it counted what each one shows.
+	markShown(rep, base, b.cfg.Facts.Marks, func(i int, _ highlight.MarkStats) int {
+		if i < len(b.cfg.Facts.Shown) {
+			return b.cfg.Facts.Shown[i]
+		}
+		return 0
+	})
+	rep.rep.Source = &Source{Kind: "http", Path: b.srcPath}
+	rep.scrubSecrets()
+	rep.rep.Redactions = b.cfg.Facts.Redacted
+	rep.rep.Panels = &Panels{}
+	if b.cfg.Facts.Request.Present {
+		c := cropOf(b.cfg.Facts.Request.ViewExtent, b.cfg.Facts.Request.Total)
+		rep.rep.Panels.Request = &c
+	}
+	if b.cfg.Facts.Response.Present {
+		c := cropOf(b.cfg.Facts.Response.ViewExtent, b.cfg.Facts.Response.Total)
+		rep.rep.Panels.Response = &c
+	}
+	return img, 0
+}
+
+func buildHTTP(cmd *HTTPCmd, rep *reporter, argv []string) (*httpBuild, int) {
 	rep.setSecretsAll(slices.Concat(cmd.Redact, cmd.RedactRe), cmd.Redact)
-	if code := validateRedact(rep, os.Args[1:], cmd.Redact, cmd.RedactRe, cmd.RedactKeep); code != 0 {
-		return code
+	if code := validateRedact(rep, argv, cmd.Redact, cmd.RedactRe, cmd.RedactKeep); code != 0 {
+		return nil, code
 	}
 	redactRe, code := compileRedactRe(rep, cmd.RedactRe)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	if code := normalizeNeedles(rep, &cmd.Redact, &cmd.Mark, cmd.RedactRe); code != 0 {
-		return code
+		return nil, code
 	}
 	guard := runGuard(rep, codeTabWidth, cmd.Redact, cmd.Mark, redactRe, cmd.MarkRe, cmd.RedactKeep)
 	for _, c := range [][2]any{
 		{"--context", cmd.Context}, {"--wrap-width", cmd.WrapWidth}, {"--max-marks", cmd.MaxMarks},
 	} {
 		if code := nonneg(rep, c[0].(string), c[1].(int)); code != 0 {
-			return code
+			return nil, code
 		}
 	}
 	cmd.WrapWidth = clampWrapWidth(cmd.WrapWidth, true, rep)
@@ -734,7 +824,7 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 	// them would rename a PNG over the capture.
 	for _, in := range []string{cmd.Request, cmd.Response, cmd.File} {
 		if in != "" && samePath(cmd.Output, in) {
-			return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
+			return nil, rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
 		}
 	}
 
@@ -744,11 +834,11 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 	switch {
 	case cmd.File != "" && (cmd.Request != "" || cmd.Response != ""):
 		rep.helpf("use one input form: -f <capture> or -r <req> and/or -s <res>")
-		return rep.fail(exitUsage, kindUsage, "give either -f or -r/-s, not both")
+		return nil, rep.fail(exitUsage, kindUsage, "give either -f or -r/-s, not both")
 	case cmd.File != "":
 		var raw []byte
 		if raw, err = os.ReadFile(cmd.File); err != nil {
-			return rep.fail(exitInput, kindInput, "read %s: %v", cmd.File, err)
+			return nil, rep.fail(exitInput, kindInput, "read %s: %v", cmd.File, err)
 		}
 		rawReq, rawRes := splitCapture(raw)
 		warnHTTPHeadUTF8(rep, "request", rawReq)
@@ -762,21 +852,21 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 		switch {
 		case reqSrc != nil && !looksHTTPStart(reqSrc) && resSrc == nil:
 			rep.helpf("-f expects a request and/or response capture (request line 'METHOD target HTTP/...' or ':method:', status line 'HTTP/...')")
-			return rep.fail(exitInput, kindInput, "%s does not look like an HTTP capture", cmd.File)
+			return nil, rep.fail(exitInput, kindInput, "%s does not look like an HTTP capture", cmd.File)
 		case resSrc == nil:
 			rep.warn("%s has no response section — rendering the request alone", cmd.File)
 		}
 	case cmd.Request == "" && cmd.Response == "":
 		rep.helpf("taker http -r <req.http> -s <res.http>")
 		rep.helpf("taker http -f <capture> for a combined 'Save item' file")
-		return rep.fail(exitUsage, kindUsage, "nothing to render: pass -r, -s or -f")
+		return nil, rep.fail(exitUsage, kindUsage, "nothing to render: pass -r, -s or -f")
 	default:
 		if cmd.Request != "" {
 			if reqSrc, err = os.ReadFile(cmd.Request); err == nil {
 				warnHTTPHeadUTF8(rep, "request", reqSrc)
 				reqSrc = normalizeInput(reqSrc, rep, guard)
 			} else {
-				return rep.fail(exitInput, kindInput, "read request: %v", err)
+				return nil, rep.fail(exitInput, kindInput, "read request: %v", err)
 			}
 		}
 		if cmd.Response != "" {
@@ -784,7 +874,7 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 				warnHTTPHeadUTF8(rep, "response", resSrc)
 				resSrc = normalizeInput(resSrc, rep, guard)
 			} else {
-				return rep.fail(exitInput, kindInput, "read response: %v", err)
+				return nil, rep.fail(exitInput, kindInput, "read response: %v", err)
 			}
 		}
 	}
@@ -792,31 +882,31 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 	// file fed to -r/-s that isn't HTTP gets the same gate -f applies — a
 	// confident "Request" pane drawn over a log file is silent success.
 	if reqSrc != nil && len(bytes.TrimSpace(reqSrc)) == 0 {
-		return rep.fail(exitInput, kindInput, "request is empty")
+		return nil, rep.fail(exitInput, kindInput, "request is empty")
 	}
 	if resSrc != nil && len(bytes.TrimSpace(resSrc)) == 0 {
-		return rep.fail(exitInput, kindInput, "response is empty")
+		return nil, rep.fail(exitInput, kindInput, "response is empty")
 	}
 	if cmd.File == "" {
 		if reqSrc != nil && !looksHTTPRequest(reqSrc) {
-			return rep.fail(exitInput, kindInput, "%s does not look like an HTTP request (start line 'METHOD target HTTP/...' or an HTTP/2 :method pseudo header)", cmd.Request)
+			return nil, rep.fail(exitInput, kindInput, "%s does not look like an HTTP request (start line 'METHOD target HTTP/...' or an HTTP/2 :method pseudo header)", cmd.Request)
 		}
 		if resSrc != nil && !looksHTTPResponse(resSrc) {
-			return rep.fail(exitInput, kindInput, "%s does not look like an HTTP response (status line 'HTTP/...')", cmd.Response)
+			return nil, rep.fail(exitInput, kindInput, "%s does not look like an HTTP response (status line 'HTTP/...')", cmd.Response)
 		}
 	}
 	hasReq, hasRes := reqSrc != nil, resSrc != nil
 	if !hasReq && cmd.ReqHL != "" {
-		return rep.fail(exitUsage, kindUsage, "--hr has no request to highlight; pass -r or -f")
+		return nil, rep.fail(exitUsage, kindUsage, "--hr has no request to highlight; pass -r or -f")
 	}
 	if !hasRes && cmd.ResHL != "" {
-		return rep.fail(exitUsage, kindUsage, "--hs has no response to highlight; pass -s or -f")
+		return nil, rep.fail(exitUsage, kindUsage, "--hs has no response to highlight; pass -s or -f")
 	}
 	if !hasReq && cmd.ReqLines != "" {
-		return rep.fail(exitUsage, kindUsage, "--nr has no request to trim; pass -r or -f")
+		return nil, rep.fail(exitUsage, kindUsage, "--nr has no request to trim; pass -r or -f")
 	}
 	if !hasRes && cmd.ResLines != "" {
-		return rep.fail(exitUsage, kindUsage, "--ns has no response to trim; pass -s or -f")
+		return nil, rep.fail(exitUsage, kindUsage, "--ns has no response to trim; pass -s or -f")
 	}
 
 	// Each panel's specs clamp to its own message: they expand one entry per
@@ -824,30 +914,30 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 	reqMax, resMax := render.HTTPLineCount(string(reqSrc)), render.HTTPLineCount(string(resSrc))
 	reqHL, err := highlight.ParseHighlightSpecMax(cmd.ReqHL, reqMax)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "parse --hr: %v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "parse --hr: %v", err)
 	}
 	resHL, err := highlight.ParseHighlightSpecMax(cmd.ResHL, resMax)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "parse --hs: %v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "parse --hs: %v", err)
 	}
 
 	markRe, err := compileRegex("--mark-re", cmd.MarkRe)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 
 	// --mark's matches are found while rendering, so they count here too.
 	if cmd.Context > 0 && len(reqHL) == 0 && len(resHL) == 0 && len(cmd.Mark) == 0 && len(cmd.MarkRe) == 0 {
-		return rep.fail(exitUsage, kindUsage, "--context needs --hr, --hs, --mark or --mark-re to center on")
+		return nil, rep.fail(exitUsage, kindUsage, "--context needs --hr, --hs, --mark or --mark-re to center on")
 	}
 
 	reqLines, err := parseLineSpec("--nr", cmd.ReqLines, reqMax)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 	resLines, err := parseLineSpec("--ns", cmd.ResLines, resMax)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 
 	if hasReq {
@@ -866,7 +956,7 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 			switch {
 			case !present:
 			case chars <= cmd.RedactKeep:
-				return rep.fail(exitUsage, kindUsage,
+				return nil, rep.fail(exitUsage, kindUsage,
 					"--redact-keep %d >= length %d of --redact %q — the whole value would stay visible",
 					cmd.RedactKeep, chars, lit)
 			case chars-cmd.RedactKeep < 4:
@@ -881,7 +971,7 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 	// The renderer resolves --mark while it draws, so it is the only place that
 	// knows the view it produced; it hands back what it drew.
 	facts := &render.HTTPFacts{}
-	img, err := render.RenderHTTP(&render.HTTPConfig{
+	hcfg := &render.HTTPConfig{
 		Request:       string(reqSrc),
 		Response:      string(resSrc),
 		RequestHL:     reqHL,
@@ -901,48 +991,8 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 		Caption:       rep.scrub(cmd.Label),
 		Facts:         facts,
 		Warn:          func(msg string) { rep.warn("%s", msg) },
-	})
-	// A keep that would draw a match in full is the caller's misuse, found
-	// only once the renderer had the spans — a usage error, like the literal
-	// check above, not a refused render.
-	var keepErr *render.RedactKeepError
-	if errors.As(err, &keepErr) {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
 	}
-	if err != nil {
-		return rep.fail(exitRefused, kindRefused, "render: %v", err)
-	}
-	base := len(rep.rep.Marks)
-	recordMarks(rep, facts.Marks)
-	// The renderer trimmed the panels, so it counted what each one shows.
-	markShown(rep, base, facts.Marks, func(i int, _ highlight.MarkStats) int {
-		if i < len(facts.Shown) {
-			return facts.Shown[i]
-		}
-		return 0
-	})
-	rep.rep.Source = &Source{Kind: "http", Path: srcPath}
-	rep.scrubSecrets()
-	rep.rep.Redactions = facts.Redacted
-	rep.rep.Panels = &Panels{}
-	if facts.Request.Present {
-		c := cropOf(facts.Request.ViewExtent, facts.Request.Total)
-		rep.rep.Panels.Request = &c
-	}
-	if facts.Response.Present {
-		c := cropOf(facts.Response.ViewExtent, facts.Response.Total)
-		rep.rep.Panels.Response = &c
-	}
-	if cmd.DryRun {
-		return rep.doneDry(img)
-	}
-	if err := writePNG(img, cmd.Output, rep); err != nil {
-		if errors.Is(err, errOutUsage) {
-			return rep.fail(exitUsage, kindUsage, "%v", err)
-		}
-		return rep.fail(exitFail, kindOutput, "%v", err)
-	}
-	return rep.done(cmd.Output)
+	return &httpBuild{cfg: hcfg, srcPath: srcPath}, 0
 }
 
 // splitCapture splits a Burp "Save item" style file — request block, then the
@@ -1506,7 +1556,25 @@ type terminalRun struct {
 // finishTerminal renders a transcript the way a terminal window looks: no
 // line numbers — a transcript has no source lines — under a title bar.
 func finishTerminal(t *terminalRun, rep *reporter) int {
-	rcfg := &render.Config{
+	img, code := renderTerminal(t, rep)
+	if img == nil {
+		return code
+	}
+	if t.dryRun {
+		return rep.doneDry(img)
+	}
+	if err := writePNG(img, t.output, rep); err != nil {
+		if errors.Is(err, errOutUsage) {
+			return rep.fail(exitUsage, kindUsage, "%v", err)
+		}
+		return rep.fail(exitFail, kindOutput, "%v", err)
+	}
+	return rep.done(t.output)
+}
+
+// terminalConfig is the render config of a transcript.
+func terminalConfig(t *terminalRun, rep *reporter) *render.Config {
+	return &render.Config{
 		Lines:          t.lines,
 		Title:          t.title,
 		HighlightLines: t.marks,
@@ -1522,27 +1590,23 @@ func finishTerminal(t *terminalRun, rep *reporter) int {
 		Shadow:         t.shadow,
 		Warn:           func(msg string) { rep.warn("%s", msg) },
 	}
+}
+
+// renderTerminal draws a transcript and records what the image shows.
+func renderTerminal(t *terminalRun, rep *reporter) (*image.NRGBA, int) {
+	rcfg := terminalConfig(t, rep)
 	img, err := render.Render(rcfg)
 	if err != nil {
 		if t.trimHelp != "" {
 			rep.helpf("%s", t.trimHelp)
 		}
-		return rep.fail(exitRefused, kindRefused, "render: %v", err)
+		return nil, rep.fail(exitRefused, kindRefused, "render: %v", err)
 	}
 	rep.rep.Redactions = rcfg.Redacted
 	// Before the dry-run exit, so a preflight carries the same crop.
 	total := len(t.lines)
 	rep.rep.Crop = &Crop{First: 1, Last: total, Shown: total, Total: &total}
-	if t.dryRun {
-		return rep.doneDry(img)
-	}
-	if err := writePNG(img, t.output, rep); err != nil {
-		if errors.Is(err, errOutUsage) {
-			return rep.fail(exitUsage, kindUsage, "%v", err)
-		}
-		return rep.fail(exitFail, kindOutput, "%v", err)
-	}
-	return rep.done(t.output)
+	return img, 0
 }
 
 // execFlagNames is every flag `taker exec` defines — used to catch the trap
@@ -2074,43 +2138,51 @@ func runExec(cmd *ExecCmd, rep *reporter) int {
 }
 
 func runTerm(cmd *TermCmd, rep *reporter) int {
-	rep.setSecretsAll(slices.Concat(cmd.Redact, cmd.RedactRe), cmd.Redact)
-	if code := validateRedact(rep, os.Args[1:], cmd.Redact, cmd.RedactRe, cmd.RedactKeep); code != 0 {
+	t, code := buildTerm(cmd, rep, os.Args[1:])
+	if t == nil {
 		return code
+	}
+	return finishTerminal(t, rep)
+}
+
+func buildTerm(cmd *TermCmd, rep *reporter, argv []string) (*terminalRun, int) {
+	rep.setSecretsAll(slices.Concat(cmd.Redact, cmd.RedactRe), cmd.Redact)
+	if code := validateRedact(rep, argv, cmd.Redact, cmd.RedactRe, cmd.RedactKeep); code != 0 {
+		return nil, code
 	}
 	redactRe, code := compileRedactRe(rep, cmd.RedactRe)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	if code := normalizeNeedles(rep, &cmd.Redact, &cmd.Mark, cmd.RedactRe); code != 0 {
-		return code
+		return nil, code
 	}
 	for _, c := range [][2]any{
 		{"--wrap-width", cmd.WrapWidth}, {"--max-marks", cmd.MaxMarks},
 	} {
 		if code := nonneg(rep, c[0].(string), c[1].(int)); code != 0 {
-			return code
+			return nil, code
 		}
 	}
 	theme, err := resolveTheme(cmd.Theme, "a transcript")
 	if err != nil {
 		themeHelp(rep)
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 	if cmd.Chrome != "editor" && cmd.Chrome != "window" {
-		return rep.fail(exitUsage, kindUsage, "--chrome must be 'editor' or 'window', got %q", cmd.Chrome)
+		return nil, rep.fail(exitUsage, kindUsage, "--chrome must be 'editor' or 'window', got %q", cmd.Chrome)
 	}
 	cmd.WrapWidth = clampWrapWidth(cmd.WrapWidth, false, rep)
 	if samePath(cmd.Output, cmd.File) {
-		return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
+		return nil, rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
 	}
 
 	src, err := os.ReadFile(cmd.File)
 	if err != nil {
-		return rep.fail(exitInput, kindInput, "%v", err)
+		return nil, rep.fail(exitInput, kindInput, "%v", err)
 	}
 	if len(bytes.TrimSpace(src)) == 0 {
-		return rep.fail(exitInput, kindInput, "%s is empty", cmd.File)
+		return nil, rep.fail(exitInput, kindInput, "%s is empty", cmd.File)
 	}
 	warnInvalidUTF8(rep, cmd.File, src, 0)
 	// Same contract as exec: escape codes render nothing on a real terminal,
@@ -2125,13 +2197,13 @@ func runTerm(cmd *TermCmd, rep *reporter) int {
 	}
 	lines, err := tokenizeTranscript(string(stripped), cmd.File, theme)
 	if err != nil {
-		return rep.fail(exitRefused, kindRefused, "tokenize transcript: %v", err)
+		return nil, rep.fail(exitRefused, kindRefused, "tokenize transcript: %v", err)
 	}
 	colorPrompts(lines, theme, false)
 
 	markRe, err := compileRegex("--mark-re", cmd.MarkRe)
 	if err != nil {
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return nil, rep.fail(exitUsage, kindUsage, "%v", err)
 	}
 
 	// Normalized, then masked — the same rule as every other mode. The raw
@@ -2143,10 +2215,10 @@ func runTerm(cmd *TermCmd, rep *reporter) int {
 
 	redactM, code := termRedact(lines, cmd.Redact, redactRe, rep.redactFragRes(cmd.RedactKeep), cmd.RedactKeep, rep)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	warnMarkRedactOverlap(rep, cmd.Mark, cmd.Redact)
-	return finishTerminal(&terminalRun{
+	return &terminalRun{
 		lines:       lines,
 		title:       rep.scrub(cmd.Title),
 		theme:       theme,
@@ -2160,7 +2232,7 @@ func runTerm(cmd *TermCmd, rep *reporter) int {
 		output:      cmd.Output,
 		dryRun:      cmd.DryRun,
 		trimHelp:    "head -n 200 " + quoteWord(cmd.File, false) + " > short.txt, then taker term short.txt",
-	}, rep)
+	}, 0
 }
 
 // listThemes prints the palettes. With --json the list travels as data, so a

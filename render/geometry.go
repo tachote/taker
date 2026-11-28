@@ -1,0 +1,113 @@
+package render
+
+import (
+	"image"
+	"unicode/utf8"
+
+	"golang.org/x/image/font"
+)
+
+// Variant selects which layers of a render are drawn. Every variant of one
+// config has the same size and layout: they differ only inside the rows, so
+// an animation can show a row as it will look (Final), before its marks pop
+// (NoMarks), or before it arrives (Blank) by copying pixels between them —
+// and never has to draw text of its own.
+type Variant int
+
+const (
+	// VariantFinal is the image the normal commands write.
+	VariantFinal Variant = iota
+	// VariantNoMarks leaves out the mark washes and borders and the
+	// marked-line number colour. Redaction boxes are still drawn.
+	VariantNoMarks
+	// VariantBlank leaves every row empty: no numbers, text, gap bands,
+	// marks or redaction boxes. Header, gutter rule, footnote and caption
+	// are drawn, so the frame around the rows is already final.
+	VariantBlank
+)
+
+// Geometry describes where a render put its rows, panels and marks, in the
+// output image's coordinates. It is filled when a Config or HTTPConfig
+// carries one; the image itself is the same either way.
+type Geometry struct {
+	Rows   []RowGeom
+	Panels []PanelGeom
+	// Marks are the mark borders drawn (one per merged run), or the washes
+	// when a line only has a wash.
+	Marks  []MarkGeom
+	Gutter image.Rectangle // line-number gutter of the first panel (empty for a transcript)
+}
+
+// RowGeom is one displayed row.
+type RowGeom struct {
+	Rect  image.Rectangle // the row's band across its panel
+	TextX int             // x of the first character cell
+	CellW int             // nominal cell width
+	// Stops[i] is the x just past character i, measured with the face's
+	// real advances, so a reveal of k characters clips at Stops[k-1].
+	Stops []int
+	Panel int // index into Geometry.Panels
+	Line  int // source line number (0 for a gap band)
+	Gap   bool
+	// Continuation marks the second and later rows of a wrapped line.
+	Continuation bool
+}
+
+// Cells is how many characters the row shows.
+func (r RowGeom) Cells() int { return len(r.Stops) }
+
+// PanelGeom is one editor pane: the snap's tab, or an HTTP side.
+type PanelGeom struct {
+	Name      string
+	Rect      image.Rectangle // the whole pane, header included
+	TitleBand image.Rectangle // HTTP: the band holding the pane title
+	Body      image.Rectangle // below the header
+}
+
+// MarkGeom is one drawn mark box.
+type MarkGeom struct {
+	Rect  image.Rectangle
+	Panel int
+}
+
+// translate moves every rectangle recorded from firstRow / firstPanel /
+// firstMark on by d, and tags them with panel index p when p >= 0.
+func (g *Geometry) translate(firstRow, firstPanel, firstMark int, d image.Point, p int) {
+	for i := firstRow; i < len(g.Rows); i++ {
+		r := &g.Rows[i]
+		r.Rect = r.Rect.Add(d)
+		r.TextX += d.X
+		for k := range r.Stops {
+			r.Stops[k] += d.X
+		}
+		if p >= 0 {
+			r.Panel = p
+		}
+	}
+	for i := firstPanel; i < len(g.Panels); i++ {
+		pg := &g.Panels[i]
+		pg.Rect = pg.Rect.Add(d)
+		if !pg.TitleBand.Empty() {
+			pg.TitleBand = pg.TitleBand.Add(d)
+		}
+		pg.Body = pg.Body.Add(d)
+	}
+	for i := firstMark; i < len(g.Marks); i++ {
+		g.Marks[i].Rect = g.Marks[i].Rect.Add(d)
+		if p >= 0 {
+			g.Marks[i].Panel = p
+		}
+	}
+}
+
+// stops measures where each character of a row ends, from x.
+func stops(face font.Face, vl visualLine, x int) []int {
+	var out []int
+	for _, tok := range vl.tokens {
+		for i, r := range tok.Text {
+			out = append(out, x+textWidth(face, tok.Text[:i+utf8.RuneLen(r)]))
+		}
+		x += textWidth(face, tok.Text)
+	}
+	return out
+}

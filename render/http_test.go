@@ -192,6 +192,9 @@ var httpConfigFields = []string{
 	// A channel for the render's own warnings, so the CLI can put them in the
 	// report instead of leaving them on a stderr nobody reads. Not a knob either.
 	"Warn",
+	// Animation inputs, not colour knobs: Variant leaves layers out of the
+	// same Burp pane (marks, rows) and Geometry is another out-parameter.
+	"Variant", "Geometry",
 }
 
 // --mark and --context have to compose: the literal is what you have, and the

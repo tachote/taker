@@ -90,6 +90,12 @@ type HTTPConfig struct {
 	// the image reads the numbers from here instead of recomputing the trim and
 	// hoping the two agree.
 	Facts *HTTPFacts
+
+	// Variant and Geometry work as on Config: the panes are drawn with the
+	// chosen layers, and the layout of both lands in Geometry with the
+	// request as panel 0.
+	Variant  Variant
+	Geometry *Geometry
 }
 
 // RedactKeepError refuses a render in which RedactKeep would leave whole
@@ -109,7 +115,7 @@ func (e *RedactKeepError) Error() string {
 // warnf routes a render warning through Warn the way Config.warnf does, so the
 // CLI's report and the caller's stderr both see it.
 func (cfg *HTTPConfig) warnf(format string, args ...any) {
-	if cfg.Warn != nil {
+	if cfg.Warn != nil && cfg.Variant == VariantFinal {
 		cfg.Warn(fmt.Sprintf(format, args...))
 	}
 }
@@ -803,6 +809,7 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 			Lines: lines, Title: title, HighlightLines: hl, RedactRegions: red,
 			Theme: theme, Wrap: true, WrapWidth: wrapCols, HTTPMode: true,
 			httpTabs: burpTabs(title, raw), Warn: cfg.Warn,
+			Variant: cfg.Variant, Geometry: cfg.Geometry,
 		}
 	}
 	var pane *image.NRGBA
@@ -810,10 +817,33 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 	if hasReq && hasRes {
 		req := panel("Request", reqLines, reqHL, reqRedact, cfg.Request)
 		res := panel("Response", resLines, resHL, resRedact, cfg.Response)
+		var resGeo *Geometry
+		if cfg.Geometry != nil {
+			resGeo = &Geometry{}
+			res.Geometry = resGeo
+		}
 
 		reqImg, resImg, err := renderPair(req, res)
 		if err != nil {
 			return nil, err
+		}
+		if g := cfg.Geometry; g != nil {
+			// The response pane starts past the request, the gap and the
+			// splitter (see composeHTTP); both panes are stretched to the
+			// taller one's height.
+			h := max(reqImg.Bounds().Dy(), resImg.Bounds().Dy())
+			for i := range g.Panels {
+				g.Panels[i].Rect.Max.Y = h
+				g.Panels[i].Body.Max.Y = h
+			}
+			for i := range resGeo.Panels {
+				resGeo.Panels[i].Rect.Max.Y = h
+				resGeo.Panels[i].Body.Max.Y = h
+			}
+			resGeo.translate(0, 0, 0, image.Pt(reqImg.Bounds().Dx()+max(httpDividerMargin, 0)+httpDividerW, 0), 1)
+			g.Rows = append(g.Rows, resGeo.Rows...)
+			g.Panels = append(g.Panels, resGeo.Panels...)
+			g.Marks = append(g.Marks, resGeo.Marks...)
 		}
 		redacted = req.Redacted + res.Redacted
 		// No window chrome here: a Burp screenshot is a flush pane, and evidence
