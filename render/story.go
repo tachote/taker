@@ -400,10 +400,10 @@ type storyStep struct {
 	narr   [][]string
 	phases []phase
 	dur    float64
-	beatAt []float64 // start of each beat in step time
-	split  bool      // two stages: the band moves on as the request crosses
-	badges []image.Point  // where each mark's number sits, in step coordinates
-	sides  map[int]side   // the callout side of each beat, chosen once
+	beatAt []float64     // start of each beat in step time
+	split  bool          // two stages: the band moves on as the request crosses
+	badges []image.Point // where each mark's number sits, in step coordinates
+	sides  map[int]side  // the callout side of each beat, chosen once
 }
 
 // stages is how many circles of the band the step takes.
