@@ -156,8 +156,12 @@ type StoryConfig struct {
 	Loop       int
 	// FPS is a video's frame rate (RenderStoryVideo; 30 when unset).
 	FPS int
-	// Keyframes keeps the frame on screen as each beat ends.
+	// Keyframes renders, as each beat ends, the step settled and in full
+	// with the beat's whole text in the card: a still that stands alone.
 	Keyframes bool
+	// Warn, when set, hears what the story changed to keep the evidence
+	// clear (a callout said in the card for want of room).
+	Warn func(msg string)
 	// Intro and Outro are the optional title and recap cards.
 	Intro, Outro *StoryCard
 
@@ -226,6 +230,9 @@ type PhaseTiming struct {
 	Name           string
 	StartMS, EndMS int
 	Beat           int // index of the beat that starts here, -1 for none
+	// Stage is the band position the phase starts at, 0 for the first
+	// stage of the story: the "Paso N" the chip shows.
+	Stage int
 }
 
 // ── Narration ────────────────────────────────────────────────────────────────
@@ -342,9 +349,15 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 			if len(ls) > limit {
 				return lay, &NarrationError{Step: i, Beat: j, Lines: len(ls), Max: limit, Callout: fx.Callout}
 			}
-			if !fx.Callout {
-				lines = max(lines, len(ls))
+			if fx.Callout {
+				// The card says it too: in a keyframe, or when no room
+				// beside the mark is free.
+				ls = f.lines(b, maxW, BeatFX{Pin: fx.Pin})
+				if len(ls) > CalloutMaxLines {
+					return lay, &NarrationError{Step: i, Beat: j, Lines: len(ls), Max: CalloutMaxLines}
+				}
 			}
+			lines = max(lines, len(ls))
 		}
 	}
 	lay.NarrLines = lines
@@ -412,7 +425,15 @@ type storyStep struct {
 	beatAt []float64     // start of each beat in step time
 	split  bool          // two stages: the band moves on as the request crosses
 	badges []image.Point // where each mark's number sits, in step coordinates
-	sides  map[int]side  // the callout side of each beat, chosen once
+	// callouts are the placed bubbles; a callout beat without one (no free
+	// room) is said in the card, noted, its mark pulsing.
+	callouts map[int]calloutPlace
+	noted    map[int]bool
+	// foot is each beat as the narration card wraps it: what a keyframe
+	// shows, a callout included.
+	foot [][]string
+	// beatStage is the stage (0 or 1 of a split step) each beat starts in.
+	beatStage []int
 }
 
 // stages is how many circles of the band the step takes.
@@ -478,7 +499,7 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 		tm := StepTiming{StartMS: int(math.Round(clock))}
 		for _, ph := range st.phases {
 			tm.Phases = append(tm.Phases, PhaseTiming{
-				Name: ph.name, Beat: ph.beat,
+				Name: ph.name, Beat: ph.beat, Stage: s.stage[i] + st.phaseStage(ph),
 				StartMS: int(math.Round(clock + ph.start)), EndMS: int(math.Round(clock + ph.start + ph.dur)),
 			})
 		}
@@ -597,15 +618,32 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			st.Theme = theme
 		}
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
-		st.sides = map[int]side{}
-		for j, b := range st.Beats {
-			st.narr = append(st.narr, fonts.lines(b, maxW, st.fx(j)))
-		}
+		st.BeatFX = slices.Clone(st.BeatFX)
+		st.callouts, st.noted = map[int]calloutPlace{}, map[int]bool{}
 		if st.Geo == nil || st.NoMarks == nil || st.Blank == nil || !sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.Animate = AnimNone
 		}
 		if st.Geo != nil && st.NoMarks != nil && st.Blank != nil && sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.badges = placeBadges(st)
+		}
+		for j, b := range st.Beats {
+			fx := st.fx(j)
+			lines := fonts.lines(b, maxW, fx)
+			st.foot = append(st.foot, fonts.lines(b, maxW, BeatFX{Pin: fx.Pin}))
+			if fx.Callout && !st.region(j).Empty() {
+				if pl, ls, ok := s.placeCallout(st, j); ok {
+					st.callouts[j], lines = pl, ls
+				} else {
+					// No free room beside the mark: the card says it.
+					st.BeatFX[j] = BeatFX{Pin: fx.Pin, Focus: true, Zoom: fx.Zoom}
+					st.noted[j] = true
+					lines = st.foot[j]
+					if cfg.Warn != nil {
+						cfg.Warn(fmt.Sprintf("step %d beat %d: no free room beside the mark for the callout; the narration card says it", i+1, j+1))
+					}
+				}
+			}
+			st.narr = append(st.narr, lines)
 		}
 		if err := s.plan(st, i == n-1); err != nil {
 			return nil, err
@@ -739,6 +777,12 @@ func (s *story) plan(st *storyStep, last bool) error {
 			phases[end].dur += need - span
 		}
 	}
+	st.beatStage = make([]int, len(st.Beats))
+	for i := range phases {
+		if b := phases[i].beat; b >= 0 {
+			st.beatStage[b] = st.phaseStage(phases[i])
+		}
+	}
 	t := 0.0
 	st.beatAt = make([]float64, len(st.Beats))
 	for i := range st.beatAt {
@@ -754,6 +798,15 @@ func (s *story) plan(st *storyStep, last bool) error {
 	st.phases = phases
 	st.dur = t
 	return nil
+}
+
+// phaseStage is the stage, 0 or 1, a phase starts in: 1 once the band has
+// moved half way to a split step's second stage.
+func (st *storyStep) phaseStage(ph phase) int {
+	if st.split && ph.motion(0).bandK >= arrowSteps/2 {
+		return 1
+	}
+	return 0
 }
 
 // settled is the state a step ends in: everything shown, marks on, the
@@ -1133,11 +1186,6 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 		areaMask = image.NewAlpha(buf.Rect)
 	}
 	bands := map[int8]*image.NRGBA{}
-	// peak is the beat's settled moment: typed, and its effects all the way
-	// in. It is the beat's key frame; the frame as the beat ends has them
-	// fading out.
-	var peak *image.NRGBA
-	peakBeat := -1
 	var prev frameKey
 	first := true
 	var lastC contentState
@@ -1145,13 +1193,8 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 	beat := -2 // the beat on screen in buf
 	keep := func(at float64, end bool) {
 		if s.cfg.Keyframes && !first && (beat >= 0 || end && beat == -1) {
-			img := buf
-			if peak != nil && peakBeat == beat {
-				img = peak
-			}
-			s.keys = append(s.keys, Keyframe{Step: st.idx, Beat: beat, AtMS: int(math.Round(clock + at)), Image: cloneNRGBA(img)})
+			s.keys = append(s.keys, Keyframe{Step: st.idx, Beat: beat, AtMS: int(math.Round(clock + at)), Image: s.keyframe(st, beat)})
 		}
-		peak, peakBeat = nil, -1
 	}
 	for _, ph := range st.phases {
 		sentKey := false
@@ -1206,14 +1249,7 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
 			if s.lay.NarrH > 0 {
-				s.drawNarration(buf, st, n, c)
-			}
-			if s.cfg.Keyframes && n.beat >= 0 && s.settledFX(st, n, fx) {
-				if peak == nil {
-					peak = image.NewNRGBA(buf.Rect)
-				}
-				copy(peak.Pix, buf.Pix)
-				peakBeat = n.beat
+				s.drawNarration(buf, st, n, c, false)
 			}
 			if s.cfg.observe != nil {
 				s.cfg.observe(buf, mask, frameInfo{step: st.idx})
@@ -1246,7 +1282,38 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 	if s.lay.NarrH > 0 {
-		s.drawNarration(buf, st, st.narrAt(0, s.speed), ph.motion(0))
+		s.drawNarration(buf, st, st.narrAt(0, s.speed), ph.motion(0), false)
+	}
+	return buf
+}
+
+// keyframe is beat b of a step as a still that stands alone as evidence:
+// the step settled and in full — no zoom, no dimming, no bubble — with its
+// marks and badges, and the beat's whole text in the card, a callout's
+// too, under the chip of the stage the beat speaks in. b < 0 is the step
+// with no beat.
+func (s *story) keyframe(st *storyStep, b int) *image.NRGBA {
+	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
+	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+	c := s.settled(st)
+	s.composeContent(area, st, c, nil)
+	c.bandK = 0
+	if b >= 0 && st.beatStage[b] == 1 {
+		c.bandK = arrowSteps
+	} else if b < 0 && st.split {
+		c.bandK = arrowSteps
+	}
+	copy(buf.Pix, s.bandImage(s.stage[st.idx], c.bandK).Pix)
+	s.drawRedactBadge(buf, st, 1)
+	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
+	if s.lay.NarrH > 0 {
+		n := narrState{beat: b}
+		if b >= 0 {
+			for _, l := range st.foot[b] {
+				n.chars += utf8.RuneCountInString(l)
+			}
+		}
+		s.drawNarration(buf, st, n, c, true)
 	}
 	return buf
 }
@@ -1770,7 +1837,10 @@ func diskOverlay(o overlay, cx, cy, r float64, c color.NRGBA, alpha float64) {
 // drawNarration paints the narration card at the bottom of buf: the stage
 // chip, then the beat typed up to n.chars behind a caret. A callout beat
 // is drawn by its bubble; the card keeps only the chip.
-func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c contentState) {
+//
+// With full, the beat is drawn whole as the card wraps it (st.foot), a
+// callout's included: a keyframe's card.
+func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c contentState, full bool) {
 	top := flowBandH + s.lay.ContentH
 	ui := s.ui
 	bg := ui.TabBarBg
@@ -1796,9 +1866,6 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		return
 	}
 	fx := st.fx(n.beat)
-	if fx.Callout {
-		return
-	}
 	fg := strongText(bg)
 	x0 := s.lay.NarrX
 	if fx.Pin > 0 {
@@ -1806,10 +1873,18 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		s.drawBadge(p, float64(x0)+d/2, float64(lineTop)+float64(f.narr.lineH)/2, d/2, fx.Pin, st.Theme.UI.HighlightBorder, 1)
 		x0 += f.pinW()
 	}
+	lines := st.narr[n.beat]
+	if full {
+		lines = st.foot[n.beat]
+	} else if fx.Callout {
+		// The bubble says the beat; the card points at it, muted.
+		f.narr.draw(p, noteLine(st.Lang, fx.Pin), -1, x0, f.narr.baseline(lineTop, f.narr.lineH), mix(bg, fg, 0.55), 1, false)
+		return
+	}
 	left := n.chars
 	y := lineTop
 	caretX, caretY := x0, y
-	for i, line := range st.narr[n.beat] {
+	for i, line := range lines {
 		if left <= 0 && i > 0 {
 			break
 		}
@@ -1822,7 +1897,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 			break
 		}
 	}
-	if n.caret {
+	if n.caret && !full {
 		base := f.narr.baseline(caretY, f.narr.lineH)
 		r := image.Rect(caretX+3, base-f.narr.ascent+2, caretX+6, base+f.narr.descent)
 		for yy := r.Min.Y; yy < r.Max.Y; yy++ {

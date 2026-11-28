@@ -651,6 +651,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
 		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "",
 		Intro: o.intro, Outro: o.outro,
+		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
 	webm := isWebM(cmd.Output)
 	var (

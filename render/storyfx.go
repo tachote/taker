@@ -1,9 +1,11 @@
 package render
 
 import (
+	"cmp"
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strconv"
 
 	"golang.org/x/image/draw"
@@ -18,13 +20,12 @@ import (
 // text again.
 
 const (
-	spotMS     = 280.0
-	zoomMS     = 620.0
-	zoomMax    = 1.8
-	zoomPad    = 44
-	badgeR     = 13.0
-	spotPad    = 10
-	calloutGap = 30
+	spotMS  = 280.0
+	zoomMS  = 620.0
+	zoomMax = 1.6
+	zoomPad = 44
+	badgeR  = 13.0
+	spotPad = 10
 )
 
 // fxState is everything the beat effects add to a frame. It is comparable,
@@ -85,7 +86,7 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 	if fx.Zoom {
 		f.zoomK = int8(math.Round(easeInOut(ramp(zoomMS)) * float64(s.zoomSteps())))
 	}
-	if fx.Pin > 0 {
+	if fx.Pin > 0 || st.noted[b] {
 		if k := (t - from) / (rippleMS / s.speed); k < 1 {
 			f.pulseK = int8(k * rippleSteps)
 		}
@@ -112,17 +113,62 @@ func (s *story) spotSteps() int {
 	return 4
 }
 
-// peak is the window of the area the zoom shows at its peak: the region,
-// padded, at up to zoomMax, kept inside the area.
+// lines is the whole of the lines beat b's marks are on, gutter included:
+// what the zoom keeps in view so a mark is read in its context.
+func (st *storyStep) lines(b int) image.Rectangle {
+	reg := st.region(b)
+	if reg.Empty() {
+		return reg
+	}
+	marked := map[[2]int]bool{} // panel, line
+	for _, r := range st.Geo.Rows {
+		if !r.Gap && r.Rect.Overlaps(reg) {
+			for _, m := range st.Geo.Marks {
+				if m.Rect.Overlaps(reg) && m.Rect.Overlaps(r.Rect) {
+					marked[[2]int{r.Panel, r.Line}] = true
+				}
+			}
+		}
+	}
+	out := reg
+	for _, r := range st.Geo.Rows {
+		if r.Gap || !marked[[2]int{r.Panel, r.Line}] {
+			continue
+		}
+		x0, x1 := r.TextX, r.TextX
+		if r.Panel < len(st.Geo.Panels) {
+			x0 = st.Geo.Panels[r.Panel].Body.Min.X
+		}
+		for i := len(r.Ink) - 1; i >= 0; i-- {
+			if r.Ink[i] {
+				x1 = r.Stops[i]
+				break
+			}
+		}
+		out = out.Union(image.Rect(x0, r.Rect.Min.Y, x1, r.Rect.Max.Y))
+	}
+	return out
+}
+
+// peak is the window of the area the zoom shows at its peak: centred on
+// the marks, at up to zoomMax, never so close that the marked lines (or a
+// mark) leave the view, kept inside the area.
 func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
-	r := st.region(b).Add(image.Pt(st.ox, 0))
+	off := image.Pt(st.ox, 0)
+	r := st.region(b).Add(off)
+	keep := st.lines(b).Add(off)
 	W, H := float64(s.lay.Width), float64(s.lay.ContentH)
-	z := math.Min(zoomMax, math.Min(W/float64(r.Dx()+2*zoomPad), H/float64(r.Dy()+2*zoomPad)))
+	z := math.Min(zoomMax, math.Min(W/float64(keep.Dx()+2*zoomPad), H/float64(keep.Dy()+2*zoomPad)))
 	z = math.Max(1, z)
 	w, h = W/z, H/z
-	cx, cy := float64(r.Min.X+r.Max.X)/2, float64(r.Min.Y+r.Max.Y)/2
-	x = math.Max(0, math.Min(W-w, cx-w/2))
-	y = math.Max(0, math.Min(H-h, cy-h/2))
+	fit := func(c, w, lo, hi, total float64) float64 {
+		v := c - w/2
+		// The kept span in view, then the area's edges.
+		v = math.Max(hi+zoomPad-w, math.Min(v, lo-zoomPad))
+		return math.Max(0, math.Min(total-w, v))
+	}
+	x = fit(float64(r.Min.X+r.Max.X)/2, w, float64(keep.Min.X), float64(keep.Max.X), W)
+	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), H)
 	return x, y, w, h
 }
 
@@ -192,8 +238,10 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 		grow := 2 + 14*easeOut(k)
 		ringRect(o, reg, grow, 2.6, float64(markCornerR)+grow/2, st.Theme.UI.HighlightBorder, 0.95*math.Pow(1-k, 1.3))
 	}
-	if st.fx(b).Callout && f.spotK > 0 {
-		s.drawCallout(o, st, b, reg, float64(f.spotK)/float64(s.spotSteps()), n)
+	// A bubble is placed for the view it is read in: a zooming beat's
+	// shows once the zoom is all the way in.
+	if st.fx(b).Callout && f.spotK > 0 && (!st.fx(b).Zoom || int(f.zoomK) == s.zoomSteps()) {
+		s.drawCallout(o, st, b, float64(f.spotK)/float64(s.spotSteps()), n)
 	}
 }
 
@@ -234,6 +282,15 @@ func placeBadges(st *storyStep) []image.Point {
 			{b.Min.X - r - 6, mid},
 			{b.Max.X, b.Max.Y},
 			{b.Min.X, b.Max.Y},
+			// On the box's edge, inside: for a box as wide as its pane.
+			{b.Max.X - r - 6, b.Max.Y},
+			{b.Max.X - r - 6, b.Min.Y},
+		}
+		// The badge stays inside the mark's pane: not on the splitter,
+		// not over the other pane or the header.
+		pane := st.Final.Rect
+		if m.Panel < len(st.Geo.Panels) {
+			pane = st.Geo.Panels[m.Panel].Body
 		}
 		best, bestInk := cands[0], math.MaxInt
 		for _, c := range cands {
@@ -245,6 +302,9 @@ func placeBadges(st *storyStep) []image.Point {
 			}
 			// Never on another mark's box.
 			disc := image.Rect(c.X-r-2, c.Y-r-2, c.X+r+3, c.Y+r+3)
+			if !disc.In(pane) {
+				n += 1 << 21
+			}
 			for j, other := range st.Geo.Marks {
 				if j != len(out) && disc.Overlaps(other.Rect) {
 					n += 1 << 19
@@ -272,138 +332,269 @@ func (s *story) drawBadges(o overlay, st *storyStep, marks uint8) {
 
 // ── Callout ──────────────────────────────────────────────────────────────────
 
-type side int
+// A callout bubble is evidence chrome: it and its pointer go only where the
+// evidence shows nothing — space cells, past the end of a line, free area
+// of a pane — never over a glyph, a redaction box, a mark or its badge.
+// Each callout beat finds, once, the free rectangle nearest its mark; with
+// none, the beat is said in the narration card instead and its mark
+// pulses.
 
 const (
-	sideRight side = iota
-	sideLeft
-	sideBelow
-	sideAbove
+	calloutMinW   = 300 // the narrowest a bubble is rewrapped to
+	calloutGapMin = 16  // room for the pointer between the bubble and the mark
+	calloutGapMax = 120 // past this the bubble no longer reads as the mark's
+	calloutClear  = 4   // free margin kept around the bubble
+	calloutStep   = 4   // the grid the bubble is placed on
 )
 
-// calloutSize is the bubble's size for beat b.
-func (s *story) calloutSize(st *storyStep, b int) (w, h int) {
+// calloutPlace is where a callout beat's bubble goes, in the coordinates of
+// the view it is read in (the zoom's peak when the beat zooms).
+type calloutPlace struct {
+	rect        image.Rectangle
+	tip, b0, b1 [2]float64
+}
+
+// peakView is the view beat b is read in: its zoom's peak, or the area.
+func (s *story) peakView(st *storyStep, b int) zoomView {
+	if !st.fx(b).Zoom {
+		return zoomView{z: 1}
+	}
+	px, py, pw, _ := s.peak(st, b)
+	return zoomView{x: px, y: py, z: float64(s.lay.Width) / pw}
+}
+
+// occupied is a summed-area table of the evidence's taken pixels in view v:
+// everything of the step outside its panes' bodies, every ink cell, gap band,
+// line number, redaction box, mark and badge. Area outside the step is free.
+type occupied struct {
+	w, h int
+	sum  []int32 // (w+1)*(h+1)
+	px   []bool
+}
+
+func (s *story) occupancy(st *storyStep, v zoomView) *occupied {
+	W, H := s.lay.Width, s.lay.ContentH
+	px := make([]bool, W*H)
+	off := image.Pt(st.ox, 0)
+	area := image.Rect(0, 0, W, H)
+	set := func(r image.Rectangle, on bool) {
+		r = v.rect(r.Add(off)).Intersect(area)
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			row := px[y*W:]
+			for x := r.Min.X; x < r.Max.X; x++ {
+				row[x] = on
+			}
+		}
+	}
+	set(st.Final.Rect, true)
+	for _, p := range st.Geo.Panels {
+		set(p.Body, false)
+	}
+	for _, r := range st.Geo.Rows {
+		if r.Gap {
+			set(r.Rect, true)
+			continue
+		}
+		if !r.Continuation && r.Panel < len(st.Geo.Panels) {
+			set(image.Rect(st.Geo.Panels[r.Panel].Body.Min.X, r.Rect.Min.Y, r.TextX, r.Rect.Max.Y), true)
+		}
+		for i, ink := range r.Ink {
+			if ink {
+				set(r.Cell(i), true)
+			}
+		}
+	}
+	for _, box := range st.Geo.Redactions {
+		set(box, true)
+	}
+	for _, m := range st.Geo.Marks {
+		set(m.Rect.Inset(-4), true)
+	}
+	br := int(badgeR) + 3
+	for _, c := range st.badges {
+		set(image.Rect(c.X-br, c.Y-br, c.X+br+1, c.Y+br+1), true)
+	}
+	o := &occupied{w: W, h: H, px: px, sum: make([]int32, (W+1)*(H+1))}
+	for y := 0; y < H; y++ {
+		var line int32
+		for x := 0; x < W; x++ {
+			if px[y*W+x] {
+				line++
+			}
+			o.sum[(y+1)*(W+1)+x+1] = o.sum[y*(W+1)+x+1] + line
+		}
+	}
+	return o
+}
+
+// free reports whether r holds no taken pixel; outside the area is taken.
+func (o *occupied) free(r image.Rectangle) bool {
+	if r.Min.X < 0 || r.Min.Y < 0 || r.Max.X > o.w || r.Max.Y > o.h {
+		return false
+	}
+	at := func(x, y int) int32 { return o.sum[y*(o.w+1)+x] }
+	return at(r.Max.X, r.Max.Y)-at(r.Min.X, r.Max.Y)-at(r.Max.X, r.Min.Y)+at(r.Min.X, r.Min.Y) == 0
+}
+
+// takenUnder reports whether any pixel the triangle covers is taken.
+func (o *occupied) takenUnder(tip, b0, b1 [2]float64) bool {
+	x0 := int(math.Floor(math.Min(tip[0], math.Min(b0[0], b1[0])))) - 2
+	x1 := int(math.Ceil(math.Max(tip[0], math.Max(b0[0], b1[0])))) + 2
+	y0 := int(math.Floor(math.Min(tip[1], math.Min(b0[1], b1[1])))) - 2
+	y1 := int(math.Ceil(math.Max(tip[1], math.Max(b0[1], b1[1])))) + 2
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if triDist(float64(x)+0.5, float64(y)+0.5, tip, b0, b1) > 1.5 {
+				continue
+			}
+			if x < 0 || y < 0 || x >= o.w || y >= o.h || o.px[y*o.w+x] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// calloutLines wraps beat b's text for a bubble at most w wide.
+func (s *story) calloutLines(st *storyStep, b, w int) []string {
 	f := s.fonts.callout
-	for _, l := range st.narr[b] {
+	w -= 2 * calloutPad
+	if st.fx(b).Pin > 0 {
+		w -= s.fonts.pinW()
+	}
+	return wrapBy(st.Beats[b], w, func(t string) int { return f.width(t, false) }, f.runeW(' ', false))
+}
+
+// calloutBox is the bubble's size for lines.
+func (s *story) calloutBox(st *storyStep, b int, lines []string) (w, h int) {
+	f := s.fonts.callout
+	for _, l := range lines {
 		w = max(w, f.width(l, false))
 	}
 	if st.fx(b).Pin > 0 {
 		w += s.fonts.pinW()
 	}
-	return w + 2*calloutPad, len(st.narr[b])*f.lineH + 2*calloutPad - (f.lineH - f.ascent - f.descent)
+	return w + 2*calloutPad, len(lines)*f.lineH + 2*calloutPad - (f.lineH - f.ascent - f.descent)
 }
 
-// calloutRect is the bubble beside reg on side sd, kept inside the area.
-func (s *story) calloutRect(reg image.Rectangle, w, h int, sd side) image.Rectangle {
-	var x, y int
-	cy := (reg.Min.Y+reg.Max.Y)/2 - h/2
-	switch sd {
-	case sideRight:
-		x, y = reg.Max.X+calloutGap, cy
-	case sideLeft:
-		x, y = reg.Min.X-calloutGap-w, cy
-	case sideBelow:
-		x, y = reg.Min.X, reg.Max.Y+calloutGap
-	case sideAbove:
-		x, y = reg.Min.X, reg.Min.Y-calloutGap-h
+// pointer is the bubble r's pointer toward reg: from the edge facing it to
+// just off the mark. ok is false when the bubble does not face reg across a
+// clear gap of the right size.
+func pointer(r, reg image.Rectangle) (tip, b0, b1 [2]float64, gap int, ok bool) {
+	dxR, dxL := r.Min.X-reg.Max.X, reg.Min.X-r.Max.X
+	dyB, dyA := r.Min.Y-reg.Max.Y, reg.Min.Y-r.Max.Y
+	clampf := func(v, lo, hi int) float64 { return float64(max(lo, min(v, hi))) }
+	const half, tipOff = 11, 7
+	switch {
+	case dxR > 0 && dyB <= 0 && dyA <= 0, dxL > 0 && dyB <= 0 && dyA <= 0:
+		by := clampf((reg.Min.Y+reg.Max.Y)/2, r.Min.Y+half+10, r.Max.Y-half-10)
+		ty := clampf(int(by), reg.Min.Y+3, reg.Max.Y-3)
+		if dxR > 0 {
+			gap = dxR
+			tip, b0, b1 = [2]float64{float64(reg.Max.X + tipOff), ty}, [2]float64{float64(r.Min.X) + 2, by - half}, [2]float64{float64(r.Min.X) + 2, by + half}
+		} else {
+			gap = dxL
+			tip, b0, b1 = [2]float64{float64(reg.Min.X - tipOff), ty}, [2]float64{float64(r.Max.X) - 2, by - half}, [2]float64{float64(r.Max.X) - 2, by + half}
+		}
+	case dyB > 0 && dxR <= 0 && dxL <= 0, dyA > 0 && dxR <= 0 && dxL <= 0:
+		bx := clampf((reg.Min.X+reg.Max.X)/2, r.Min.X+half+16, r.Max.X-half-16)
+		tx := clampf(int(bx), reg.Min.X+3, reg.Max.X-3)
+		if dyB > 0 {
+			gap = dyB
+			tip, b0, b1 = [2]float64{tx, float64(reg.Max.Y + tipOff)}, [2]float64{bx - half, float64(r.Min.Y) + 2}, [2]float64{bx + half, float64(r.Min.Y) + 2}
+		} else {
+			gap = dyA
+			tip, b0, b1 = [2]float64{tx, float64(reg.Min.Y - tipOff)}, [2]float64{bx - half, float64(r.Max.Y) - 2}, [2]float64{bx + half, float64(r.Max.Y) - 2}
+		}
+	default:
+		return tip, b0, b1, 0, false
 	}
-	m := 12
-	if sd == sideRight || sd == sideLeft {
-		y = max(m, min(y, s.lay.ContentH-m-h))
-	} else {
-		x = max(m, min(x, s.lay.Width-m-w))
-	}
-	return image.Rect(x, y, x+w, y+h)
+	return tip, b0, b1, gap, gap >= calloutGapMin && gap <= calloutGapMax
 }
 
-// calloutSide picks, once per beat, the side with room: inside the area,
-// off the marks, over the least text — judged at the zoom's peak, where
-// the bubble is read.
-func (s *story) calloutSide(st *storyStep, b int) side {
-	if sd, ok := st.sides[b]; ok {
-		return sd
-	}
-	w, h := s.calloutSize(st, b)
-	v := zoomView{z: 1}
-	if st.fx(b).Zoom {
-		px, py, pw, _ := s.peak(st, b)
-		v = zoomView{x: px, y: py, z: float64(s.lay.Width) / pw}
-	}
+// placeCallout finds beat b's bubble: the free rectangle nearest its mark,
+// trying narrower wraps of the text, with a pointer over free pixels only.
+// It returns the lines the bubble shows, or false when nothing fits.
+func (s *story) placeCallout(st *storyStep, b int) (calloutPlace, []string, bool) {
+	v := s.peakView(st, b)
+	occ := s.occupancy(st, v)
 	reg := v.rect(st.region(b).Add(image.Pt(st.ox, 0)))
-	area := image.Rect(0, 0, s.lay.Width, s.lay.ContentH)
-	best, bestScore := sideRight, math.MaxInt
-	for _, sd := range []side{sideRight, sideBelow, sideLeft, sideAbove} {
-		r := s.calloutRect(reg, w, h, sd)
-		score := 0
-		if !r.In(area) {
-			score += 1 << 24
+	type cand struct {
+		score float64
+		r     image.Rectangle
+		lines []string
+	}
+	var cands []cand
+	seen := map[[2]int]bool{}
+	for ww := calloutMaxW; ww >= calloutMinW; ww -= 40 {
+		lines := s.calloutLines(st, b, ww)
+		if len(lines) > CalloutMaxLines {
+			break
 		}
-		if r.Overlaps(reg.Inset(-8)) {
-			score += 1 << 22
+		w, h := s.calloutBox(st, b, lines)
+		if seen[[2]int{w, h}] {
+			continue
 		}
-		for _, m := range st.Geo.Marks {
-			if r.Overlaps(v.rect(m.Rect.Add(image.Pt(st.ox, 0))).Inset(-4)) {
-				score += 1 << 20
-			}
-		}
-		// Text under the bubble: edges in the step's Final, sampled.
-		for y := r.Min.Y; y < r.Max.Y; y += 2 {
-			for x := r.Min.X; x < r.Max.X; x += 2 {
-				ax, ay := float64(x)/v.z+v.x-float64(st.ox), float64(y)/v.z+v.y
-				px, py := int(ax), int(ay)
-				if !(image.Point{px + 1, py}).In(st.Final.Rect) || px < 0 {
+		seen[[2]int{w, h}] = true
+		for y := calloutClear; y+h+calloutClear <= occ.h; y += calloutStep {
+			for x := calloutClear; x+w+calloutClear <= occ.w; x += calloutStep {
+				r := image.Rect(x, y, x+w, y+h)
+				tip, b0, _, gap, ok := pointer(r, reg)
+				if !ok || !occ.free(r.Inset(-calloutClear)) {
 					continue
 				}
-				if st.Final.NRGBAAt(px, py) != st.Final.NRGBAAt(px+1, py) {
-					score++
-				}
+				// Close to the mark, the pointer short and square to the
+				// bubble, the text on few lines.
+				slant := math.Abs(tip[0]-b0[0]) + math.Abs(tip[1]-b0[1]) - float64(gap)
+				cands = append(cands, cand{float64(gap) + 0.6*math.Abs(slant) + 10*float64(len(lines)), r, lines})
 			}
 		}
-		if score < bestScore {
-			best, bestScore = sd, score
-		}
 	}
-	st.sides[b] = best
-	return best
+	slices.SortStableFunc(cands, func(a, b cand) int { return cmp.Compare(a.score, b.score) })
+	for _, c := range cands {
+		tip, b0, b1, _, _ := pointer(c.r, reg)
+		if occ.takenUnder(tip, b0, b1) {
+			continue
+		}
+		return calloutPlace{rect: c.r, tip: tip, b0: b0, b1: b1}, c.lines, true
+	}
+	return calloutPlace{}, nil, false
 }
 
-// drawCallout draws beat b in a bubble beside reg, its pointer at reg,
-// typed up to n.chars, faded in by k.
-func (s *story) drawCallout(o overlay, st *storyStep, b int, reg image.Rectangle, k float64, n narrState) {
-	w, h := s.calloutSize(st, b)
-	sd := s.calloutSide(st, b)
-	r := s.calloutRect(reg, w, h, sd)
-	ui := st.Theme.UI
-	accent := ui.HighlightBorder
-	bg := mix(s.ui.TabBarBg, strongText(s.ui.TabBarBg), 0.07)
-	// The pointer: a triangle from the bubble's edge toward the region.
-	var tip, b0, b1 [2]float64
-	cy := float64(max(r.Min.Y+22, min((reg.Min.Y+reg.Max.Y)/2, r.Max.Y-22)))
-	cx := float64(max(r.Min.X+26, min((reg.Min.X+reg.Max.X)/2, r.Max.X-26)))
-	switch sd {
-	case sideRight:
-		tip, b0, b1 = [2]float64{float64(reg.Max.X + 7), cy}, [2]float64{float64(r.Min.X) + 2, cy - 13}, [2]float64{float64(r.Min.X) + 2, cy + 13}
-	case sideLeft:
-		tip, b0, b1 = [2]float64{float64(reg.Min.X - 7), cy}, [2]float64{float64(r.Max.X) - 2, cy - 13}, [2]float64{float64(r.Max.X) - 2, cy + 13}
-	case sideBelow:
-		tip, b0, b1 = [2]float64{cx, float64(reg.Max.Y + 7)}, [2]float64{cx - 13, float64(r.Min.Y) + 2}, [2]float64{cx + 13, float64(r.Min.Y) + 2}
-	case sideAbove:
-		tip, b0, b1 = [2]float64{cx, float64(reg.Min.Y - 7)}, [2]float64{cx - 13, float64(r.Max.Y) - 2}, [2]float64{cx + 13, float64(r.Max.Y) - 2}
+// noteLine is the narration card's line while a bubble says the beat: a
+// muted pointer to it, so the card does not sit empty.
+func noteLine(lang string, pin int) string {
+	switch {
+	case lang == "es" && pin > 0:
+		return "Ver la nota junto a la marca " + strconv.Itoa(pin)
+	case lang == "es":
+		return "Ver la nota junto a las marcas"
+	case pin > 0:
+		return "See the note beside mark " + strconv.Itoa(pin)
 	}
+	return "See the note beside the marks"
+}
+
+// drawCallout draws beat b in its bubble, typed up to n.chars, faded in by k.
+func (s *story) drawCallout(o overlay, st *storyStep, b int, k float64, n narrState) {
+	pl, ok := st.callouts[b]
+	if !ok {
+		return
+	}
+	r, tip, b0, b1 := pl.rect, pl.tip, pl.b0, pl.b1
+	accent := st.Theme.UI.HighlightBorder
+	bg := mix(s.ui.TabBarBg, strongText(s.ui.TabBarBg), 0.07)
 	x0, y0, x1, y1 := float64(r.Min.X), float64(r.Min.Y), float64(r.Max.X), float64(r.Max.Y)
 	sdf := func(px, py float64) float64 {
 		return math.Min(roundRectDist(px, py, x0, y0, x1, y1, 12), triDist(px, py, tip, b0, b1))
 	}
-	bb := r.Union(image.Rect(int(math.Min(tip[0], b0[0]))-2, int(math.Min(tip[1], b0[1]))-2, int(math.Max(tip[0], b1[0]))+3, int(math.Max(tip[1], b1[1]))+3))
-	black := color.NRGBA{0, 0, 0, 0xff}
-	for y := bb.Min.Y - 4; y < bb.Max.Y+14; y++ {
-		for x := bb.Min.X - 10; x < bb.Max.X+10; x++ {
-			px, py := float64(x)+0.5, float64(y)+0.5
-			// A soft shadow below the bubble.
-			if d := sdf(px, py-6); d > -12 && d < 12 {
-				o.blend(x, y, black, 0.28*k*clamp01(1-(d+4)/12))
-			}
-			d := sdf(px, py)
+	// No shadow: everything drawn stays inside the free rectangle and the
+	// pointer, both checked against the evidence.
+	bb := r.Union(image.Rect(int(math.Min(tip[0], math.Min(b0[0], b1[0])))-2, int(math.Min(tip[1], math.Min(b0[1], b1[1])))-2,
+		int(math.Max(tip[0], math.Max(b0[0], b1[0])))+3, int(math.Max(tip[1], math.Max(b0[1], b1[1])))+3))
+	for y := bb.Min.Y; y < bb.Max.Y; y++ {
+		for x := bb.Min.X; x < bb.Max.X; x++ {
+			d := sdf(float64(x)+0.5, float64(y)+0.5)
 			if cov := clamp01(0.5 - d); cov > 0 {
 				o.blend(x, y, bg, cov*k)
 			}
@@ -456,25 +647,6 @@ func triDist(px, py float64, a, b, c [2]float64) float64 {
 		return -d
 	}
 	return d
-}
-
-// settledFX reports whether the frame shows beat n.beat settled: typed in
-// full, with its effects all the way in.
-func (s *story) settledFX(st *storyStep, n narrState, f fxState) bool {
-	total := 0
-	for _, l := range st.narr[n.beat] {
-		total += len([]rune(l))
-	}
-	if n.chars < total {
-		return false
-	}
-	if f.beat < 0 {
-		return true
-	}
-	if int(f.spotK) < s.spotSteps() || f.pulseK >= 0 {
-		return false
-	}
-	return !st.fx(n.beat).Zoom || int(f.zoomK) == s.zoomSteps()
 }
 
 // ── Redaction badge ──────────────────────────────────────────────────────────

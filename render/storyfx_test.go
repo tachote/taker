@@ -1,0 +1,203 @@
+package render
+
+import (
+	"image"
+	"strings"
+	"testing"
+)
+
+// taken is every rectangle of a step a bubble must keep off, in step
+// coordinates: non-space glyph cells, redaction boxes and marks.
+func taken(geo *Geometry) []image.Rectangle {
+	var out []image.Rectangle
+	for _, r := range geo.Rows {
+		for i, ink := range r.Ink {
+			if ink {
+				out = append(out, r.Cell(i))
+			}
+		}
+	}
+	out = append(out, geo.Redactions...)
+	for _, m := range geo.Marks {
+		out = append(out, m.Rect)
+	}
+	return out
+}
+
+// A callout bubble and its pointer never cover a glyph, a box or a mark:
+// callout rect ∩ non-space glyph rects = ∅, at the zoom's peak too.
+func TestCalloutKeepsOffGlyphs(t *testing.T) {
+	for _, zoom := range []bool{false, true} {
+		steps := storySteps(t)
+		steps[1].Beats = []string{"The query is built by concatenating user input, so a quote in the name ends the string."}
+		steps[1].BeatFX = []BeatFX{{Pin: 1, Callout: true, Zoom: zoom}}
+		steps[2].BeatFX = []BeatFX{{Callout: true, Zoom: zoom}}
+		s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		placed := 0
+		for _, st := range s.steps {
+			for b, pl := range st.callouts {
+				placed++
+				v := s.peakView(st, b)
+				if zoom != (v.z != 1) {
+					t.Fatalf("zoom %v: view %+v", zoom, v)
+				}
+				for _, g := range taken(st.Geo) {
+					c := v.rect(g.Add(image.Pt(st.ox, 0)))
+					if c.Overlaps(pl.rect) {
+						t.Fatalf("step %d beat %d zoom %v: bubble %v covers %v", st.idx, b, zoom, pl.rect, c)
+					}
+					for y := c.Min.Y; y < c.Max.Y; y++ {
+						for x := c.Min.X; x < c.Max.X; x++ {
+							if triDist(float64(x)+0.5, float64(y)+0.5, pl.tip, pl.b0, pl.b1) <= 0.5 {
+								t.Fatalf("step %d beat %d: pointer covers %v at %d,%d", st.idx, b, c, x, y)
+							}
+						}
+					}
+				}
+				if !pl.rect.In(image.Rect(0, 0, s.lay.Width, s.lay.ContentH)) {
+					t.Fatalf("bubble %v leaves the area", pl.rect)
+				}
+			}
+		}
+		// The snap's mark has text right after it and long lines around:
+		// its callout goes to the card. The transcript has room.
+		if placed != 1 || len(s.steps[2].callouts) != 1 || !s.steps[1].noted[0] {
+			t.Fatalf("zoom %v: %d bubbles placed, snap noted %v", zoom, placed, s.steps[1].noted)
+		}
+	}
+}
+
+// With no free room beside the mark the callout is said in the card, the
+// mark pulses, and the caller hears why.
+func TestCalloutFallsBackToCard(t *testing.T) {
+	steps := storySteps(t)
+	geo := *steps[0].Geo
+	geo.Redactions = append(append([]image.Rectangle(nil), geo.Redactions...), steps[0].Final.Rect)
+	steps[0].Geo = &geo
+	steps[0].BeatFX = []BeatFX{{Pin: 1, Callout: true}}
+	var warned []string
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, Warn: func(m string) { warned = append(warned, m) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	if len(st.callouts) != 0 || !st.noted[0] || st.fx(0).Callout || st.fx(0).Pin != 1 {
+		t.Fatalf("callouts %v noted %v fx %+v", st.callouts, st.noted, st.fx(0))
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "step 1 beat 1") {
+		t.Fatalf("warnings = %q", warned)
+	}
+	if f := s.fxAt(st, 0, st.beatAt[0]+10); f.pulseK < 0 || f.spotK < 0 {
+		t.Errorf("no pulse as the beat starts: %+v", f)
+	}
+}
+
+// A mark's badge sits inside the mark's pane: never on the splitter.
+func TestBadgesInsidePane(t *testing.T) {
+	steps := storySteps(t)
+	// A mark as wide as the request pane, out to its right edge.
+	geo := *steps[0].Geo
+	p := geo.Panels[0].Body
+	geo.Marks = append([]MarkGeom{{Rect: image.Rect(p.Min.X+4, geo.Rows[1].Rect.Min.Y, p.Max.X, geo.Rows[1].Rect.Max.Y)}}, geo.Marks...)
+	steps[0].Geo = &geo
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range s.steps {
+		r := int(badgeR)
+		for i, c := range st.badges {
+			pane := st.Geo.Panels[st.Geo.Marks[i].Panel].Body
+			if disc := image.Rect(c.X-r, c.Y-r, c.X+r+1, c.Y+r+1); !disc.In(pane) {
+				t.Errorf("step %d badge %d at %v leaves its pane %v", st.idx, i+1, c, pane)
+			}
+		}
+	}
+}
+
+// The zoom keeps the whole marked lines and every mark in view, at no more
+// than zoomMax.
+func TestZoomKeepsMarkedLines(t *testing.T) {
+	steps := storySteps(t)
+	for i := range steps {
+		steps[i].BeatFX = []BeatFX{{Zoom: true}}
+	}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range s.steps {
+		if st.region(0).Empty() {
+			continue
+		}
+		x, y, w, h := s.peak(st, 0)
+		if z := float64(s.lay.Width) / w; z > zoomMax+1e-9 || z < 1 {
+			t.Errorf("step %d: zoom %.2f", st.idx, z)
+		}
+		keep := st.lines(0).Add(image.Pt(st.ox, 0))
+		view := image.Rect(int(x), int(y), int(x+w)+1, int(y+h)+1)
+		if !keep.In(view) {
+			t.Errorf("step %d: view %v crops the marked lines %v", st.idx, view, keep)
+		}
+		for _, m := range st.Geo.Marks {
+			if !m.Rect.Add(image.Pt(st.ox, 0)).In(view) {
+				t.Errorf("step %d: view %v crops mark %v", st.idx, view, m.Rect)
+			}
+		}
+	}
+}
+
+// A keyframe stands alone: the step settled, unzoomed and undimmed — every
+// evidence pixel no overlay drew is the step's Final pixel — and the card
+// holds the beat's text, a callout's included.
+func TestKeyframesStandAlone(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Beats = []string{"The attacker logs in.", "The server answers with an admin token."}
+	steps[0].BeatFX = []BeatFX{{Focus: true, Zoom: true}, {Pin: 1, Callout: true}}
+	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 4, HoldMS: 200, LastHoldMS: 200, Keyframes: true}
+	g, err := RenderStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Keyframes) != 4 {
+		t.Fatalf("%d keyframes", len(g.Keyframes))
+	}
+	for _, k := range g.Keyframes {
+		st := s.steps[k.Step]
+		mask := image.NewAlpha(k.Image.Rect)
+		area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+		s.composeContent(area, st, s.settled(st), mask)
+		for y := 0; y < st.Final.Rect.Dy(); y++ {
+			for x := 0; x < st.Final.Rect.Dx(); x++ {
+				if mask.AlphaAt(x+st.ox, y+flowBandH).A != 0 {
+					continue
+				}
+				if got, want := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Final.NRGBAAt(x, y); got != want {
+					t.Fatalf("step %d beat %d: pixel %d,%d = %v, Final %v", k.Step, k.Beat, x, y, got, want)
+				}
+			}
+		}
+		// The card shows text right of the chip.
+		top := flowBandH + s.lay.ContentH
+		bg := k.Image.NRGBAAt(s.lay.Width-2, top+4)
+		ink := 0
+		for y := top + 2; y < k.Image.Rect.Dy(); y++ {
+			for x := s.lay.NarrX; x < s.lay.Width; x++ {
+				if k.Image.NRGBAAt(x, y) != bg {
+					ink++
+				}
+			}
+		}
+		if ink < 200 {
+			t.Errorf("step %d beat %d: the card is empty (%d px)", k.Step, k.Beat, ink)
+		}
+	}
+}
