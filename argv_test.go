@@ -367,3 +367,16 @@ func TestThemeErrorsCarryTheHint(t *testing.T) {
 		})
 	}
 }
+
+// A bad number is said in plain words, not in Go's types.
+func TestPlainParseErr(t *testing.T) {
+	for in, want := range map[string]string{
+		`--fps: expected a valid 64 bit int but got "abc"`: `--fps: expected a whole number, got "abc"`,
+		`--speed: expected a float but got "x" (string)`:   `--speed: expected a number, got "x"`,
+		`unknown flag --specc`:                             `unknown flag --specc`,
+	} {
+		if got := plainParseErr(errors.New(in)); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}

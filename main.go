@@ -259,7 +259,7 @@ func main() {
 		if flags := modeFlags(parser.Model, mode); len(flags) > 0 {
 			rep.helpf("taker %s flags: %s", mode, strings.Join(flags, " "))
 		}
-		os.Exit(rep.fail(exitUsage, kindUsage, "%v", parseErr))
+		os.Exit(rep.fail(exitUsage, kindUsage, "%s", plainParseErr(parseErr)))
 	}
 
 	if cli.Version {
@@ -2596,3 +2596,18 @@ func samePath(a, b string) bool {
 	bb, eb := filepath.Abs(b)
 	return ea == nil && eb == nil && aa == bb
 }
+
+// numberWords says a bad number the way a person would, not in Go's types:
+// "--fps: expected a valid 64 bit int but got "abc"" becomes "--fps:
+// expected a whole number, got "abc"".
+var numberWords = strings.NewReplacer(
+	"expected a valid 64 bit int but got", "expected a whole number, got",
+	"expected a valid 64 bit uint but got", "expected a whole number of 0 or more, got",
+	"expected a valid 64 bit float but got", "expected a number, got",
+	"expected a valid 32 bit float but got", "expected a number, got",
+	"expected a float but got", "expected a number, got",
+	" (string)", "",
+)
+
+// plainParseErr is the parser's error in plain words.
+func plainParseErr(err error) string { return numberWords.Replace(err.Error()) }
