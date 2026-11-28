@@ -1026,9 +1026,25 @@ func narrationScrubber(rep *reporter) func(string) string {
 	}
 }
 
-// reportNarration is narration as the report carries it: a box is the word.
+// reportNarration is narration as the report carries it: a box is the
+// word, with the name of the value it hides ("<redacted S1>").
 func reportNarration(s string) string {
-	return strings.ReplaceAll(s, string(render.RedactRune), "<redacted>")
+	var b strings.Builder
+	rs := []rune(s)
+	for i, r := range rs {
+		switch {
+		case r == render.RedactRune:
+			if i+1 < len(rs) && render.TagOf(rs[i+1]) > 0 {
+				b.WriteString("<redacted " + render.TagName(render.TagOf(rs[i+1])) + ">")
+			} else {
+				b.WriteString("<redacted>")
+			}
+		case render.TagOf(r) > 0:
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // statusLineRe finds the status in a start line: "200 OK" in

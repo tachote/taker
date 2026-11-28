@@ -86,6 +86,9 @@ func (f *uiFont) runeW(r rune, medium bool) int {
 	if r == RedactRune {
 		return f.boxW
 	}
+	if TagOf(r) > 0 {
+		return 0
+	}
 	adv, _ := f.face(r, medium).GlyphAdvance(r)
 	return adv.Round()
 }
@@ -120,18 +123,29 @@ func (p imgPainter) blend(x, y int, c color.NRGBA, a float64) {
 }
 
 // draw draws the first n runes of s (all with n < 0) at x on baseline and
-// returns the x after the last one. A RedactRune is a black box.
+// returns the x after the last one. A RedactRune is a black box, or with a
+// TagRune after it a tagged box (light or dark as the text is dark or
+// light).
 func (f *uiFont) draw(p painter, s string, n, x, base int, c color.NRGBA, alpha float64, medium bool) int {
-	for _, r := range s {
+	rs := []rune(s)
+	for i, r := range rs {
 		if n == 0 {
 			break
 		}
 		n--
+		if TagOf(r) > 0 {
+			continue
+		}
 		if r == RedactRune {
 			w := f.boxW
-			for y := base - f.ascent + 3; y < base+f.descent-2; y++ {
-				for xx := x + 1; xx < x+w-2; xx++ {
-					p.blend(xx, y, color.NRGBA{0, 0, 0, 0xff}, alpha)
+			box := image.Rect(x+1, base-f.ascent+3, x+w-2, base+f.descent-2)
+			if i+1 < len(rs) && TagOf(rs[i+1]) > 0 {
+				drawTagBox(p, box, TagName(TagOf(rs[i+1])), luminance(c) < 0.5, f, alpha)
+			} else {
+				for y := box.Min.Y; y < box.Max.Y; y++ {
+					for xx := box.Min.X; xx < box.Max.X; xx++ {
+						p.blend(xx, y, color.NRGBA{0, 0, 0, 0xff}, alpha)
+					}
 				}
 			}
 			x += w

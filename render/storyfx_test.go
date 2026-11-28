@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -536,4 +537,68 @@ func TestStamp(t *testing.T) {
 			t.Errorf("%s: no stamp at its foot", k.Name)
 		}
 	}
+}
+
+// A tagged box is drawn over every pixel of the render's box once its row
+// shows, through the overlay, with its tag inside; no black of the render's
+// box is left. A tagged narration box is no black box either.
+func TestRedactTagBoxes(t *testing.T) {
+	steps := storySteps(t)
+	st := &steps[0]
+	if len(st.Geo.Redactions) == 0 {
+		t.Fatal("step 0 has no boxes")
+	}
+	for _, r := range st.Geo.Redactions {
+		st.Tags = append(st.Tags, BoxTag{Rect: r, Tag: "S1"})
+	}
+	st.Beats[0] = "The password is " + string(RedactRune) + string(TagRune(1)) + "."
+	black := color.NRGBA{0, 0, 0, 0xff}
+	cfg := &StoryConfig{Steps: steps[:1], Theme: DefaultTheme, Speed: 4, HoldMS: 200, LastHoldMS: 200}
+	var last *image.NRGBA
+	var lastMask *image.Alpha
+	cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
+		if info.step == 0 && !info.transition {
+			last, lastMask = cloneNRGBA(fr), mask
+		}
+	}
+	if _, err := RenderStory(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ox := (last.Rect.Dx() - st.Final.Rect.Dx()) / 2
+	fill, _, text := tagColors(false)
+	for _, r := range st.Geo.Redactions {
+		inked := 0
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := r.Min.X; x < r.Max.X; x++ {
+				fx, fy := x+ox, y+flowBandH
+				got := last.NRGBAAt(fx, fy)
+				if got == black || lastMask.AlphaAt(fx, fy).A == 0 {
+					t.Fatalf("box %v: pixel %d,%d = %v, mask %d", r, x, y, got, lastMask.AlphaAt(fx, fy).A)
+				}
+				if luminance(got) > (luminance(fill)+luminance(text))/2 {
+					inked++
+				}
+			}
+		}
+		if r.Dx() > 60 && inked == 0 {
+			t.Errorf("box %v: no tag in it", r)
+		}
+	}
+	// The narration card: no black at all, the tagged box drawn instead.
+	top := flowBandH + storyLayoutOf(t, steps[:1]).ContentH
+	for y := top; y < last.Rect.Dy(); y++ {
+		for x := 0; x < last.Rect.Dx(); x++ {
+			if last.NRGBAAt(x, y) == black {
+				t.Fatalf("narration pixel %d,%d is black", x, y)
+			}
+		}
+	}
+}
+
+func storyLayoutOf(t *testing.T, steps []StoryStep) StoryLayout {
+	lay, err := LayoutStory(steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lay
 }

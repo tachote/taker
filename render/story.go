@@ -143,6 +143,10 @@ type StoryStep struct {
 	// too, so the step does not pass for an unmasked capture.
 	Redactions  int
 	RedactAsked bool
+	// Tags name the value each box of the evidence hides; a beat names
+	// the value of its RedactRune by the TagRune after it. None leaves the
+	// render's black boxes as they are.
+	Tags []BoxTag
 }
 
 // fx is beat b's effects.
@@ -280,6 +284,8 @@ func narrCells(s string) int {
 	for _, r := range s {
 		if r == RedactRune {
 			n += narrBoxRune
+		} else if TagOf(r) > 0 {
+			continue
 		} else {
 			n++
 		}
@@ -345,7 +351,12 @@ func stageChip(lang string, n int, label string) string {
 // time (narrReadWordMS a word) less narrReadOverlap of the typing, and at
 // least narrReadMinMS.
 func beatMS(text string, speed float64) float64 {
-	runes := utf8.RuneCountInString(strings.ReplaceAll(text, "\n", ""))
+	runes := 0
+	for _, r := range text {
+		if r != '\n' && TagOf(r) == 0 {
+			runes++
+		}
+	}
 	words := len(strings.Fields(text))
 	typeMS := float64(runes) * 1000 / narrCPS
 	return (typeMS + math.Max(narrReadMinMS, narrReadWordMS*float64(words)-narrReadOverlap*typeMS)) / speed
@@ -1748,8 +1759,10 @@ func (s *story) badgesUp(st *storyStep, c contentState) uint8 {
 // The mark badges are not in it: they go over the dimming (applyFX).
 func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState, mask *image.Alpha) {
 	fillRect(area, area.Rect, s.ui.ChromeBg)
+	ov := overlay{img: area, mask: mask, dx: st.ox, dy: 0, maskDY: flowBandH}
 	if st.Animate == AnimNone {
 		blit(area, st.Final, st.Final.Rect, st.ox)
+		s.drawTags(ov, st, c)
 		return
 	}
 	blit(area, st.Blank, st.Blank.Rect, st.ox)
@@ -1772,7 +1785,7 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 		}
 		blit(area, src(r.Panel), image.Rect(r.Rect.Min.X, r.Rect.Min.Y, x1, r.Rect.Max.Y), st.ox)
 	}
-	ov := overlay{img: area, mask: mask, dx: st.ox, dy: 0, maskDY: flowBandH}
+	s.drawTags(ov, st, c)
 	if c.cursor {
 		s.drawCursor(ov, st, c)
 	}

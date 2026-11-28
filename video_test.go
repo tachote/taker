@@ -84,7 +84,7 @@ func TestFlowWebM(t *testing.T) {
 		t.Errorf("%d frames for %d ms at 12 fps", rep.Frames, rep.DurationMS)
 	}
 	if !strings.HasPrefix(rep.Description, "Paso 1 Request: ") || strings.Contains(rep.Description, specSecret) ||
-		!strings.Contains(rep.Description, "[redactado]") || strings.ContainsAny(rep.Description, "«»…`<>–→") {
+		!strings.Contains(rep.Description, "secret [redactado S1].") || !strings.Contains(rep.Description, "With [redactado S2] anyone") || strings.ContainsAny(rep.Description, "«»…`<>–→") {
 		t.Errorf("description %q", rep.Description)
 	}
 	// One per stage, each listing the stage's beats, named after it.

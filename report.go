@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tachote/taker/highlight"
+	"github.com/tachote/taker/render"
 )
 
 // Exit codes are part of this tool's contract, not an implementation detail: the
@@ -141,6 +142,10 @@ type FlowStep struct {
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
 	cites [][]string
+	// boxGeo is the step's layout and boxVals the value each of its
+	// redaction boxes hides, to name them; neither leaves the process.
+	boxGeo  *render.Geometry
+	boxVals []string
 }
 
 // StepResolve is how a step's spec was resolved against what it renders:
@@ -415,6 +420,12 @@ func (r *reporter) scrub(s string) string { return r.scrubTo(s, "<redacted>") }
 // scrubTo is scrub with another marker: narration drawn in a GIF marks a
 // hidden span with a box glyph instead of the word.
 func (r *reporter) scrubTo(s, marker string) string {
+	return r.scrubEach(s, marker, func(string) string { return marker })
+}
+
+// scrubEach is scrubTo with each match replaced by what repl makes of it;
+// a marker already in s is skipped, as scrubTo skips it.
+func (r *reporter) scrubEach(s, marker string, repl func(match string) string) string {
 	if len(r.secrets) == 0 && len(r.secretRes) == 0 {
 		return s
 	}
@@ -432,7 +443,7 @@ func (r *reporter) scrubTo(s, marker string) string {
 			continue
 		}
 		if n := m.matchLen(s, i); n > 0 {
-			b.WriteString(marker)
+			b.WriteString(repl(s[i : i+n]))
 			i += n
 			continue
 		}

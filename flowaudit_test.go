@@ -266,7 +266,7 @@ func TestFlowSpecRefusesSplitSecrets(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, stderr)
 		}
 		noSecret(t, all, secret, "ZQSECRET\u200bAAA111")
-		if !strings.Contains(rep.Steps[0].Narration[0], "<redacted>") {
+		if !strings.Contains(rep.Steps[0].Narration[0], "<redacted S1>") {
 			t.Errorf("narration = %q", rep.Steps[0].Narration)
 		}
 	})

@@ -226,10 +226,12 @@ func TestFlowSpecWritesTheGIFAndReportsIt(t *testing.T) {
 	if h.Sources[0].SHA256 == sha256Hex([]byte(specReq)) {
 		t.Error("the request is hashed with its secret in clear")
 	}
-	if want := "The client sends its secret <redacted>."; len(h.Narration) != 2 || h.Narration[0] != want {
+	// The secret is S1, first boxed in the request; the token S2, in the
+	// response: the effect's narration names it the same.
+	if want := "The client sends its secret <redacted S1>."; len(h.Narration) != 2 || h.Narration[0] != want {
 		t.Errorf("narration = %q", h.Narration)
 	}
-	if rep.Steps[2].Narration[0] != "With <redacted> anyone lists the admins." {
+	if rep.Steps[2].Narration[0] != "With <redacted S2> anyone lists the admins." {
 		t.Errorf("a pattern match stays in the narration: %q", rep.Steps[2].Narration)
 	}
 	if *h.Redactions != 2 || rep.Redactions < 3 || len(h.Marks) != 1 || h.Marks[0].Matches != 1 {
@@ -496,7 +498,7 @@ func TestFlowSpecNarrationNormalized(t *testing.T) {
 				t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
 			}
 			rep := decodeReport(t, stdout)
-			if n := rep.Steps[0].Narration; len(n) != 1 || !strings.Contains(n[0], "<redacted>") {
+			if n := rep.Steps[0].Narration; len(n) != 1 || !strings.Contains(n[0], "<redacted S1>") {
 				t.Errorf("narration = %q", n)
 			}
 			for _, v := range []string{tc.value, "SuperS3cret", "Value99", "Secreta1"} {

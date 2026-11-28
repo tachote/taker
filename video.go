@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -192,6 +193,7 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 	if lang != "es" {
 		to = " to "
 	}
+	s = redactedTagRe.ReplaceAllString(s, "["+strings.Trim(box, "[]")+"$1]")
 	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ",
 		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to).Replace(s)
 	s = strings.Join(strings.Fields(s), " ")
@@ -279,3 +281,6 @@ func joinInts(ns []int) string {
 	}
 	return strings.Join(s, ",")
 }
+
+// redactedTagRe is a box of the report's narration that names its value.
+var redactedTagRe = regexp.MustCompile(`<redacted( S[0-9]+)>`)

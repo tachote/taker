@@ -274,11 +274,11 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		}
 		return false
 	}
-	scrub := narrationScrubber(rep)
 	steps := make([]render.StoryStep, len(sp.Steps))
 	reports := make([]FlowStep, len(sp.Steps))
 	rendered, total := 0, 0
 	letters := 0 // marks lettered by the steps before this one
+	var tags redactTags
 	seen := map[string]bool{}
 	for i := range sp.Steps {
 		st := &sp.Steps[i]
@@ -286,8 +286,11 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		if ss == nil {
 			return code
 		}
+		// The boxes first, then the beats: a value is named where the
+		// step first shows it.
+		ss.Tags = tags.tagBoxes(fs.boxGeo, fs.boxVals)
 		for _, b := range st.Say {
-			ss.Beats = append(ss.Beats, scrub(norm(b)))
+			ss.Beats = append(ss.Beats, tags.beat(rep, norm(b)))
 		}
 		ss.BeatAt = st.SayAt
 		ss.BeatFX = slices.Clone(st.SayFX)
@@ -438,6 +441,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if final, _ = renderSnap(b, sub); final == nil {
 			return fail()
 		}
+		fs.boxVals = boxValues(geo, b.check)
 		ss.Theme = b.cfg.Theme
 		layer := func(v render.Variant) (*image.NRGBA, error) {
 			cfg := *b.cfg
@@ -465,6 +469,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if final, _ = renderHTTP(b, sub); final == nil {
 			return fail()
 		}
+		fs.boxVals = boxValues(geo, b.check)
 		ss.Theme = render.BurpTheme
 		layer := func(v render.Variant) (*image.NRGBA, error) {
 			cfg := *b.cfg
@@ -518,6 +523,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if final, _ = renderTerminal(t, sub); final == nil {
 			return fail()
 		}
+		fs.boxVals = boxValues(geo, t.check)
 		ss.Theme = t.theme
 		layer := func(v render.Variant) (*image.NRGBA, error) {
 			cfg := terminalConfig(t, sub)
@@ -573,6 +579,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		ss.Geo = geo
 	}
 	ss.Final = final
+	fs.boxGeo = geo
 	forwardWarnings(rep, sub, st.at, seen)
 	for _, h := range sub.rep.SHA256 {
 		fs.Sources = append(fs.Sources, StepSource{Name: h.Name, Path: paths[h.Name], SHA256: h.Sum})
