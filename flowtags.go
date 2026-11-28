@@ -2,6 +2,8 @@ package main
 
 import (
 	"image"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tachote/taker/render"
@@ -45,16 +47,28 @@ func (t *redactTags) name(v string) string {
 }
 
 // beat scrubs a beat as narrationScrubber does, each box followed by the
-// rune that names its value.
+// rune that names its value. A tag the flow has already named, written as
+// a word ("the same token, S2,"), is drawn as that value's box too, so the
+// narration shows the box the evidence shows.
 func (t *redactTags) beat(rep *reporter, s string) string {
 	box := string(render.RedactRune)
-	return rep.scrubEach(s, box, func(v string) string {
+	s = rep.scrubEach(s, box, func(v string) string {
 		if k := t.id(v); k > 0 {
 			return box + string(render.TagRune(k))
 		}
 		return box
 	})
+	return tagWordRe.ReplaceAllStringFunc(s, func(w string) string {
+		k, err := strconv.Atoi(w[1:])
+		if err != nil || k < 1 || k > len(t.values) {
+			return w
+		}
+		return box + string(render.TagRune(k))
+	})
 }
+
+// tagWordRe finds a tag's name written as a word: "S2", not "S2a" or "AS2".
+var tagWordRe = regexp.MustCompile(`\bS[1-9][0-9]*\b`)
 
 // boxValues is the value each redaction box of geo hides, by index in
 // geo.Redactions: the needle or pattern match whose characters it covers,

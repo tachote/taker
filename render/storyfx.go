@@ -89,6 +89,14 @@ func (s *story) settleMS(st *storyStep, b int) float64 {
 	return math.Min(keySettleMS/s.speed, (to-from)/4)
 }
 
+// spotDim and spotDimLight are how far the focus dims the rest of the
+// evidence on a dark and on a light surface: enough to lead the eye, not
+// so far that the request line and host stop reading.
+const (
+	spotDim      = 0.5
+	spotDimLight = 0.45
+)
+
 // keySettleMS is how long a stage rests settled, its effects out, before
 // it ends.
 const keySettleMS = 450.0
@@ -277,8 +285,9 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 	b := int(f.beat)
 	reg := v.rect(st.region(b).Add(st.off()))
 	if f.spotK > 0 {
-		// The light takes the badges of the marks the beat names too.
-		lit := reg
+		// The light takes the marked lines whole, so the words around a
+		// mark still read, and the badges of the marks the beat names.
+		lit := reg.Union(v.rect(st.lines(b).Add(st.off())))
 		for _, j := range st.beatBadges(b) {
 			if badges&(1<<st.Geo.Marks[st.pins[j]].Panel) != 0 {
 				lit = lit.Union(st.badgeRect(j, v))
@@ -287,9 +296,9 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 		k := float64(f.spotK) / float64(s.spotSteps())
 		// A dark surface dims to black; a light one is veiled in its own
 		// colour, which greys nothing: the rest fades back.
-		veil, dim := color.NRGBA{0, 0, 0, 0xff}, 0.66
+		veil, dim := color.NRGBA{0, 0, 0, 0xff}, spotDim
 		if luminance(s.ui.ChromeBg) > 0.4 {
-			veil, dim = s.ui.ChromeBg, 0.55
+			veil, dim = s.ui.ChromeBg, spotDimLight
 		}
 		x0, y0 := float64(lit.Min.X-spotPad), float64(lit.Min.Y-spotPad)
 		x1, y1 := float64(lit.Max.X+spotPad), float64(lit.Max.Y+spotPad)

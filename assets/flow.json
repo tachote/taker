@@ -63,7 +63,7 @@
       "elapsed_ms": 98,
       "say": [
         {
-          "text": "Con el mismo token (S2), la app pide las cuentas de administración.",
+          "text": "Con el mismo token, S2, la app pide las cuentas de administración.",
           "at": "request"
         },
         {

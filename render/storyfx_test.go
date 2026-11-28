@@ -919,3 +919,93 @@ func TestSettledBeatHasNoCaret(t *testing.T) {
 		t.Fatalf("checked %d settled beats over %d steps", checked, len(s.steps))
 	}
 }
+
+// The card shows a badge for each mark a beat cites: its pin, or every
+// mark when it focuses or zooms, none past maxCardBadges; the text wraps
+// after them.
+func TestCardCites(t *testing.T) {
+	steps := storySteps(t)
+	st := steps[0]
+	g := *st.Geo
+	g.Marks = append(slices.Clone(g.Marks), g.Marks[g.Pinnable()[0]])
+	st.Geo = &g
+	n := len(st.Geo.Pinnable())
+	if n < 2 || n > maxCardBadges {
+		t.Fatalf("fixture has %d pinnable marks", n)
+	}
+	st.BeatFX = []BeatFX{{}, {Pin: 1}}
+	if st.cardCites(0) != 0 || st.cardCites(1) != 1 {
+		t.Errorf("plain %d, pinned %d", st.cardCites(0), st.cardCites(1))
+	}
+	st.BeatFX = []BeatFX{{Focus: true}, {Zoom: true}}
+	if st.cardCites(0) != n || st.cardCites(1) != n {
+		t.Errorf("focus %d, zoom %d, want %d", st.cardCites(0), st.cardCites(1), n)
+	}
+	f, err := storyFontsFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(g.Marks) <= maxCardBadges+1 {
+		g.Marks = append(g.Marks, g.Marks[g.Pinnable()[0]])
+	}
+	if st.cardCites(0) != 0 {
+		t.Errorf("%d marks: %d badges, want none past %d", len(g.Pinnable()), st.cardCites(0), maxCardBadges)
+	}
+	if f.badgesW(2) <= f.badgesW(1) || f.badgesW(0) != 0 || f.badgesW(1) != f.pinW() {
+		t.Errorf("badgesW 0,1,2: %d %d %d", f.badgesW(0), f.badgesW(1), f.badgesW(2))
+	}
+	text := "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z"
+	maxW := f.narr.width(text, false) / 2
+	for k := 0; k <= 2; k++ {
+		for _, l := range f.lines(text, maxW, false, k) {
+			if w := f.narr.width(l, false); w > maxW-f.badgesW(k) {
+				t.Errorf("%d badges: %q is %d wide, room %d", k, l, w, maxW-f.badgesW(k))
+			}
+		}
+	}
+}
+
+// An empty response pane says why: not sent, then waiting; once the
+// status is in, or a response row shows, it says nothing.
+func TestWaitingNote(t *testing.T) {
+	steps := storySteps(t)
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	rp := st.responsePanel()
+	if rp < 0 {
+		t.Fatal("fixture step 0 has no response pane")
+	}
+	firstResp := -1
+	for i, r := range st.order {
+		if st.Geo.Rows[r].Panel == rp {
+			firstResp = i
+			break
+		}
+	}
+	inked := func(c contentState) bool {
+		img := image.NewNRGBA(st.Blank.Rect)
+		copy(img.Pix, st.Blank.Pix)
+		s.drawWaiting(overlay{img: img}, st, c)
+		return !bytes.Equal(img.Pix, st.Blank.Pix)
+	}
+	for _, tc := range []struct {
+		c    contentState
+		want bool
+	}{
+		{contentState{done: firstResp}, true},
+		{contentState{done: firstResp, chip: 1}, true},
+		{contentState{done: firstResp, chip: 2}, false},
+		{contentState{done: firstResp, partial: 1, chip: 1}, false},
+		{contentState{done: firstResp + 1, chip: 1}, false},
+	} {
+		if got := inked(tc.c); got != tc.want {
+			t.Errorf("%+v: drew %v, want %v", tc.c, got, tc.want)
+		}
+	}
+	if chipText(st, true, -1) == "" {
+		t.Fatal("no chip text")
+	}
+}

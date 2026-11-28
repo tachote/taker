@@ -86,6 +86,8 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 	}
 	// The HTTP panes in an inset card: its corners and shadow are chrome.
 	steps[0].Card = true
+	// Evened, as a flow plays them: the padding rows are the render's too.
+	EvenHeights(steps)
 	frames, overlays, cardFrames := 0, 0, 0
 	seen := map[int]bool{}
 	cards := []CardStage{{Label: "Request", Impact: "write:admin"}, {Label: "Code"}, {Label: "Effect", Impact: "admins listed"}}

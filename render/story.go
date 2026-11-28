@@ -332,17 +332,51 @@ var storyFontsFor = sync.OnceValues(func() (*storyFonts, error) {
 })
 
 // pinW is the room the pin badge takes at the start of a narration line.
-func (f *storyFonts) pinW() int { return f.narr.ascent + f.narr.descent + 10 }
+func (f *storyFonts) pinW() int { return f.badgesW(1) }
 
-// lines wraps beat text for the card (maxW wide) or for a callout.
-func (f *storyFonts) lines(text string, maxW int, fx BeatFX) []string {
-	if fx.Callout {
+// badgesW is the room n mark badges take at the start of a narration line,
+// a small gap between them.
+func (f *storyFonts) badgesW(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	d := f.narr.ascent + f.narr.descent
+	return n*d + (n-1)*badgeGap + 10
+}
+
+// badgeGap is the gap between two mark badges in the card.
+const badgeGap = 4
+
+// maxCardBadges is the most mark badges the card shows before a beat; a
+// beat that cites more says them in the caption only.
+const maxCardBadges = 3
+
+// cardCites is how many mark badges the card shows before beat b: its pin,
+// or every mark of the step when it focuses, zooms or calls out without
+// one, as cites names them; none past maxCardBadges.
+func (st *StoryStep) cardCites(b int) int {
+	n := 0
+	if st.Geo != nil {
+		n = len(st.Geo.Pinnable())
+	}
+	fx := st.fx(b)
+	switch {
+	case fx.Pin > 0 && fx.Pin <= n:
+		return 1
+	case !fx.Focus && !fx.Zoom && !fx.Callout, n > maxCardBadges:
+		return 0
+	}
+	return n
+}
+
+// lines wraps beat text for a callout, or for the card (maxW wide) after
+// badges mark badges.
+func (f *storyFonts) lines(text string, maxW int, callout bool, badges int) []string {
+	if callout {
 		c := f.callout
 		return wrapBy(text, calloutMaxW-2*calloutPad, func(s string) int { return c.width(s, false) }, c.runeW(' ', false))
 	}
-	if fx.Pin > 0 {
-		maxW -= f.pinW()
-	}
+	maxW -= f.badgesW(badges)
 	n := f.narr
 	return wrapBy(text, maxW, func(s string) int { return n.width(s, false) }, n.runeW(' ', false))
 }
@@ -418,7 +452,7 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 	for i, s := range steps {
 		for j, b := range s.Beats {
 			fx := s.fx(j)
-			ls := f.lines(b, maxW, fx)
+			ls := f.lines(b, maxW, fx.Callout, s.cardCites(j))
 			limit := NarrationMaxLines
 			if fx.Callout {
 				limit = CalloutMaxLines
@@ -429,7 +463,7 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 			if fx.Callout {
 				// The card says it too: in a keyframe, or when no room
 				// beside the mark is free.
-				ls = f.lines(b, maxW, BeatFX{Pin: fx.Pin})
+				ls = f.lines(b, maxW, false, s.cardCites(j))
 				if len(ls) > CalloutMaxLines {
 					return lay, &NarrationError{Step: i, Beat: j, Lines: len(ls), Max: CalloutMaxLines}
 				}
@@ -788,8 +822,8 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		}
 		for j, b := range st.Beats {
 			fx := st.fx(j)
-			lines := fonts.lines(b, maxW, fx)
-			st.foot = append(st.foot, fonts.lines(b, maxW, BeatFX{Pin: fx.Pin}))
+			lines := fonts.lines(b, maxW, fx.Callout, st.cardCites(j))
+			st.foot = append(st.foot, fonts.lines(b, maxW, false, st.cardCites(j)))
 			if fx.Callout && !st.region(j).Empty() {
 				if pl, ls, ok := s.placeCallout(st, j); ok {
 					st.callouts[j], lines = pl, ls
@@ -1746,6 +1780,38 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 	if c.chip > 0 {
 		s.drawChip(ov, st, c)
 	}
+	s.drawWaiting(ov, st, c)
+}
+
+// drawWaiting says, muted in the middle of an empty response pane, why it
+// is empty: not sent yet, or waiting for the answer. A pane with no rows
+// to come stays as it is.
+func (s *story) drawWaiting(o overlay, st *storyStep, c contentState) {
+	rp := st.responsePanel()
+	if rp < 0 || len(st.rowsOf(rp)) == 0 {
+		return
+	}
+	for i := 0; i <= c.done && i < len(st.order); i++ {
+		if st.Geo.Rows[st.order[i]].Panel == rp && (i < c.done || c.partial > 0) {
+			return
+		}
+	}
+	text := "Not sent yet"
+	switch {
+	case c.chip == 1 && st.Lang == "es":
+		text = "Esperando respuesta…"
+	case c.chip == 1:
+		text = "Waiting for the response…"
+	case c.chip > 1:
+		return
+	case st.Lang == "es":
+		text = "Sin enviar"
+	}
+	body := st.Geo.Panels[rp].Body
+	bg := st.Blank.NRGBAAt(body.Min.X+body.Dx()/2, body.Min.Y+body.Dy()/2)
+	f := s.fonts.chip
+	w := f.width(text, false)
+	f.draw(o, text, -1, body.Min.X+(body.Dx()-w)/2, f.baseline(body.Min.Y+(body.Dy()-f.lineH)/2, f.lineH), mix(bg, st.Theme.UI.TabText, 0.5), 1, false)
 }
 
 // blit copies r of src into dst shifted by d.
@@ -2228,10 +2294,13 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	fx := st.fx(n.beat)
 	fg := strongText(bg)
 	x0 := s.lay.NarrX
-	if fx.Pin > 0 && fx.Pin <= len(st.pins) {
+	if k := st.cardCites(n.beat); k > 0 {
 		d := float64(f.narr.ascent + f.narr.descent)
-		s.drawMarkBadge(p, float64(x0)+d/2, float64(lineTop)+float64(f.narr.lineH)/2, d/2, st.letter(fx.Pin-1), st.Theme.UI.HighlightBorder, 1)
-		x0 += f.pinW()
+		for j, l := range st.cites(n.beat)[:k] {
+			cx := float64(x0) + d/2 + float64(j)*(d+badgeGap)
+			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, 1)
+		}
+		x0 += f.badgesW(k)
 	}
 	lines := st.narr[n.beat]
 	if full {

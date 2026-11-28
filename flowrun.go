@@ -655,6 +655,7 @@ func toNRGBA(img image.Image) *image.NRGBA {
 // beatAt names a beat for an error: "steps[1].say[0]".
 func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StoryStep, reports []FlowStep,
 	beatAt func(i, j int) string) int {
+	render.EvenHeights(steps)
 	lay, err := render.LayoutStory(steps)
 	if ne := (*render.NarrationError)(nil); errors.As(err, &ne) {
 		return narrationIssues(rep, steps, beatAt)

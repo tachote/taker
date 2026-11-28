@@ -59,3 +59,18 @@ func TestBoxValues(t *testing.T) {
 		t.Errorf("tags %+v", tags)
 	}
 }
+
+// A tag named before, written as a word, is drawn as its box; an unknown
+// tag or a longer word stays text.
+func TestBeatTagWords(t *testing.T) {
+	rep := newReporter("", "flow")
+	rep.secrets = []string{"sk_live_ABCDEF"}
+	var tg redactTags
+	tg.name("tok_1234")
+	got := tg.beat(rep, "send sk_live_ABCDEF, then S1 (S2) again; S3, S1a and AS1 stay")
+	box := string(render.RedactRune)
+	want := "send " + box + string(render.TagRune(2)) + ", then " + box + string(render.TagRune(1)) + " (" + box + string(render.TagRune(2)) + ") again; S3, S1a and AS1 stay"
+	if got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
