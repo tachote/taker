@@ -2286,7 +2286,15 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	stage := s.stage[st.idx]
 	labels := st.stages()
 	k := st.bandStage(c.bandK)
-	n.beat = st.shownBeat(n.beat, k)
+	// Between a split step's stages, before the new stage's first beat,
+	// the last beat stays, muted: the card never goes blank.
+	alpha := 1.0
+	if b := st.shownBeat(n.beat, k); b < 0 && n.beat >= 0 && st.beatStage[n.beat] < k {
+		n = narrState{beat: n.beat, chars: math.MaxInt}
+		alpha = mutedBeatA
+	} else {
+		n.beat = b
+	}
 	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2
@@ -2303,7 +2311,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		d := float64(f.narr.ascent + f.narr.descent)
 		for j, l := range st.cites(n.beat)[:k] {
 			cx := float64(x0) + d/2 + float64(j)*(d+badgeGap)
-			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, 1)
+			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, alpha)
 		}
 		x0 += f.badgesW(k)
 	}
@@ -2312,7 +2320,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		lines = st.foot[n.beat]
 	} else if fx.Callout {
 		// The bubble says the beat; the card points at it, muted.
-		f.narr.draw(p, noteLine(st.Lang, st.cites(n.beat)), -1, x0, f.narr.baseline(lineTop, f.narr.lineH), mix(bg, fg, 0.55), 1, false)
+		f.narr.draw(p, noteLine(st.Lang, st.cites(n.beat)), -1, x0, f.narr.baseline(lineTop, f.narr.lineH), mix(bg, fg, 0.55), alpha, false)
 		return
 	}
 	left := n.chars
@@ -2326,7 +2334,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 			break
 		}
 		cnt := min(left, utf8.RuneCountInString(line))
-		caretX = f.narr.draw(p, line, cnt, x0, f.narr.baseline(y, f.narr.lineH), fg, 1, false)
+		caretX = f.narr.draw(p, line, cnt, x0, f.narr.baseline(y, f.narr.lineH), fg, alpha, false)
 		caretY = y
 		left -= cnt
 		y += f.narr.lineH
@@ -2344,6 +2352,10 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		}
 	}
 }
+
+// mutedBeatA is how strong a past stage's beat is drawn while the next
+// stage has said nothing yet.
+const mutedBeatA = 0.45
 
 // drawBadge is a stage's number on a card: a filled disk with the digit
 // knocked out in white, as the band's circles are.

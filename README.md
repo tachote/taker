@@ -448,7 +448,7 @@ A plain string beat starts at the next moment that opens a part of the step and 
 
 | Kind | `auto` plays | Timing |
 |------|--------------|--------|
-| `http` with both panes | `send`: the request rows appear, the `Send` button in the request's title bar is pressed, a curved arrow runs from it into the response body under `Sending…` with a spinner (the empty pane says `Not sent yet`, then `Waiting for the response…`, in the flow's language) and, only when `elapsed_ms` is given, a millisecond count that ends on it, the chip turns into the status line, the response streams in, the marks pop | Request ≈ 0.85 s, press ≈ 0.46 s, send ≈ 1.1 s, response at most 1.7 s |
+| `http` with both panes | `send`: the request rows appear, the `Send` button in the request's title bar is pressed, a curved arrow runs from it into the response body under `Sending…` with a spinner (the empty pane says `Not sent yet`, then `Waiting for the response…`, in the flow's language); until the response's first beat starts, the narration keeps the request's beat, muted, so the card is never blank and, only when `elapsed_ms` is given, a millisecond count that ends on it, the chip turns into the status line, the response streams in, the marks pop | Request ≈ 0.85 s, press ≈ 0.46 s, send ≈ 1.1 s, response at most 1.7 s |
 | `http` with one pane | `reveal`; a response gets the status chip as it comes in | |
 | `term` | `type`: the prompt's cursor blinks once, each `$ ` command is typed behind it with a pause for Enter, its output follows | At least 30 characters/s, a command in ≈ 1.5 s |
 | `snap` | `reveal`: rows appear top to bottom | |

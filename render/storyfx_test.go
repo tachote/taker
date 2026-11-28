@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"image"
 	"image/color"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -1007,5 +1008,45 @@ func TestWaitingNote(t *testing.T) {
 	}
 	if chipText(st, true, -1) == "" {
 		t.Fatal("no chip text")
+	}
+}
+
+// Between a split step's stages, before the new stage speaks, the card
+// shows the last beat muted, never blank.
+func TestNarrationNeverBlankBetweenStages(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	if st.beatStage[0] != 0 {
+		t.Fatalf("beat 0 in stage %d", st.beatStage[0])
+	}
+	draw := func(n narrState) *image.NRGBA {
+		buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
+		s.drawNarration(buf, st, n, contentState{bandK: arrowSteps}, false)
+		return buf
+	}
+	blank, gap := draw(narrState{beat: -1}), draw(narrState{beat: 0, chars: 3, caret: true})
+	if bytes.Equal(blank.Pix, gap.Pix) {
+		t.Fatal("the card is blank between the stages")
+	}
+	// Muted: no pixel of the text as strong as the beat drawn in its own stage.
+	own := image.NewNRGBA(blank.Rect)
+	s.drawNarration(own, st, narrState{beat: 0, chars: math.MaxInt}, contentState{}, false)
+	top := flowBandH + s.lay.ContentH
+	peak := func(img *image.NRGBA) uint8 {
+		m := uint8(0)
+		for y := top; y < img.Rect.Max.Y; y++ {
+			for x := s.lay.NarrX; x < img.Rect.Max.X; x++ {
+				m = max(m, img.NRGBAAt(x, y).G)
+			}
+		}
+		return m
+	}
+	if peak(gap) >= peak(own) {
+		t.Errorf("gap text peaks at %d, its own stage at %d: not muted", peak(gap), peak(own))
 	}
 }
