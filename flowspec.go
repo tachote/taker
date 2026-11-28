@@ -906,7 +906,9 @@ http
   nr, ns      string            none           line ranges to keep in the request / response
   context     integer           0              lines of context around marks
   wrap_width  integer           0              wrap long lines at this many columns
-  elapsed_ms  integer           none           added to the status chip ("200 OK · 143 ms")
+  elapsed_ms  integer           none           the MEASURED time of the exchange (from the proxy or the
+                                               tool that sent it), added to the status chip ("200 OK ·
+                                               143 ms"); left out, the chip shows no time at all
   animate     auto | send | reveal | none      auto sends when both panes are there
 
 term

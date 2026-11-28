@@ -423,4 +423,15 @@ func TestSendChipAndRedactLabel(t *testing.T) {
 			t.Errorf("redactLabel(%s, %d, %v) = %q, want %q", tc.lang, tc.n, tc.asked, got, tc.want)
 		}
 	}
+	// Without a measured time the chip invents none: no count while
+	// sending, the bare status once it lands.
+	un := &storyStep{StoryStep: StoryStep{Lang: "en", ElapsedMS: -1, Status: "200 OK"}}
+	for _, ms := range []int32{0, 7, 500} {
+		if got := chipText(un, true, ms); got != "Sending…" {
+			t.Errorf("unmeasured sending chip at %d ms = %q", ms, got)
+		}
+	}
+	if got := chipText(un, false, 500); got != "200 OK" {
+		t.Errorf("unmeasured status chip = %q", got)
+	}
 }

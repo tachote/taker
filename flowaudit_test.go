@@ -416,3 +416,23 @@ func TestRedactionSelfCheck(t *testing.T) {
 		}
 	}
 }
+
+// Honest timing: the chip prints a time only when the spec gives the
+// measured elapsed_ms. Left out, the step carries no time, the sending
+// chip counts nothing and the settled chip is the bare status.
+func TestFlowChipTimeOnlyWhenMeasured(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"req.http": "GET / HTTP/1.1\nHost: api.example.test\n\n",
+		"res.http": "HTTP/1.1 200 OK\nContent-Type: text/plain\n\nok\n",
+	})
+	for _, tc := range []struct {
+		extra string
+		want  int
+	}{{"", -1}, {`, "elapsed_ms": 143`, 143}} {
+		spec := []byte(`{"title": "T", "steps": [{"kind": "http", "request": "req.http", "response": "res.http"` + tc.extra + `, "say": "Sent."}]}`)
+		if ss := specStepFor(t, dir, spec); ss.ElapsedMS != tc.want || ss.Status != "200 OK" {
+			t.Errorf("spec %s: elapsed %d status %q, want %d and 200 OK", tc.extra, ss.ElapsedMS, ss.Status, tc.want)
+		}
+	}
+}

@@ -401,7 +401,7 @@ And the keys of their own command:
 
 | Kind | Keys | Same as |
 |------|------|---------|
-| `http` | `request`, `response` or `file` (a combined capture); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; left out, the chip shows only the status; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
+| `http` | `request`, `response` or `file` (a combined capture); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; it must be the measured value, such as the time the proxy recorded for the exchange, never a guess; left out, the chip shows only the status and the sending chip no count; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
 | `term` | `file` (a saved transcript), `title`, `chrome`, `shadow`, `wrap_width` | `taker term` |
 | `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line` | `taker <file> -n -c -H --lang ...` |
 | `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
@@ -441,7 +441,7 @@ A plain string beat starts at the next moment that opens a part of the step and 
 
 | Kind | `auto` plays | Timing |
 |------|--------------|--------|
-| `http` with both panes | `send`: the request rows appear, the `Send` button in the request's title bar is pressed, a curved arrow runs from it into the response body under `Sending…` with a spinner and a millisecond count that ends on `elapsed_ms`, the chip turns into the status line, the response streams in, the marks pop | Request ≈ 0.85 s, press ≈ 0.46 s, send ≈ 1.1 s, response at most 1.7 s |
+| `http` with both panes | `send`: the request rows appear, the `Send` button in the request's title bar is pressed, a curved arrow runs from it into the response body under `Sending…` with a spinner and, only when `elapsed_ms` is given, a millisecond count that ends on it, the chip turns into the status line, the response streams in, the marks pop | Request ≈ 0.85 s, press ≈ 0.46 s, send ≈ 1.1 s, response at most 1.7 s |
 | `http` with one pane | `reveal`; a response gets the status chip as it comes in | |
 | `term` | `type`: the prompt's cursor blinks once, each `$ ` command is typed behind it with a pause for Enter, its output follows | At least 30 characters/s, a command in ≈ 1.5 s |
 | `snap` | `reveal`: rows appear top to bottom | |
