@@ -326,13 +326,39 @@ func TestFlowSpecStepIsItsCommandsImage(t *testing.T) {
 		if ss == nil {
 			t.Fatalf("case %d: build failed with %d: %+v", i, code, rep.rep.Error)
 		}
-		if !samePixels(ss.Final, want) {
+		// The flow declares the redactions in its band, not in the
+		// footnote: everything down to the panes' bottom is the same.
+		if ss.Geo == nil || !samePane(ss.Final, want, ss.Geo) {
 			t.Errorf("case %d (%s): the step's image differs from `taker %s`", i, sp.Steps[0].Kind, strings.Join(tc.args, " "))
 		}
 		if ss.NoMarks == nil || ss.Blank == nil || ss.NoMarks.Rect != ss.Final.Rect || ss.Blank.Rect != ss.Final.Rect || ss.Geo == nil {
 			t.Errorf("case %d: layers missing or of another size", i)
 		}
 	}
+}
+
+// samePane compares a and b above the bottom of geo's panes, where a
+// footnote starts.
+func samePane(a *image.NRGBA, b image.Image, geo *render.Geometry) bool {
+	bottom := 0
+	for _, p := range geo.Panels {
+		bottom = max(bottom, p.Rect.Max.Y)
+	}
+	if bottom == 0 || a.Rect.Dx() != b.Bounds().Dx() || a.Rect.Dy() < bottom || b.Bounds().Dy() < bottom {
+		return false
+	}
+	r := image.Rect(0, 0, a.Rect.Dx(), bottom)
+	return samePixels(a.SubImage(r).(*image.NRGBA), cropTo(b, r))
+}
+
+func cropTo(b image.Image, r image.Rectangle) image.Image {
+	out := image.NewNRGBA(r)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			out.Set(x, y, b.At(x, y))
+		}
+	}
+	return out
 }
 
 func samePixels(a *image.NRGBA, b image.Image) bool {

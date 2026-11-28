@@ -184,6 +184,8 @@ func TestHTTPIsAlwaysBurp(t *testing.T) {
 var httpConfigFields = []string{
 	"Request", "Response", "RequestHL", "ResponseHL", "Mark", "MarkRe", "MaxMarks",
 	"Redact", "RedactRe", "RedactFrag", "RedactKeep", "RedactAsked", "Caption",
+	// A flow declares the redactions in its own band; the boxes are the same.
+	"NoRedactNote",
 	"RequestLines", "ResponseLines", "Context", "WrapWidth",
 	// An out-parameter, not a knob: the renderer writes what it drew into it so
 	// the machine-readable report and the image's own footnote cannot disagree.

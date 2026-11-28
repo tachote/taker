@@ -400,7 +400,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if b == nil {
 			return fail()
 		}
-		b.cfg.Geometry = geo
+		b.cfg.Geometry, b.cfg.NoRedactNote = geo, true
 		if final, _ = renderSnap(b, sub); final == nil {
 			return fail()
 		}
@@ -427,7 +427,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if b == nil {
 			return fail()
 		}
-		b.cfg.Geometry = geo
+		b.cfg.Geometry, b.cfg.NoRedactNote = geo, true
 		if final, _ = renderHTTP(b, sub); final == nil {
 			return fail()
 		}
@@ -478,7 +478,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if t == nil {
 			return fail()
 		}
-		t.geo = geo
+		t.geo, t.noRedactNote = geo, true
 		if final, _ = renderTerminal(t, sub); final == nil {
 			return fail()
 		}
@@ -548,6 +548,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	fs.Width, fs.Height = final.Rect.Dx(), final.Rect.Dy()
 	mode, ver, red := st.Kind, version, sub.rep.Redactions
 	fs.TakerMode, fs.TakerVersion, fs.Redactions = &mode, &ver, &red
+	ss.Redactions, ss.RedactAsked = red, len(redact)+len(redactRe) > 0
 	fs.Marks = sub.rep.Marks
 	fs.Animate = string(ss.Animate)
 	return ss, fs, 0

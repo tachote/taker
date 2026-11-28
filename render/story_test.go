@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/tachote/taker/highlight"
 )
@@ -384,5 +385,37 @@ func TestStoryStatusChipAlone(t *testing.T) {
 	ss.Geo.Panels = []PanelGeom{{Name: "Request", TitleBand: image.Rect(0, 0, 9, 9)}}
 	if ss.responsePanel() != -1 {
 		t.Errorf("a request alone has a chip")
+	}
+}
+
+// The sending chip counts the round trip up at a fixed width, then the
+// status chip takes over; the band declares the redactions.
+func TestSendChipAndRedactLabel(t *testing.T) {
+	st := &storyStep{StoryStep: StoryStep{Lang: "es", ElapsedMS: 143, Status: "200 OK"}}
+	if got := chipText(st, true, 7); got != "Enviando…   7 ms" {
+		t.Errorf("sending chip = %q", got)
+	}
+	if a, b := chipText(st, true, 7), chipText(st, true, 143); utf8.RuneCountInString(a) != utf8.RuneCountInString(b) {
+		t.Errorf("the chip changes width: %q vs %q", a, b)
+	}
+	if got := chipText(st, false, 0); got != "200 OK · 143 ms" {
+		t.Errorf("status chip = %q", got)
+	}
+	st.ElapsedMS = -1
+	if got := chipText(st, true, -1); got != "Enviando…" {
+		t.Errorf("sending chip without elapsed_ms = %q", got)
+	}
+	for _, tc := range []struct {
+		lang  string
+		n     int
+		asked bool
+		want  string
+	}{
+		{"es", 3, true, "3 regiones redactadas"}, {"es", 1, true, "1 región redactada"},
+		{"en", 0, true, "0 regions redacted"}, {"en", 0, false, ""}, {"en", 2, false, "2 regions redacted"},
+	} {
+		if got := redactLabel(tc.lang, tc.n, tc.asked); got != tc.want {
+			t.Errorf("redactLabel(%s, %d, %v) = %q, want %q", tc.lang, tc.n, tc.asked, got, tc.want)
+		}
 	}
 }

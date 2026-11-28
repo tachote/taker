@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strconv"
 
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
@@ -331,6 +332,11 @@ func (s *story) calloutSide(st *storyStep, b int) side {
 		if r.Overlaps(reg.Inset(-8)) {
 			score += 1 << 22
 		}
+		for _, m := range st.Geo.Marks {
+			if r.Overlaps(v.rect(m.Rect.Add(image.Pt(st.ox, 0))).Inset(-4)) {
+				score += 1 << 20
+			}
+		}
 		// Text under the bubble: edges in the step's Final, sampled.
 		for y := r.Min.Y; y < r.Max.Y; y += 2 {
 			for x := r.Min.X; x < r.Max.X; x += 2 {
@@ -460,4 +466,60 @@ func (s *story) settledFX(st *storyStep, n narrState, f fxState) bool {
 		return false
 	}
 	return !st.fx(n.beat).Zoom || int(f.zoomK) == s.zoomSteps()
+}
+
+// ── Redaction badge ──────────────────────────────────────────────────────────
+
+// redactLabel is the band's count of black boxes, "" when there is nothing
+// to declare.
+func redactLabel(lang string, n int, asked bool) string {
+	if n == 0 && !asked {
+		return ""
+	}
+	if lang == "es" {
+		if n == 1 {
+			return "1 región redactada"
+		}
+		return strconv.Itoa(n) + " regiones redactadas"
+	}
+	if n == 1 {
+		return "1 region redacted"
+	}
+	return strconv.Itoa(n) + " regions redacted"
+}
+
+const (
+	redactBadgeIcon = 14 // the black box drawn before the count
+	redactBadgeGap  = 8
+)
+
+// redactBadgeW is the room the badge of st takes, padding included.
+func (s *story) redactBadgeW(st *StoryStep) int {
+	t := redactLabel(st.Lang, st.Redactions, st.RedactAsked)
+	if t == "" {
+		return 0
+	}
+	return s.fonts.chip.width(t, true) + redactBadgeIcon + redactBadgeGap + 2*chipPadX
+}
+
+// drawRedactBadge declares the step's redactions at the band's right end:
+// a small black box and the count.
+func (s *story) drawRedactBadge(img *image.NRGBA, st *storyStep, alpha float64) {
+	t := redactLabel(st.Lang, st.Redactions, st.RedactAsked)
+	if t == "" || alpha <= 0 {
+		return
+	}
+	f := s.fonts.chip
+	p := imgPainter{img}
+	bg := s.f.pal.bg
+	w := s.redactBadgeW(&st.StoryStep)
+	h := f.ascent + f.descent + 12
+	x := s.lay.Width - flowPadX - w
+	y := (flowBandH-flowTrackH)/2 - h/2
+	r := image.Rect(x, y, x+w, y+h)
+	pill(p, r, float64(h)/2, mix(bg, color.NRGBA{0, 0, 0, 0xff}, 0.35), s.ui.TabBorder, alpha, alpha, 1.2)
+	ix := x + chipPadX
+	iy := y + (h-redactBadgeIcon+4)/2
+	pill(p, image.Rect(ix, iy, ix+redactBadgeIcon, iy+redactBadgeIcon-4), 2, color.NRGBA{0, 0, 0, 0xff}, s.ui.TabText, alpha, 0.5*alpha, 1)
+	f.draw(p, t, -1, ix+redactBadgeIcon+redactBadgeGap, f.baseline(y, h), s.f.pal.done, alpha, true)
 }

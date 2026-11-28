@@ -144,6 +144,9 @@ type Config struct {
 	// redacts nothing, the footnote says so — "0 regions redacted" — instead
 	// of letting the image pass for a clean capture.
 	RedactAsked bool
+	// NoRedactNote leaves the count out of the footnote: a flow shows it
+	// in its own band instead. The boxes are drawn all the same.
+	NoRedactNote bool
 	// Terminal drops the line-number gutter and the wrap arrow: a transcript
 	// has no source lines to number.
 	Terminal bool
@@ -825,7 +828,11 @@ func newSnapCanvas(cfg *Config, l *layout, m *metrics) *snapCanvas {
 	// inside the caption, closest to the code it describes. Each may widen the
 	// canvas for the next, which is why they are laid out in this order.
 	c := &snapCanvas{win: win}
-	note := joinNotes(cfg.SourceRef, cropNote("", cfg.Lines, cfg.TotalLines), redactNote(cfg.Redacted, cfg.RedactAsked))
+	rn := redactNote(cfg.Redacted, cfg.RedactAsked)
+	if cfg.NoRedactNote {
+		rn = ""
+	}
+	note := joinNotes(cfg.SourceRef, cropNote("", cfg.Lines, cfg.TotalLines), rn)
 	var footH, capH int
 	c.footnote, sw, footH = footnoteStrip.layout(m, note, sw)
 	c.caption, sw, capH = captionStrip.layout(m, cfg.Caption, sw)

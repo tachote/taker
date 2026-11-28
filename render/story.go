@@ -129,8 +129,10 @@ type StoryStep struct {
 	// BeatFX, one per beat (a short slice leaves the rest plain).
 	BeatFX []BeatFX
 	// Redactions is how many boxes the step's evidence carries, shown
-	// in the band while it plays.
-	Redactions int
+	// in the band while it plays; with RedactAsked, a count of 0 is shown
+	// too, so the step does not pass for an unmasked capture.
+	Redactions  int
+	RedactAsked bool
 }
 
 // fx is beat b's effects.
@@ -361,6 +363,8 @@ type contentState struct {
 	bandK         int8  // 0..arrowSteps: how far the band moved to the step's second stage
 	chip          int8  // 0 none, 1 sending, 2 status
 	spin          int8  // spinner frame
+	press         int8  // send button: 0 none, 1 idle, 2.. pressed (pressSteps)
+	ms            int32 // the sending chip's live count, -1 none
 	cursor        bool
 }
 
@@ -376,6 +380,8 @@ const (
 	arrowMS     = 620.0
 	pulseMS     = 260.0
 	spinMS      = 80.0
+	pressMS     = 460.0
+	pressSteps  = 12
 )
 
 // phase is one moment of a step. motion gives the evidence state at t ms
@@ -457,7 +463,7 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	for i, st := range s.steps {
 		if i > 0 {
 			first := s.firstFrame(st)
-			clock += s.transition(sink, prevLast, first, s.lastStage(i-1), s.stage[i], 1)
+			clock += s.transition(sink, prevLast, first, s.steps[i-1], st, 1)
 		}
 		tm := StepTiming{StartMS: int(math.Round(clock))}
 		for _, ph := range st.phases {
@@ -473,7 +479,7 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 		prevLast = cloneNRGBA(buf)
 		// A GIF loops back to the first step; a video ends on the last.
 		if i == n-1 && s.cfg.Loop == 0 && n > 1 && s.fps == 0 {
-			clock += s.transition(sink, prevLast, s.firstFrame(s.steps[0]), s.lastStage(i), 0, -1)
+			clock += s.transition(sink, prevLast, s.firstFrame(s.steps[0]), st, s.steps[0], -1)
 		}
 	}
 	return timing, clock
@@ -540,7 +546,15 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		s.titleX = flowPadX
 		off = s.titleX + textWidth(m.uiFace, s.title) + 2*flowConnGap
 	}
-	band := layoutStepper(m, labels, lay.Width-off)
+	// The redaction badge takes the band's right end.
+	badgeW := 0
+	for i := range cfg.Steps {
+		badgeW = max(badgeW, s.redactBadgeW(&cfg.Steps[i]))
+	}
+	if badgeW > 0 {
+		badgeW += flowConnGap
+	}
+	band := layoutStepper(m, labels, lay.Width-off-badgeW)
 	for j := range band.cx {
 		band.cx[j] += off
 		band.labelX[j] += off
@@ -716,6 +730,9 @@ func (s *story) settled(st *storyStep) contentState {
 	if st.split {
 		c.bandK = arrowSteps
 	}
+	if st.Animate == AnimSend && len(st.Geo.Panels) == 2 {
+		c.press = 1
+	}
 	return c
 }
 
@@ -858,9 +875,20 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 			done := len(st.order)
 			m := marks
 			split := st.split
-			anim := (arrowMS + pulseMS + 260) * sp
-			phases = append(phases, phase{name: "send", anim: anim, follow: true, live: true, motion: func(t float64) contentState {
-				c := contentState{done: done, marks: m, arrowK: -1, chip: 1, spin: int8(int(t/(spinMS*sp)) % 8)}
+			fly := (arrowMS + pulseMS + 260) * sp
+			press := pressMS * sp
+			elapsed := st.ElapsedMS
+			phases = append(phases, phase{name: "send", anim: press + fly, follow: true, live: true, motion: func(t float64) contentState {
+				// The Send button is pressed, then the request flies.
+				if t < press {
+					return contentState{done: done, marks: m, arrowK: -1, press: 2 + int8(t/press*pressSteps), ms: -1}
+				}
+				t -= press
+				c := contentState{done: done, marks: m, arrowK: -1, chip: 1, spin: int8(int(t/(spinMS*sp)) % 8), ms: -1}
+				if elapsed >= 0 {
+					// The chip counts the round trip up as it happens.
+					c.ms = int32(math.Round(float64(elapsed) * easeInOut(math.Min(1, t/fly))))
+				}
 				if t < (arrowMS+pulseMS)*sp {
 					c.arrowK = int8(math.Min(arrowSteps+4, t/(arrowMS*sp)*arrowSteps))
 				}
@@ -869,6 +897,19 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 				}
 				return c
 			}})
+		}
+	}
+	if send {
+		// The Send button stays in the request's header.
+		for i := range phases {
+			m := phases[i].motion
+			phases[i].motion = func(t float64) contentState {
+				c := m(t)
+				if c.press == 0 {
+					c.press = 1
+				}
+				return c
+			}
 		}
 	}
 	return phases
@@ -1119,6 +1160,7 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				bands[c.bandK] = band
 			}
 			copy(buf.Pix, band.Pix)
+			s.drawRedactBadge(buf, st, 1)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
 			if s.lay.NarrH > 0 {
@@ -1159,6 +1201,7 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	ph := st.phases[0]
 	s.composeContent(area, st, ph.motion(0), nil)
 	copy(buf.Pix, s.bandImage(s.stage[st.idx], 0).Pix)
+	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 	if s.lay.NarrH > 0 {
 		s.drawNarration(buf, st, st.narrAt(0, s.speed), ph.motion(0))
@@ -1185,7 +1228,8 @@ func (s *story) drawTitle(img *image.NRGBA) {
 
 // transition walks from frame a (step ia's last) to frame b (step ib's
 // first) and returns how long it took.
-func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib, dir int) float64 {
+func (s *story) transition(sink storySink, a, b *image.NRGBA, sa, sb *storyStep, dir int) float64 {
+	ia, ib := s.lastStage(sa.idx), s.stage[sb.idx]
 	frames, ms := 0, 0
 	switch s.cfg.Transition {
 	case TransitionFade:
@@ -1220,8 +1264,10 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib, dir int) f
 			fr = s.f.frame(float64(ia)+(float64(ib)-float64(ia))*e, content)
 		}
 		s.drawTitle(fr)
+		s.drawRedactBadge(fr, sa, 1-e)
+		s.drawRedactBadge(fr, sb, e)
 		if s.cfg.observe != nil {
-			s.cfg.observe(fr, nil, frameInfo{step: ib, transition: true, from: a, to: b})
+			s.cfg.observe(fr, nil, frameInfo{step: sb.idx, transition: true, from: a, to: b})
 		}
 		sink.frame(fr, delay, false)
 		total += delay
@@ -1272,6 +1318,9 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 	}
 	if c.ripple > 0 {
 		s.drawRipple(ov, st, int(c.ripple-1), float64(c.rippleK)/rippleSteps)
+	}
+	if c.press > 0 {
+		s.drawSendButton(ov, st, c.press)
 	}
 	if c.arrowK >= 0 {
 		s.drawArrow(ov, st, float64(c.arrowK)/arrowSteps)
@@ -1377,56 +1426,137 @@ func roundRectDist(px, py, x0, y0, x1, y1, r float64) float64 {
 	return out + math.Min(math.Max(qx, qy), 0) - r
 }
 
-// sendPath is where the send arrow runs: along the middle of the title
-// band, from the right half of the request pane over the splitter to the
-// start of the response pane.
-func sendPath(m *metrics, st *storyStep) (x0, x1, y int) {
-	req, res := st.Geo.Panels[0], st.Geo.Panels[1]
-	y = (req.TitleBand.Min.Y + req.TitleBand.Max.Y) / 2
-	// From the right end of the request's title band to the splitter, its
-	// head pointing at the response's title, with the chip right after
-	// it. The bands hold nothing but the titles, and the head stops short
-	// of the response's, so the arrow covers no evidence.
-	titleEnd := req.Rect.Min.X + burpTitleX + textWidth(m.face, req.Name) + 28
-	x0 = max(titleEnd, req.Rect.Max.X-320)
-	x1 = res.Rect.Min.X - 7
-	return x0, x1, y
+// sendButton is where the Send button sits: in the request's title band,
+// right after the title. The band holds nothing but the title.
+func (s *story) sendButton(st *storyStep) (image.Rectangle, string) {
+	req := st.Geo.Panels[0]
+	label := "Send"
+	if st.Lang == "es" {
+		label = "Enviar"
+	}
+	f := s.fonts.chip
+	h := f.ascent + f.descent + 12
+	w := f.width(label, true) + 2*chipPadX + 14
+	x := req.Rect.Min.X + burpTitleX + textWidth(s.m.face, req.Name) + 26
+	y := (req.TitleBand.Min.Y+req.TitleBand.Max.Y)/2 - h/2
+	return image.Rect(x, y, x+w, y+h), label
 }
 
-// drawArrow draws the request on its way: a track that grows from the
-// request pane over the splitter, a glowing head, and a pulse where it
-// lands in the response pane.
+// drawSendButton draws the button idle (press 1) or pressed: it lightens,
+// sinks a pixel and darkens, then springs back with a ring.
+func (s *story) drawSendButton(o overlay, st *storyStep, press int8) {
+	r, label := s.sendButton(st)
+	acc := st.Theme.UI.TabAccent
+	fill := mix(st.Theme.UI.TabBarBg, acc, 0.85)
+	k := 0.0
+	if press > 1 {
+		k = float64(press-2) / pressSteps
+	}
+	dy := 0
+	switch {
+	case k > 0 && k < 0.35: // the pointer arrives
+		fill = mix(fill, rgb(0xff, 0xff, 0xff), 0.18*k/0.35)
+	case k >= 0.35 && k < 0.7: // down
+		fill = mix(acc, rgb(0, 0, 0), 0.28)
+		dy = 1
+	}
+	if k >= 0.6 { // released: a ring leaves the button
+		p := (k - 0.6) / 0.4
+		grow := 2 + 10*easeOut(p)
+		ringRect(o, r, grow, 2, float64(r.Dy())/2+grow, acc, 0.8*(1-p))
+	}
+	rr := r.Add(image.Pt(0, dy))
+	pill(o, rr, float64(rr.Dy())/2, fill, mix(acc, rgb(0, 0, 0), 0.3), 1, 0.9, 1)
+	f := s.fonts.chip
+	fg := rgb(0xff, 0xff, 0xff)
+	x := f.draw(o, label, -1, rr.Min.X+chipPadX, f.baseline(rr.Min.Y, rr.Dy()), fg, 1, true)
+	// A play triangle after the word.
+	cx, cy := float64(x+10), float64(rr.Min.Y)+float64(rr.Dy())/2
+	for yy := int(cy) - 6; yy <= int(cy)+6; yy++ {
+		for xx := int(cx) - 4; xx <= int(cx)+6; xx++ {
+			px, py := float64(xx)+0.5-cx, math.Abs(float64(yy)+0.5-cy)
+			d := math.Max(-4-px, py-(5-px)*0.55)
+			if cov := clamp01(0.5 - d); cov > 0 {
+				o.blend(xx, yy, fg, cov)
+			}
+		}
+	}
+}
+
+// sendCurve is the send arrow's path: from the Send button along the
+// request's title band, over the splitter, then down into the response's
+// body, below its header, where the response is about to stream in.
+func (s *story) sendCurve(st *storyStep) [4][2]float64 {
+	res := st.Geo.Panels[1]
+	b, _ := s.sendButton(st)
+	y := float64(b.Min.Y+b.Max.Y) / 2
+	x0 := float64(b.Max.X + 10)
+	sx := float64(res.Rect.Min.X)
+	ey := float64(res.Body.Min.Y) + 22
+	ex := sx + 46
+	return [4][2]float64{{x0, y}, {sx - 70, y}, {sx - 14, ey}, {ex, ey}}
+}
+
+func bezier(c [4][2]float64, t float64) (x, y float64) {
+	u := 1 - t
+	a, b, cc, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
+	return a*c[0][0] + b*c[1][0] + cc*c[2][0] + d*c[3][0], a*c[0][1] + b*c[1][1] + cc*c[2][1] + d*c[3][1]
+}
+
+// drawArrow draws the request on its way: a track that grows along the
+// curve from the Send button, a glowing head, and a pulse where it lands
+// in the response's body.
 func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 	if len(st.Geo.Panels) < 2 {
 		return
 	}
 	acc := st.Theme.UI.TabAccent
-	x0, x1, y := sendPath(s.m, st)
-	travel := math.Min(1, k)
-	head := float64(x0) + easeInOut(travel)*float64(x1-x0)
+	c := s.sendCurve(st)
+	travel := easeInOut(math.Min(1, k))
 	fade := 1.0
 	if k > 1 { // landed: the track fades as the pulse grows
 		fade = math.Max(0, 1-(k-1)*arrowSteps/4)
 	}
-	// Track: anti-aliased 4px line, brighter toward the head.
-	for x := x0; float64(x) < head-6; x++ {
-		f := (float64(x) - float64(x0)) / math.Max(1, head-float64(x0))
-		a := (0.2 + 0.7*f) * fade
-		for dy := -3; dy <= 3; dy++ {
-			o.blend(x, y+dy, acc, a*clamp01(2.5-math.Abs(float64(dy))))
-		}
-	}
+	// Track: dots of a 3px line along the curve, brighter toward the head.
+	const n = 900
+	hx, hy := bezier(c, travel)
 	if fade > 0 {
-		diskOverlay(o, float64(x0), float64(y), 4, acc, 0.35*fade)
-		// Glow, then a solid arrowhead pointing right.
-		diskOverlay(o, head, float64(y), 13, acc, 0.18*fade)
-		for yy := y - 10; yy <= y+10; yy++ {
-			for xx := int(head) - 12; xx <= int(head)+4; xx++ {
-				// Triangle with its tip at (head+3, y), base at head-11.
-				px, py := float64(xx)+0.5-(head+3), math.Abs(float64(yy)+0.5-float64(y))
-				d := math.Max(-px-14, py-(-px)*0.62) // inside when both <= 0
-				if px > 0 {
-					d = math.Max(d, px)
+		// Each pixel takes the strongest sample over it, so the samples'
+		// overlap does not stack into a flat line.
+		cov := map[image.Point]float64{}
+		for i := 0; i <= n; i++ {
+			t := float64(i) / n * travel
+			if travel-t < 0.02 {
+				break
+			}
+			x, y := bezier(c, t)
+			a := (0.2 + 0.7*t/math.Max(travel, 1e-6)) * fade
+			for yy := int(y) - 3; yy <= int(y)+3; yy++ {
+				for xx := int(x) - 3; xx <= int(x)+3; xx++ {
+					d := math.Hypot(float64(xx)+0.5-x, float64(yy)+0.5-y)
+					if v := clamp01(2.4-d+0.5) * a; v > cov[image.Pt(xx, yy)] {
+						cov[image.Pt(xx, yy)] = v
+					}
+				}
+			}
+		}
+		for p, v := range cov {
+			o.blend(p.X, p.Y, acc, v)
+		}
+		diskOverlay(o, c[0][0], c[0][1], 4, acc, 0.35*fade)
+		diskOverlay(o, hx, hy, 13, acc, 0.18*fade)
+		// The head points along the curve.
+		px, py := bezier(c, math.Max(0, travel-0.01))
+		ang := math.Atan2(hy-py, hx-px)
+		ca, sa := math.Cos(ang), math.Sin(ang)
+		for yy := int(hy) - 14; yy <= int(hy)+14; yy++ {
+			for xx := int(hx) - 14; xx <= int(hx)+14; xx++ {
+				dx, dy := float64(xx)+0.5-hx, float64(yy)+0.5-hy
+				// Into the head's frame: u along the curve, v across.
+				u, v := dx*ca+dy*sa-3, math.Abs(-dx*sa+dy*ca)
+				d := math.Max(-u-14, v-(-u)*0.62)
+				if u > 0 {
+					d = math.Max(d, u)
 				}
 				if cov := clamp01(0.5 - d); cov > 0 {
 					o.blend(xx, yy, acc, cov*fade)
@@ -1436,10 +1566,11 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 	}
 	if k > 1 {
 		p := math.Min(1, (k-1)*arrowSteps/4)
-		r := 4 + 12*p // stays clear of the response title, 12px in
-		for yy := y - 24; yy <= y+24; yy++ {
-			for xx := x1 - 24; xx <= x1+24; xx++ {
-				d := math.Hypot(float64(xx)+0.5-float64(x1), float64(yy)+0.5-float64(y))
+		r := 4 + 14*p
+		ex, ey := c[3][0], c[3][1]
+		for yy := int(ey) - 26; yy <= int(ey)+26; yy++ {
+			for xx := int(ex) - 26; xx <= int(ex)+26; xx++ {
+				d := math.Hypot(float64(xx)+0.5-ex, float64(yy)+0.5-ey)
 				if cov := clamp01(1.5 - math.Abs(d-r)); cov > 0 {
 					o.blend(xx, yy, acc, cov*(1-p)*0.95)
 				}
@@ -1449,12 +1580,18 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 }
 
 // chipText is what the status chip says.
-func chipText(st *storyStep, sending bool) string {
+func chipText(st *storyStep, sending bool, ms int32) string {
 	if sending {
+		t := "Sending…"
 		if st.Lang == "es" {
-			return "Enviando…"
+			t = "Enviando…"
 		}
-		return "Sending…"
+		if ms >= 0 && st.ElapsedMS >= 0 {
+			// Padded to the final count's digits: the chip keeps its width.
+			w := len(strconv.Itoa(st.ElapsedMS))
+			t += fmt.Sprintf(" %*d ms", w, ms)
+		}
+		return t
 	}
 	t := st.Status
 	if t == "" {
@@ -1513,7 +1650,7 @@ func (s *story) drawChip(o overlay, st *storyStep, c contentState) {
 	}
 	ui := st.Theme.UI
 	sending := c.chip == 1
-	text := chipText(st, sending)
+	text := chipText(st, sending, c.ms)
 	r := chipRect(s.m, st, text)
 	col := statusColour(st.Status, ui)
 	bg, border, fg := mix(ui.TabBarBg, col, 0.12), col, ui.TabText

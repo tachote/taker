@@ -62,6 +62,8 @@ type HTTPConfig struct {
 	// RedactAsked means the caller requested masking — the footnote declares
 	// "0 regions redacted" rather than looking like a clean capture.
 	RedactAsked bool
+	// NoRedactNote leaves the count out of the footnote (see Config).
+	NoRedactNote bool
 	// MaxMarks caps the matches kept per literal, earliest first (0 = all).
 	MaxMarks int
 	// Caption states what the pane proves; empty leaves the pane bare.
@@ -873,7 +875,9 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 	if hasRes {
 		notes = append(notes, cropNote("Response", resLines, totalRes))
 	}
-	notes = append(notes, redactNote(redacted, cfg.RedactAsked))
+	if !cfg.NoRedactNote {
+		notes = append(notes, redactNote(redacted, cfg.RedactAsked))
+	}
 	if cfg.Facts != nil {
 		cfg.Facts.Redacted = redacted
 	}

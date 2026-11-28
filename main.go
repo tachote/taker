@@ -1537,21 +1537,22 @@ func tokenizeTranscript(src, filename string, theme *render.Theme) ([]highlight.
 // terminalRun gathers what a terminal-mode render needs; exec and term differ
 // only in where the lines come from.
 type terminalRun struct {
-	lines       []highlight.LineTokens
-	title       string
-	theme       *render.Theme
-	caption     string
-	status      string // exit status or timeout, printed in the footnote
-	chrome      string
-	shadow      bool
-	wrapWidth   int
-	marks       highlight.Marks
-	redact      highlight.Marks
-	redactAsked bool
-	output      string
-	dryRun      bool
-	trimHelp    string           // the next command when the transcript is too tall to render
-	geo         *render.Geometry // filled with the layout when a flow plays the transcript
+	lines        []highlight.LineTokens
+	title        string
+	theme        *render.Theme
+	caption      string
+	status       string // exit status or timeout, printed in the footnote
+	chrome       string
+	shadow       bool
+	wrapWidth    int
+	marks        highlight.Marks
+	redact       highlight.Marks
+	redactAsked  bool
+	noRedactNote bool // a flow shows the count in its band
+	output       string
+	dryRun       bool
+	trimHelp     string           // the next command when the transcript is too tall to render
+	geo          *render.Geometry // filled with the layout when a flow plays the transcript
 }
 
 // finishTerminal renders a transcript the way a terminal window looks: no
@@ -1581,6 +1582,7 @@ func terminalConfig(t *terminalRun, rep *reporter) *render.Config {
 		HighlightLines: t.marks,
 		RedactRegions:  t.redact,
 		RedactAsked:    t.redactAsked,
+		NoRedactNote:   t.noRedactNote,
 		Theme:          t.theme,
 		Wrap:           t.wrapWidth > 0,
 		WrapWidth:      t.wrapWidth,
