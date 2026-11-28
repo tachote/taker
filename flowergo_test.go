@@ -151,7 +151,8 @@ func TestFlowUploadPlan(t *testing.T) {
 	}
 	if !strings.Contains(plan[3].Command, `--description 'Paso 3 Code: Alice'\''s scope is copied as asked... "verbatim".'`) {
 		t.Errorf("EVIDENCE3 command %q", plan[3].Command)
-	}	// Every keyframe caption is the WebM description's own words for that
+	}
+	// Every keyframe caption is the WebM description's own words for that
 	// stage: same numbering, same boxes, same mark citations.
 	for _, u := range plan[1:] {
 		if strings.ContainsAny(u.Description, "<>") || !strings.Contains(plan[0].Description, u.Description) {

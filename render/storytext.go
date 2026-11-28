@@ -76,6 +76,11 @@ func (f *uiFont) face(r rune, medium bool) font.Face {
 	if medium {
 		p = f.med
 	}
+	// Go's hyphen is a wide minus: "2026-11-27" reads as en dashes. The
+	// code font's hyphen is the short one people type.
+	if r == '-' {
+		return f.mono
+	}
 	if _, ok := p.GlyphAdvance(r); ok || r == ' ' {
 		return p
 	}

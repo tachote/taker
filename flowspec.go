@@ -958,8 +958,7 @@ Top level
                                                <UTC>"; false leaves it out (the file metadata keeps it)
   captured_at string            none           when the exchange was captured, RFC 3339 UTC
                                                ("2026-11-27T14:03:00Z"): the stamp on every frame ("Replay of
-                                               a captured exchange · captured 2026-11-27 14:03 UTC") and the
-                                               outro's footnote say it
+                                               a captured exchange · captured 2026-11-27 14:03 UTC") says it
   target_s    number            none           seconds one pass should stay under (1 to 600): taker warns
                                                when the video runs longer; it always warns past 45 s
 

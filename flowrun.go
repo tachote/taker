@@ -941,17 +941,28 @@ func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) strin
 		}
 		o.outro = &render.StoryCard{Title: o.title, Stages: stages, Verdict: v, Lang: o.lang}
 		if !sp.NoProvenance {
-			// The same version and time the file's metadata records.
+			// The same version and time the file's metadata records, in
+			// the stamp's date form. The capture time is in the stamp below.
 			f := "Generated with taker %s · %s"
 			if o.lang == "es" {
 				f = "Generado con taker %s · %s"
 			}
-			o.outro.Footnote = fmt.Sprintf(f, version, rep.rep.Generated) + capturedNote(o.lang, sp.CapturedAt)
+			o.outro.Footnote = fmt.Sprintf(f, version, footDate(rep.rep.Generated))
 		}
 	} else if impacts {
 		rep.warn("impact shows on the outro card; add \"outro\": true to show it")
 	}
 	return 0
+}
+
+// footDate is an RFC 3339 time as "2026-11-28 17:49 UTC", the stamp's form;
+// anything else is kept as given.
+func footDate(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return s
+	}
+	return t.UTC().Format("2006-01-02 15:04") + " UTC"
 }
 
 // capturedNote is " · captura 2026-11-27 14:03 UTC" (" · captured ..." in

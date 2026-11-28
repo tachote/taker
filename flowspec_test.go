@@ -660,6 +660,12 @@ func TestFlowSpecCapturedAt(t *testing.T) {
 	if got := capturedNote("en", at); got != " · captured 2026-11-27 14:03 UTC" {
 		t.Errorf("en note %q", got)
 	}
+	if got := footDate("2026-11-28T17:49:14Z"); got != "2026-11-28 17:49 UTC" {
+		t.Errorf("footDate = %q", got)
+	}
+	if got := footDate("dev"); got != "dev" {
+		t.Errorf("footDate kept = %q", got)
+	}
 	if capturedNote("en", time.Time{}) != "" {
 		t.Errorf("a note without a time")
 	}

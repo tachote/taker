@@ -121,6 +121,56 @@ func TestBadgesInsidePane(t *testing.T) {
 	}
 }
 
+// A badge never covers the text its own mark boxes: that text is the
+// evidence. Badge square ∩ inked pixels inside the mark = ∅.
+// The dense case: two marks on stacked lines of JSON in an HTTP pane,
+// glyphs all round their corners.
+func TestBadgesKeepOffMarkedText(t *testing.T) {
+	req := "GET /v1/admin/users HTTP/1.1\nHost: api.example.com\nAccept: application/json"
+	res := "HTTP/1.1 200 OK\nContent-Type: application/json\nCache-Control: no-store\n\n[\n" +
+		`  {"id": 1, "email": "admin@example.com", "role": "admin"},` + "\n" +
+		`  {"id": 2, "email": "ops@example.com", "role": "admin"},` + "\n" +
+		`  {"id": 3, "email": "jdoe@example.com", "role": "user"}` + "\n]"
+	var imgs [3]*image.NRGBA
+	geo := &Geometry{}
+	for v := VariantFinal; v <= VariantBlank; v++ {
+		cfg := &HTTPConfig{Request: req, Response: res, Mark: []string{`"role": "admin"`}, WrapWidth: 60, Variant: v}
+		if v == VariantFinal {
+			cfg.Geometry = geo
+		}
+		var err error
+		if imgs[v], err = RenderHTTP(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps := []StoryStep{{Label: "Effect", Theme: BurpTheme, Final: imgs[0], NoMarks: imgs[1], Blank: imgs[2], Geo: geo, Animate: AnimSend,
+		Beats: []string{"Both rows say admin."}}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, st := range s.steps {
+		r := int(badgeR)
+		for i, c := range st.badges {
+			box := st.Geo.Marks[st.pins[i]].Rect
+			sq := image.Rect(c.X-r, c.Y-r, c.X+r+1, c.Y+r+1)
+			checked++
+			in := sq.Intersect(box)
+			for y := in.Min.Y; y < in.Max.Y; y++ {
+				for x := in.Min.X; x < in.Max.X; x++ {
+					if st.NoMarks.NRGBAAt(x, y) != st.Blank.NRGBAAt(x, y) {
+						t.Fatalf("step %d badge %s at %v covers marked text at %d,%d", st.idx, st.letter(i), c, x, y)
+					}
+				}
+			}
+		}
+	}
+	if checked != 2 {
+		t.Fatalf("%d badges placed, want 2", checked)
+	}
+}
+
 // The zoom keeps the whole marked lines and every mark in view, at no more
 // than zoomMax.
 func TestZoomKeepsMarkedLines(t *testing.T) {

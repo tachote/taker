@@ -20,13 +20,15 @@ import (
 // text again.
 
 const (
-	spotMS   = 280.0
-	zoomMS   = 620.0
-	zoomMax  = 1.6
-	zoomPad  = 44
-	badgeR   = 14.0 // half the side of a mark's square badge
-	spotPad  = 8    // light kept around a mark and its badge
-	pulseMax = 8    // how far the pulse ring grows out of its mark
+	spotMS         = 280.0
+	zoomMS         = 620.0
+	zoomMax        = 1.6
+	zoomPad        = 44
+	badgeR         = 14.0 // half the side of a mark's square badge
+	spotPad        = 8    // light kept around a mark and its badge
+	badgeScan      = 240  // how far along its row a badge looks for a clear spot
+	badgeInkInMark = 8    // what a marked glyph costs a badge, against 1 outside
+	pulseMax       = 8    // how far the pulse ring grows out of its mark
 )
 
 // fxState is everything the beat effects add to a frame. It is comparable,
@@ -295,13 +297,15 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 
 // ── Badges ───────────────────────────────────────────────────────────────────
 
-// placeBadges puts each pinnable mark's letter at the corner of its box
-// that covers the least text, never on another badge. A whole-line
+// placeBadges puts each pinnable mark's letter where it covers the least
+// text, never on another badge. The marked text is the evidence, so a
+// glyph inside the box costs more than one around it. A whole-line
 // highlight gets none.
 func placeBadges(st *storyStep) []image.Point {
 	if st.Geo == nil || st.NoMarks == nil || st.Blank == nil {
 		return nil
 	}
+	var box image.Rectangle // the mark being placed
 	ink := func(c image.Point) int {
 		n := 0
 		r := int(badgeR) + 2
@@ -314,6 +318,9 @@ func placeBadges(st *storyStep) []image.Point {
 				}
 				if st.NoMarks.NRGBAAt(x, y) != st.Blank.NRGBAAt(x, y) {
 					n++
+					if p.In(box) {
+						n += badgeInkInMark - 1
+					}
 				}
 			}
 		}
@@ -324,6 +331,7 @@ func placeBadges(st *storyStep) []image.Point {
 	for _, mi := range st.pins {
 		m := st.Geo.Marks[mi]
 		b := m.Rect
+		box = b
 		mid := (b.Min.Y + b.Max.Y) / 2
 		cands := []image.Point{
 			{b.Max.X, b.Min.Y},
@@ -335,6 +343,29 @@ func placeBadges(st *storyStep) []image.Point {
 			// On the box's edge, inside: for a box as wide as its pane.
 			{b.Max.X - r - 6, b.Max.Y},
 			{b.Max.X - r - 6, b.Min.Y},
+			// Just outside the box, above or below it: clear of the
+			// marked text when the line next to it is short or blank.
+			{b.Max.X - r, b.Min.Y - r - 2},
+			{b.Min.X + r, b.Min.Y - r - 2},
+			{b.Max.X - r, b.Max.Y + r + 2},
+			{b.Min.X + r, b.Max.Y + r + 2},
+		}
+		// Dense text can leave every spot near the box on a glyph. Then
+		// the spot along the mark's own row, past the end of the line or
+		// before its start, that covers the least.
+		for _, dir := range []int{1, -1} {
+			x0 := b.Max.X + r + 6
+			if dir < 0 {
+				x0 = b.Min.X - r - 6
+			}
+			best, bestInk := image.Pt(x0, mid), math.MaxInt
+			for d := 0; d <= badgeScan && bestInk > 0; d += 2 {
+				c := image.Pt(x0+dir*d, mid)
+				if n := ink(c); n < bestInk {
+					best, bestInk = c, n
+				}
+			}
+			cands = append(cands, best)
 		}
 		// The badge stays inside the mark's pane: not on the splitter,
 		// not over the other pane or the header.
