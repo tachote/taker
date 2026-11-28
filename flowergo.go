@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -177,4 +179,39 @@ func (r *reporter) scrubErgo() {
 			is.Path, is.Message, is.Help = r.scrub(is.Path), r.scrub(is.Message), r.scrub(is.Help)
 		}
 	}
+}
+
+// outputGiven is whether argv sets -o: "-o x", "-ox", "-o=x", "--output x"
+// or "--output=x", before any "--".
+func outputGiven(argv []string) bool {
+	for _, a := range argv {
+		switch {
+		case a == "--":
+			return false
+		case a == "--output" || strings.HasPrefix(a, "--output="):
+			return true
+		case len(a) >= 2 && a[0] == '-' && a[1] == 'o':
+			return true
+		}
+	}
+	return false
+}
+
+// defaultSpecOutput is where a spec run without -o writes: the spec's name
+// with .webm, next to it, when ffmpeg is on PATH; .gif otherwise, with a
+// note that an evidence slot takes the WebM. A spec read from stdin writes
+// flow.webm (or flow.gif) in the working directory.
+func defaultSpecOutput(spec string, rep *reporter) string {
+	base := "flow"
+	dir := "."
+	if spec != "-" {
+		dir = filepath.Dir(spec)
+		base = strings.TrimSuffix(filepath.Base(spec), filepath.Ext(spec))
+	}
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		return filepath.Join(dir, base+".webm")
+	}
+	out := filepath.Join(dir, base+".gif")
+	rep.infof("no -o and no ffmpeg on PATH: writing %s; an Integrates evidence slot takes WebM, not GIF, so install ffmpeg (brew install ffmpeg, apt install ffmpeg) and run again for %s", out, filepath.Join(dir, base+".webm"))
+	return out
 }

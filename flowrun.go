@@ -174,6 +174,9 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	}
 	rep.secretRes = res
 	rep.scrubSecrets()
+	if !outputGiven(argv) {
+		cmd.Output = defaultSpecOutput(cmd.Spec, rep)
+	}
 	// What the band draws goes through the images' own normalization
 	// before it is matched: a ZWSP or a soft hyphen inside a secret no
 	// longer splits it, and an accent matches however it was typed.

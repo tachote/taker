@@ -135,7 +135,7 @@ var cli struct {
 	HTTP    HTTPCmd `cmd:"http" help:"Render HTTP request/response evidence."`
 	Exec    ExecCmd `cmd:"exec" help:"Run a command and render its terminal output as evidence. Example: taker exec -o out.png -- id"`
 	Term    TermCmd `cmd:"term" help:"Render a saved terminal transcript as evidence."`
-	Flow    FlowCmd `cmd:"flow" help:"Stitch rendered taker PNGs into an animated GIF that walks through them. Example: taker flow req.png res.png -s Request -s Response -o poc.gif"`
+	Flow    FlowCmd `cmd:"flow" help:"Play a narrated walk-through of the evidence from a JSON spec: taker flow --spec poc.json writes poc.webm next to it (taker flow --example-spec > poc.json to start). Without --spec, stitch rendered taker PNGs into a GIF: taker flow req.png res.png -s Request -s Response -o poc.gif"`
 	Version bool    `short:"v" name:"version" help:"Print version and exit."`
 }
 

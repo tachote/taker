@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,5 +151,45 @@ func TestFlowUploadPlan(t *testing.T) {
 	}
 	if !strings.Contains(plan[3].Command, `--description 'Paso 3 Code: Alice'\''s scope is copied as asked... "verbatim".'`) {
 		t.Errorf("EVIDENCE3 command %q", plan[3].Command)
+	}
+}
+
+// A spec run without -o writes the spec's name next to it: a WebM when
+// ffmpeg is on PATH, else a GIF with a note that the slot takes WebM.
+func TestFlowSpecDefaultOutput(t *testing.T) {
+	dir := specDir(t)
+	s := goodSpec()
+	for _, st := range s["steps"].([]any) {
+		m := st.(obj)
+		for _, k := range []string{"request", "response", "file"} {
+			if v, ok := m[k].(string); ok {
+				m[k] = "../" + v
+			}
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSpec(t, dir, "sub/poc.json", s)
+	code, stdout, stderr := runTakerEnv(t, dir, t.TempDir(), "flow", "--spec", "sub/poc.json", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	if rep.Output != filepath.Join("sub", "poc.gif") || rep.Format != "gif" {
+		t.Errorf("output %q format %q", rep.Output, rep.Format)
+	}
+	if !slices.ContainsFunc(rep.Notes, func(n string) bool { return strings.Contains(n, "takes WebM, not GIF") }) {
+		t.Errorf("notes = %q", rep.Notes)
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg on PATH")
+	}
+	code, stdout, stderr = runTaker(t, dir, "flow", "--spec", "sub/poc.json", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	if rep := decodeReport(t, stdout); rep.Output != filepath.Join("sub", "poc.webm") || len(rep.Notes) != 0 {
+		t.Errorf("output %q notes %q", rep.Output, rep.Notes)
 	}
 }
