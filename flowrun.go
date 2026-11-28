@@ -225,6 +225,24 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			}
 		}
 		st.Label = st.Labels[0]
+		// A value split over beats or lines is in no one piece the scrub
+		// boxes, yet the viewer reads it whole: refuse it, unechoed.
+		split := func(key string, pieces ...string) int {
+			if !rep.splitSecret(norm, pieces...) {
+				return 0
+			}
+			return rep.fail(exitUsage, kindUsage, "%s.%s: a value that redact or redact_re hides is split across beats or lines; no box can hide it, so reword it", st.at, key)
+		}
+		if code := split("say", st.Say...); code != 0 {
+			return code
+		}
+		if code := split("caption", st.Caption); code != 0 {
+			return code
+		}
+		if code := split("title", st.Title); code != 0 {
+			return code
+		}
+		st.Caption, st.Title = norm(st.Caption), norm(st.Title)
 	}
 	if code := specCards(sp, opts, rep, norm, hides); code != 0 {
 		return code
@@ -710,6 +728,14 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		verdict = o.outro.Verdict
 	}
 	rep.rep.Description = flowDescription(reports, o.lang, verdict)
+	// The description joins every step's beats: read as one text, it must
+	// not form a value the beats only hold in pieces.
+	if rep.splitSecret(func(s string) string { return s }, rep.rep.Description) {
+		if webm && !cmd.DryRun {
+			os.Remove(cmd.Output)
+		}
+		return rep.fail(exitUsage, kindUsage, "description: joining the beats forms a value that redact or redact_re hides; reword the beats around it")
+	}
 	kind := "GIF"
 	if webm {
 		kind = "WebM"

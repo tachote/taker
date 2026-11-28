@@ -208,3 +208,92 @@ func TestFlowReportScrubsStepPathsAndMarks(t *testing.T) {
 	}
 	noSecret(t, all, "ZQSECRETAAA111")
 }
+
+// Audit t2: a redacted value split over two beats, over a line break, or
+// by a zero-width character got past the scrub, which saw no piece that
+// held it whole. A split is refused unechoed; a ZWSP is normalized away
+// and the whole value boxed.
+func TestFlowSpecRefusesSplitSecrets(t *testing.T) {
+	const secret = "ZQSECRETAAA111"
+	base := func() (string, obj) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"req.http":    "GET /me HTTP/1.1\nHost: api.example.test\n\n",
+			"res.http":    "HTTP/1.1 200 OK\nContent-Type: text/plain\n\nhello\n",
+			"session.txt": "$ id\nuid=1000\n",
+		})
+		return dir, obj{"title": "Split", "redact": []any{secret},
+			"steps": []any{obj{"kind": "http", "request": "req.http", "response": "res.http", "say": "Sent."}}}
+	}
+	for _, tc := range []struct {
+		name string
+		step obj
+		at   string
+	}{
+		{"beats", obj{"say": []any{"The token is ZQSECRET", "AAA111 in the next beat."}}, "steps[0].say"},
+		{"spaced beats", obj{"say": []any{"The token is ZQSECRET ", " AAA111 next."}}, "steps[0].say"},
+		{"line break", obj{"say": "Line one ZQSECRET\nAAA111 continues"}, "steps[0].say"},
+		{"caption line", obj{"caption": "token ZQSECRET\nAAA111"}, "steps[0].caption"},
+		{"title line", obj{"kind": "term", "file": "session.txt", "title": "ZQSECRET\nAAA111", "request": nil, "response": nil}, "steps[0].title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, spec := base()
+			st := spec["steps"].([]any)[0].(obj)
+			for k, v := range tc.step {
+				if v == nil {
+					delete(st, k)
+				} else {
+					st[k] = v
+				}
+			}
+			code, _, stderr, all := auditRun(t, dir, spec)
+			if code != 2 || !strings.Contains(stderr, tc.at+": a value that redact or redact_re hides is split") {
+				t.Errorf("exit %d, stderr %q; want 2 naming %s", code, stderr, tc.at)
+			}
+			noSecret(t, all, "ZQSECRET", "AAA111")
+			if _, err := os.Stat(filepath.Join(dir, "o.gif")); err == nil {
+				t.Error("a refused spec wrote o.gif")
+			}
+		})
+	}
+	t.Run("zwsp caption", func(t *testing.T) {
+		dir, spec := base()
+		st := spec["steps"].([]any)[0].(obj)
+		st["caption"] = "token ZQSECRET\u200bAAA111 here"
+		st["say"] = "The token ZQSECRET\u200bAAA111 is sent."
+		code, rep, stderr, all := auditRun(t, dir, spec)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		noSecret(t, all, secret, "ZQSECRET\u200bAAA111")
+		if !strings.Contains(rep.Steps[0].Narration[0], "<redacted>") {
+			t.Errorf("narration = %q", rep.Steps[0].Narration)
+		}
+	})
+}
+
+// A caption of a PNG command is drawn the same way: a ZWSP inside a value
+// is normalized away and the value scrubbed, and a value split over the
+// caption's lines is refused.
+func TestCaptionSplitSecretPNG(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.py": "x = 1\n"})
+	code, stdout, stderr := runTaker(t, dir, "snap", "a.py", "-o", "a.png", "--redact", "ZQSECRETAAA111", "-L", "token ZQSECRET\nAAA111", "--json")
+	if code != 2 || !strings.Contains(stderr, "split over its lines") {
+		t.Errorf("split caption: exit %d, stderr %q", code, stderr)
+	}
+	noSecret(t, stdout+stderr, "ZQSECRET", "AAA111")
+	if _, err := os.Stat(filepath.Join(dir, "a.png")); err == nil {
+		t.Error("a refused caption wrote a.png")
+	}
+	// A ZWSP: the caption and the recorded command hide the whole value.
+	code, stdout, stderr = runTaker(t, dir, "snap", "a.py", "-o", "b.png", "--redact", "ZQSECRETAAA111", "-L", "token ZQSECRET\u200bAAA111", "--json")
+	if code != 0 {
+		t.Fatalf("zwsp caption: exit %d, %s", code, stderr)
+	}
+	png, err := os.ReadFile(filepath.Join(dir, "b.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSecret(t, stdout+stderr+string(png), "ZQSECRET", "AAA111")
+}

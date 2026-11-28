@@ -986,16 +986,12 @@ func reportNarration(s string) string {
 	return strings.ReplaceAll(s, string(render.RedactRune), "<redacted>")
 }
 
-// statusOf is what an HTTP response's start line says: "200 OK" from
+// statusLineRe finds the status in a start line: "200 OK" in
 // "HTTP/1.1 200 OK".
 var statusLineRe = regexp.MustCompile(`^HTTP/[0-9.]+\s+([1-5][0-9][0-9](?:\s+.*)?)$`)
 
-func statusOf(response string) string {
-	s, _ := statusSpan(response)
-	return s
-}
-
-// statusSpan is statusOf with the byte offset of the status in response.
+// statusSpan is what an HTTP response's start line says, with the byte
+// offset of the status in response.
 func statusSpan(response string) (string, int) {
 	off := len(response) - len(strings.TrimLeft(response, "\r\n"))
 	first, _, _ := strings.Cut(response[off:], "\n")

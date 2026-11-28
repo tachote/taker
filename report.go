@@ -557,9 +557,19 @@ func (r *reporter) commandLine() string {
 // catches a needle that spans two words.
 func (r *reporter) quoteScrubbed(args []string) string {
 	words := make([]string, len(args))
+	norm := narrationNormalizer(r.secrets, r.secretRes)
 	for i, a := range args {
 		b, _ := stripANSI([]byte(a))
 		words[i] = r.scrub(string(b))
+		// A word that holds a value only once normalized (a ZWSP inside
+		// it) or only read across its lines is masked the way the image
+		// draws it, or whole.
+		switch n := norm(string(b)); {
+		case r.splitSecret(norm, n):
+			words[i] = "<redacted>"
+		case r.scrub(n) != n:
+			words[i] = r.scrub(n)
+		}
 	}
 	for i, w := range words {
 		words[i] = quoteWord(w, true)
@@ -880,4 +890,77 @@ func tokenRe(s string) *regexp.Regexp {
 
 func isWordByte(b byte) bool {
 	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
+
+// splitSecret reports whether pieces of text drawn together — a step's
+// beats, one after another, or a caption broken over lines — hold a
+// redacted value that no piece shows whole. Each piece is normalized the
+// way it is drawn and its own matches are cut out first; what is left is
+// read twice, as a viewer reads it: whitespace runs as one space, and line
+// breaks and piece boundaries as nothing, so "ZQSECRET" ending one beat
+// and "AAA111" starting the next is "ZQSECRETAAA111". The scrub cannot box
+// a value that is not in one piece, so the caller refuses the text.
+func (r *reporter) splitSecret(norm func(string) string, pieces ...string) bool {
+	if len(r.secrets) == 0 && len(r.secretRes) == 0 {
+		return false
+	}
+	const cut = "\x00"
+	var masked []string
+	for _, p := range pieces {
+		if p = r.scrubTo(norm(p), cut); strings.TrimSpace(p) != "" {
+			masked = append(masked, p)
+		}
+	}
+	if len(masked) == 0 {
+		return false
+	}
+	spaced := collapseSpace(strings.Join(masked, " "))
+	var tight strings.Builder
+	for _, p := range masked {
+		for i, l := range strings.Split(p, "\n") {
+			l = strings.TrimSpace(l)
+			if i > 0 && l == "" {
+				continue
+			}
+			tight.WriteString(l)
+		}
+	}
+	hit := func(s string) bool {
+		for _, seg := range strings.Split(s, cut) {
+			if seg == "" {
+				continue
+			}
+			for _, l := range r.secrets {
+				if l = collapseSpace(l); l != "" && strings.Contains(seg, l) {
+					return true
+				}
+			}
+			for _, re := range r.secretRes {
+				if re.MatchString(seg) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return hit(spaced) || hit(collapseSpace(tight.String()))
+}
+
+// collapseSpace turns every run of whitespace into one space.
+func collapseSpace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// drawnTexts are a title and a caption as an image draws them: normalized
+// like the inputs (a ZWSP inside a value no longer splits it), then
+// scrubbed. A value split over their lines cannot be boxed, so it is
+// refused (exit 2) without being echoed.
+func (r *reporter) drawnTexts(title, caption string) (string, string, int) {
+	norm := narrationNormalizer(r.secrets, r.secretRes)
+	for _, t := range [][2]string{{"title", title}, {"-L/--label", caption}} {
+		if r.splitSecret(norm, t[1]) {
+			return "", "", r.fail(exitUsage, kindUsage, "%s: a value that --redact or --redact-re hides is split over its lines; the image cannot box it, so reword it", t[0])
+		}
+	}
+	return r.scrub(norm(title)), r.scrub(norm(caption)), 0
 }

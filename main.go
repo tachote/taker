@@ -713,9 +713,13 @@ func buildSnap(cmd *SnapCmd, rep *reporter, argv []string) (*snapBuild, int) {
 	// the tool has no idea how long the real file is, and a wrong total is
 	// worse than none.
 	total := excerptTotal(len(all), cmd.FirstLine)
+	drawnTitle, drawnCaption, code := rep.drawnTexts(title, cmd.Label)
+	if code != 0 {
+		return nil, code
+	}
 	rcfg := &render.Config{
 		Lines:          lines,
-		Title:          rep.scrub(title),
+		Title:          drawnTitle,
 		HighlightLines: hlLines,
 		RedactRegions:  redactMarks,
 		RedactAsked:    len(cmd.Redact)+len(cmd.RedactRe) > 0,
@@ -724,7 +728,7 @@ func buildSnap(cmd *SnapCmd, rep *reporter, argv []string) (*snapBuild, int) {
 		Theme:          theme,
 		Wrap:           cmd.Wrap,
 		WrapWidth:      cmd.WrapWidth,
-		Caption:        rep.scrub(cmd.Label),
+		Caption:        drawnCaption,
 		WindowChrome:   cmd.Chrome == "window",
 		Shadow:         cmd.Shadow,
 		// The render's own warnings belong in the report: a consumer reading
@@ -971,6 +975,10 @@ func buildHTTP(cmd *HTTPCmd, rep *reporter, argv []string) (*httpBuild, int) {
 	// The renderer resolves --mark while it draws, so it is the only place that
 	// knows the view it produced; it hands back what it drew.
 	facts := &render.HTTPFacts{}
+	_, caption, code := rep.drawnTexts("", cmd.Label)
+	if code != 0 {
+		return nil, code
+	}
 	hcfg := &render.HTTPConfig{
 		Request:       string(reqSrc),
 		Response:      string(resSrc),
@@ -988,7 +996,7 @@ func buildHTTP(cmd *HTTPCmd, rep *reporter, argv []string) (*httpBuild, int) {
 		ResponseLines: resLines,
 		Context:       cmd.Context,
 		WrapWidth:     cmd.WrapWidth,
-		Caption:       rep.scrub(cmd.Label),
+		Caption:       caption,
 		Facts:         facts,
 		Warn:          func(msg string) { rep.warn("%s", msg) },
 	}
@@ -2063,11 +2071,15 @@ func runExec(cmd *ExecCmd, rep *reporter) int {
 		return code
 	}
 	warnMarkRedactOverlap(rep, cmd.Mark, cmd.Redact)
+	title, caption, code := rep.drawnTexts(cmd.Title, cmd.Label)
+	if code != 0 {
+		return code
+	}
 	return finishTerminal(&terminalRun{
 		lines:       lines,
-		title:       rep.scrub(cmd.Title),
+		title:       title,
 		theme:       theme,
-		caption:     rep.scrub(cmd.Label),
+		caption:     caption,
 		status:      status,
 		chrome:      cmd.Chrome,
 		shadow:      cmd.Shadow,
@@ -2162,11 +2174,15 @@ func buildTerm(cmd *TermCmd, rep *reporter, argv []string) (*terminalRun, int) {
 		return nil, code
 	}
 	warnMarkRedactOverlap(rep, cmd.Mark, cmd.Redact)
+	title, caption, code := rep.drawnTexts(cmd.Title, cmd.Label)
+	if code != 0 {
+		return nil, code
+	}
 	return &terminalRun{
 		lines:       lines,
-		title:       rep.scrub(cmd.Title),
+		title:       title,
 		theme:       theme,
-		caption:     rep.scrub(cmd.Label),
+		caption:     caption,
 		chrome:      cmd.Chrome,
 		shadow:      cmd.Shadow,
 		wrapWidth:   cmd.WrapWidth,
