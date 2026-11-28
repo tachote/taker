@@ -1124,26 +1124,64 @@ func statusSpan(response string) (string, int) {
 // less.
 func chipStatus(response string, lits []string, res []*regexp.Regexp) string {
 	status, at := statusSpan(response)
-	if status == "" {
+	if status == "" || spanHidden(response, at, at+len(status), lits, res) {
 		return ""
 	}
-	end := at + len(status)
+	return status
+}
+
+// spanHidden reports whether a redaction needle or pattern touches
+// text[at:end] anywhere it matches in text.
+func spanHidden(text string, at, end int, lits []string, res []*regexp.Regexp) bool {
 	hit := func(a, b int) bool { return a < end && b > at }
 	for _, l := range lits {
-		for i := max(0, at-len(l)+1); l != "" && i < end && i+len(l) <= len(response); i++ {
-			if strings.HasPrefix(response[i:], l) && hit(i, i+len(l)) {
-				return ""
+		for i := max(0, at-len(l)+1); l != "" && i < end && i+len(l) <= len(text); i++ {
+			if strings.HasPrefix(text[i:], l) && hit(i, i+len(l)) {
+				return true
 			}
 		}
 	}
 	for _, re := range res {
 		for i := 0; i < end; i++ {
-			if m := re.FindStringIndex(response[i:]); m != nil && hit(i+m[0], i+m[1]) {
-				return ""
+			if m := re.FindStringIndex(text[i:]); m != nil && hit(i+m[0], i+m[1]) {
+				return true
 			}
 		}
 	}
-	return status
+	return false
+}
+
+// httpTarget is a request's method and path for the description:
+// "POST /oauth2/token". The host, query and fragment are left out: the
+// description has 500 characters for the whole flow. It is "" when the
+// request line is not one, or when a needle touches it: the description
+// never says what the image boxes.
+func httpTarget(request string, lits []string, res []*regexp.Regexp) string {
+	end := strings.IndexAny(request, "\r\n")
+	if end < 0 {
+		end = len(request)
+	}
+	f := strings.Fields(request[:end])
+	if len(f) < 2 || strings.ContainsFunc(f[0], func(r rune) bool { return r < 'A' || r > 'Z' }) {
+		return ""
+	}
+	if spanHidden(request, 0, end, lits, res) {
+		return ""
+	}
+	path := f[1]
+	if i := strings.Index(path, "://"); i > 0 {
+		path = "/"
+		if j := strings.IndexByte(f[1][i+3:], '/'); j >= 0 {
+			path = f[1][i+3+j:]
+		}
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	if path == "" || strings.ContainsFunc(path, unicode.IsControl) {
+		return ""
+	}
+	return f[0] + " " + path
 }
 
 // card reads an optional card key: true, false, or an object with the

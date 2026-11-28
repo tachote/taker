@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // runTakerEnv is runTaker with PATH replaced.
@@ -83,7 +84,7 @@ func TestFlowWebM(t *testing.T) {
 	if want := rep.DurationMS * 12 / 1000; rep.Frames < want-1 || rep.Frames > want+1 {
 		t.Errorf("%d frames for %d ms at 12 fps", rep.Frames, rep.DurationMS)
 	}
-	if !strings.HasPrefix(rep.Description, "Paso 1 Request: ") || strings.Contains(rep.Description, specSecret) ||
+	if !strings.HasPrefix(rep.Description, "Paso 1 Request (POST /oauth2/token, 200 OK): ") || strings.Contains(rep.Description, specSecret) ||
 		!strings.Contains(rep.Description, "secret [redactado S1].") || !strings.Contains(rep.Description, "With [redactado S2] anyone") || strings.ContainsAny(rep.Description, "«»…`<>–→") {
 		t.Errorf("description %q", rep.Description)
 	}
@@ -208,5 +209,14 @@ func TestFlowCards(t *testing.T) {
 	code, stdout, stderr = runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
 	if code != 0 || !strings.Contains(stdout+stderr, "impact shows on the outro card") {
 		t.Errorf("exit %d, no warning\n%s%s", code, stdout, stderr)
+	}
+}
+
+// A description too long for the form cuts the stages, never the verdict.
+func TestFlowDescriptionKeepsVerdict(t *testing.T) {
+	steps := []FlowStep{{Label: "Request", Narration: []string{strings.Repeat("The client sends a long story. ", 30)}}}
+	d := flowDescription(steps, "en", "Impact: admins listed")
+	if !strings.HasSuffix(d, "... Impact: admins listed.") || utf8.RuneCountInString(d) > captionMax {
+		t.Errorf("description %q (%d runes)", d, utf8.RuneCountInString(d))
 	}
 }

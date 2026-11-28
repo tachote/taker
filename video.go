@@ -141,10 +141,15 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 	for _, st := range flowStages(steps, lang) {
 		parts = append(parts, st.caption)
 	}
-	if v := strings.TrimSpace(verdict); v != "" {
-		parts = append(parts, sentence(v))
+	body := strings.Join(parts, " ")
+	v := strings.TrimSpace(verdict)
+	if v == "" {
+		return captionText(body, lang)
 	}
-	return captionText(strings.Join(parts, " "), lang)
+	// The verdict is the point: when the whole is too long the stages
+	// are cut, never the verdict.
+	v = captionText(sentence(v), lang)
+	return strings.TrimSpace(captionTextN(body, lang, captionMax-1-utf8.RuneCountInString(v)) + " " + v)
 }
 
 // flowStage is one stage of the band as the captions tell it: "Paso 2
@@ -164,6 +169,7 @@ func flowStages(steps []FlowStep, lang string) []flowStage {
 	}
 	type stage struct {
 		label string
+		what  string // the endpoint or status, in brackets after the label
 		beats []string
 	}
 	var stages []stage
@@ -175,6 +181,17 @@ func flowStages(steps []FlowStep, lang string) []flowStage {
 		}
 		for _, l := range labels {
 			stages = append(stages, stage{label: l})
+		}
+		// The request's stage names the endpoint, the response's the
+		// status; one stage for both says both.
+		req, res := &stages[first], &stages[len(stages)-1]
+		switch {
+		case req == res && st.target != "" && st.status != "":
+			req.what = st.target + ", " + st.status
+		case req == res:
+			req.what = st.target + st.status
+		default:
+			req.what, res.what = st.target, st.status
 		}
 		// The stage each beat starts in, from the phase that starts it;
 		// a beat no phase names stays with the step's first stage.
@@ -196,6 +213,9 @@ func flowStages(steps []FlowStep, lang string) []flowStage {
 	out := make([]flowStage, len(stages))
 	for i, st := range stages {
 		p := fmt.Sprintf("%s %d %s", word, i+1, strings.TrimSpace(st.label))
+		if st.what != "" {
+			p += " (" + st.what + ")"
+		}
 		if len(st.beats) > 0 {
 			p += ": " + strings.Join(st.beats, " ")
 		}
@@ -208,7 +228,13 @@ func flowStages(steps []FlowStep, lang string) []flowStage {
 // the flow's language (angle brackets read as markup to some forms), plain
 // ASCII separators, none of the characters forms refuse (guillemets, the
 // ellipsis, backticks), one line, at most 500 characters cut at a word.
-func captionText(s, lang string) string {
+func captionText(s, lang string) string { return captionTextN(s, lang, captionMax) }
+
+// captionMax is the most characters an evidence description takes.
+const captionMax = 500
+
+// captionTextN is captionText cut at maxRunes.
+func captionTextN(s, lang string, maxRunes int) string {
 	box := "[redacted]"
 	if lang == "es" {
 		box = "[redactado]"
@@ -222,7 +248,9 @@ func captionText(s, lang string) string {
 		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to,
 		"“", "\"", "”", "\"", "‘", "'", "’", "'", "·", "-").Replace(s)
 	s = strings.Join(strings.Fields(s), " ")
-	const maxRunes = 500
+	if maxRunes < 3 {
+		return ""
+	}
 	if utf8.RuneCountInString(s) > maxRunes {
 		r := []rune(s)[:maxRunes-3]
 		cut := string(r)

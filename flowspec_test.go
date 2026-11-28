@@ -733,3 +733,25 @@ func TestFlowPinLetters(t *testing.T) {
 		t.Error("the resolve data leaks the secret")
 	}
 }
+
+// The description names an HTTP step's endpoint, without its query, and
+// says nothing when a needle touches the request line.
+func TestHTTPTarget(t *testing.T) {
+	lits := []string{"sk_live_1"}
+	res := []*regexp.Regexp{regexp.MustCompile(`tok_[a-z]+`)}
+	for _, c := range []struct{ req, want string }{
+		{"POST /oauth2/token HTTP/1.1\r\nHost: a.test\r\n\r\nx=1", "POST /oauth2/token"},
+		{"GET /v1/users?key=abc#top HTTP/1.1\nHost: a.test", "GET /v1/users"},
+		{"GET https://a.test/v1/me HTTP/1.1", "GET /v1/me"},
+		{"GET https://a.test HTTP/1.1", "GET /"},
+		{"GET /reset/sk_live_1 HTTP/1.1", ""},
+		{"GET /x?t=tok_abc HTTP/1.1", ""},
+		{"get /x HTTP/1.1", ""},
+		{"{\"a\": 1}", ""},
+		{"", ""},
+	} {
+		if got := httpTarget(c.req, lits, res); got != c.want {
+			t.Errorf("httpTarget(%q) = %q, want %q", c.req, got, c.want)
+		}
+	}
+}

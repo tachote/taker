@@ -146,6 +146,10 @@ type FlowStep struct {
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
 	cites [][]string
+	// target ("POST /oauth2/token") and status
+	// ("200 OK") are an HTTP step's endpoint and answer, for the
+	// description; "" when a redaction touches them.
+	target, status string
 	// boxGeo is the step's layout and boxVals the value each of its
 	// redaction boxes hides, to name them; neither leaves the process.
 	boxGeo  *render.Geometry

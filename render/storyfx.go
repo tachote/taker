@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
@@ -27,6 +28,7 @@ const (
 	badgeR         = 14.0 // half the side of a mark's square badge
 	spotPad        = 8    // light kept around a mark and its badge
 	badgeScan      = 240  // how far along its row a badge looks for a clear spot
+	badgeOnBox     = 4    // what sitting on its own box's edge costs a badge
 	badgeInkInMark = 8    // what a marked glyph costs a badge, against 1 outside
 	pulseMax       = 8    // how far the pulse ring grows out of its mark
 )
@@ -299,13 +301,15 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 
 // placeBadges puts each pinnable mark's letter where it covers the least
 // text, never on another badge. The marked text is the evidence, so a
-// glyph inside the box costs more than one around it. A whole-line
+// glyph inside the box, or a line number, costs more than other text;
+// another box, mark or redaction, far more. A whole-line
 // highlight gets none.
 func placeBadges(st *storyStep) []image.Point {
 	if st.Geo == nil || st.NoMarks == nil || st.Blank == nil {
 		return nil
 	}
 	var box image.Rectangle // the mark being placed
+	textX := 0              // where its pane's text starts: the gutter is left of it
 	ink := func(c image.Point) int {
 		n := 0
 		r := int(badgeR) + 2
@@ -318,7 +322,9 @@ func placeBadges(st *storyStep) []image.Point {
 				}
 				if st.NoMarks.NRGBAAt(x, y) != st.Blank.NRGBAAt(x, y) {
 					n++
-					if p.In(box) {
+					if p.In(box) || p.X < textX {
+						// The marked text, or a line number: what
+						// the reader cites.
 						n += badgeInkInMark - 1
 					}
 				}
@@ -332,6 +338,12 @@ func placeBadges(st *storyStep) []image.Point {
 		m := st.Geo.Marks[mi]
 		b := m.Rect
 		box = b
+		textX = 0
+		for _, row := range st.Geo.Rows {
+			if row.Panel == m.Panel && row.Line > 0 && (textX == 0 || row.TextX < textX) {
+				textX = row.TextX
+			}
+		}
 		mid := (b.Min.Y + b.Max.Y) / 2
 		cands := []image.Point{
 			{b.Max.X, b.Min.Y},
@@ -390,6 +402,17 @@ func placeBadges(st *storyStep) []image.Point {
 				if j != mi && disc.Overlaps(other.Rect) {
 					n += 1 << 19
 				}
+			}
+			// Nor on a redaction box: its tag names the secret.
+			for _, rd := range st.Geo.Redactions {
+				if disc.Overlaps(rd) {
+					n += 1 << 18
+				}
+			}
+			// A badge on its own box's edge hides the edge: a clear
+			// spot beside the box is better, at the same ink.
+			if image.Rect(c.X-r, c.Y-r, c.X+r+1, c.Y+r+1).Overlaps(b) {
+				n += badgeOnBox
 			}
 			if n < bestInk {
 				best, bestInk = c, n
@@ -782,6 +805,40 @@ func redactLabel(lang string, n int, asked bool) string {
 	return strconv.Itoa(n) + " regions redacted"
 }
 
+// stepRedactLabel counts what the reader cares about: the values hidden,
+// by name, when the flow tags its boxes ("2 valores redactados: S1, S2");
+// one value wrapped over two lines is still one. Untagged boxes are
+// counted as regions.
+func stepRedactLabel(st *StoryStep) string {
+	var names []string
+	seen := map[string]bool{}
+	for _, t := range st.Tags {
+		if t.Tag != "" && !seen[t.Tag] {
+			seen[t.Tag] = true
+			names = append(names, t.Tag)
+		}
+	}
+	if len(names) == 0 || len(st.Tags) != st.Redactions {
+		return redactLabel(st.Lang, st.Redactions, st.RedactAsked)
+	}
+	n := len(names)
+	var t string
+	switch {
+	case st.Lang == "es" && n == 1:
+		t = "1 valor redactado"
+	case st.Lang == "es":
+		t = strconv.Itoa(n) + " valores redactados"
+	case n == 1:
+		t = "1 value redacted"
+	default:
+		t = strconv.Itoa(n) + " values redacted"
+	}
+	if n <= 3 {
+		t += ": " + strings.Join(names, ", ")
+	}
+	return t
+}
+
 const (
 	redactBadgeIcon = 14 // the black box drawn before the count
 	redactBadgeGap  = 8
@@ -789,7 +846,7 @@ const (
 
 // redactBadgeW is the room the badge of st takes, padding included.
 func (s *story) redactBadgeW(st *StoryStep) int {
-	t := redactLabel(st.Lang, st.Redactions, st.RedactAsked)
+	t := stepRedactLabel(st)
 	if t == "" {
 		return 0
 	}
@@ -799,7 +856,7 @@ func (s *story) redactBadgeW(st *StoryStep) int {
 // drawRedactBadge declares the step's redactions at the band's right end:
 // a small black box and the count.
 func (s *story) drawRedactBadge(img *image.NRGBA, st *storyStep, alpha float64) {
-	t := redactLabel(st.Lang, st.Redactions, st.RedactAsked)
+	t := stepRedactLabel(&st.StoryStep)
 	if t == "" || alpha <= 0 {
 		return
 	}

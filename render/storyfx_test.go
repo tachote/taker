@@ -800,3 +800,23 @@ func TestZoomStopsAtTheStep(t *testing.T) {
 		t.Errorf("the zoom shows %v..%v, past the step's bottom %v", y, y+h, bottom)
 	}
 }
+
+// The band counts the values hidden, by name: one value wrapped over two
+// boxes is one. Untagged boxes are counted as regions.
+func TestStepRedactLabel(t *testing.T) {
+	two := []BoxTag{{Tag: "S1"}, {Tag: "S2"}, {Tag: "S2"}}
+	for _, c := range []struct {
+		st   StoryStep
+		want string
+	}{
+		{StoryStep{Lang: "es", Redactions: 3, Tags: two}, "2 valores redactados: S1, S2"},
+		{StoryStep{Lang: "en", Redactions: 2, Tags: two[1:]}, "1 value redacted: S2"},
+		{StoryStep{Lang: "en", Redactions: 4, Tags: []BoxTag{{Tag: "S1"}, {Tag: "S2"}, {Tag: "S3"}, {Tag: "S4"}}}, "4 values redacted"},
+		{StoryStep{Lang: "es", Redactions: 2}, "2 regiones redactadas"},
+		{StoryStep{Lang: "en", Redactions: 3, Tags: two[:2]}, "3 regions redacted"},
+	} {
+		if got := stepRedactLabel(&c.st); got != c.want {
+			t.Errorf("stepRedactLabel(%+v) = %q, want %q", c.st, got, c.want)
+		}
+	}
+}

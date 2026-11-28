@@ -507,6 +507,12 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if s := chipStatus(b.cfg.Response, lits, res); s != "" && rep.scrub(s) == s && sub.scrub(s) == s {
 			ss.Status = s
 		}
+		// The description names the endpoint and the status, under the
+		// same rule as the chip.
+		if t := httpTarget(b.cfg.Request, lits, res); t != "" && rep.scrub(t) == t && sub.scrub(t) == t {
+			fs.target = t
+		}
+		fs.status = ss.Status
 	case "term":
 		c := withDefaults(&TermCmd{})
 		c.File = sp.resolve(st.File)

@@ -146,7 +146,7 @@ func TestFlowUploadPlan(t *testing.T) {
 	if filepath.Base(plan[1].Path) != "paso1-request.png" || filepath.Base(plan[2].Path) != "paso2-response.png" {
 		t.Errorf("stage keyframes %s %s", plan[1].Path, plan[2].Path)
 	}
-	if !strings.HasPrefix(plan[2].Description, "Paso 2 Response: The server answers") {
+	if !strings.HasPrefix(plan[2].Description, "Paso 2 Response (200 OK): The server answers") {
 		t.Errorf("EVIDENCE2 = %q", plan[2].Description)
 	}
 	if !strings.Contains(plan[3].Command, `--description 'Paso 3 Code: Alice'\''s scope is copied as asked... "verbatim".'`) {

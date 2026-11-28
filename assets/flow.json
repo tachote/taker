@@ -1,5 +1,5 @@
 {
-  "title": "Secreto de cliente → API de administración",
+  "title": "Token con alcance no pedido → API admin",
   "lang": "es",
   "captured_at": "2026-11-27T14:03:00Z",
   "redact_re": [
@@ -7,10 +7,10 @@
   ],
   "last_hold": 1.2,
   "intro": {
-    "summary": "Un secreto de cliente expuesto da un token de administración."
+    "summary": "La app pide un token solo con read:users y el servidor le da también write:admin."
   },
   "outro": {
-    "verdict": "Impacto: lectura de cuentas admin con un token sobre-privilegiado"
+    "verdict": "Impacto: un token pedido con read:users trae write:admin y lee la API de administración"
   },
   "steps": [
     {
@@ -19,11 +19,12 @@
         "Respuesta"
       ],
       "kind": "http",
-      "request": "request.http",
-      "response": "response.http",
-      "hr": "7",
+      "request": "token-request.http",
+      "response": "token-response.http",
+      "hr": "6",
       "mark": [
-        "\"scope\": \"read:users write:admin\""
+        "scope=read:users",
+        "write:admin"
       ],
       "redact": [
         "sk_live_4xT9mK2pQrN8vW1"
@@ -33,17 +34,20 @@
       "animate": "send",
       "elapsed_ms": 143,
       "say": [
-        "La app web pide un token con su secreto de cliente, sk_live_4xT9mK2pQrN8vW1.",
         {
-          "text": "El token que vuelve trae el alcance write:admin, aunque nadie lo pidió.",
+          "text": "La app pide un token solo con read:users y envía su secreto, sk_live_4xT9mK2pQrN8vW1.",
+          "at": "request",
+          "pin": "A"
+        },
+        {
+          "text": "El token vuelve también con write:admin, que la app no pidió.",
           "at": "marks",
-          "pin": "A",
-          "style": "callout"
+          "pin": "B"
         }
       ],
       "impact": [
-        "La app envía su secreto de cliente.",
-        "El token trae write:admin sin pedirlo."
+        "La app pide solo read:users.",
+        "El token trae también write:admin."
       ]
     },
     {
@@ -59,11 +63,11 @@
       "elapsed_ms": 98,
       "say": [
         {
-          "text": "Con ese token, la app pide la lista de cuentas de administración.",
+          "text": "Con el mismo token (S2), la app pide las cuentas de administración.",
           "at": "request"
         },
         {
-          "text": "Responde 200 OK con las cuentas: dos tienen el rol admin.",
+          "text": "La lista vuelve con dos cuentas de rol admin.",
           "at": "marks",
           "focus": true,
           "zoom": true
