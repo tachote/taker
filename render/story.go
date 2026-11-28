@@ -402,6 +402,8 @@ type storyStep struct {
 	dur    float64
 	beatAt []float64 // start of each beat in step time
 	split  bool      // two stages: the band moves on as the request crosses
+	badges []image.Point  // where each mark's number sits, in step coordinates
+	sides  map[int]side   // the callout side of each beat, chosen once
 }
 
 // stages is how many circles of the band the step takes.
@@ -555,11 +557,15 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			st.Theme = theme
 		}
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
+		st.sides = map[int]side{}
 		for j, b := range st.Beats {
 			st.narr = append(st.narr, fonts.lines(b, maxW, st.fx(j)))
 		}
 		if st.Geo == nil || st.NoMarks == nil || st.Blank == nil || !sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.Animate = AnimNone
+		}
+		if st.Geo != nil && st.NoMarks != nil && st.Blank != nil && sameRect(st.Final, st.NoMarks, st.Blank) {
+			st.badges = placeBadges(st)
 		}
 		if err := s.plan(st, i == n-1); err != nil {
 			return nil, err
@@ -1029,17 +1035,26 @@ func (st *storyStep) narrAt(t, speed float64) narrState {
 type frameKey struct {
 	c    contentState
 	n    narrState
+	f    fxState
 	prog int
 }
 
 // play emits a step's frames into sink, leaving its last frame in buf.
 func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock float64) {
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
-	var mask *image.Alpha
+	// shown is the area with the beat's effects; area stays as composed.
+	shown := image.NewNRGBA(area.Rect)
+	var mask, areaMask *image.Alpha
 	if s.cfg.observe != nil {
 		mask = image.NewAlpha(buf.Rect)
+		areaMask = image.NewAlpha(buf.Rect)
 	}
 	bands := map[int8]*image.NRGBA{}
+	// peak is the beat's settled moment: typed, and its effects all the way
+	// in. It is the beat's key frame; the frame as the beat ends has them
+	// fading out.
+	var peak *image.NRGBA
+	peakBeat := -1
 	var prev frameKey
 	first := true
 	var lastC contentState
@@ -1047,8 +1062,13 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 	beat := -2 // the beat on screen in buf
 	keep := func(at float64, end bool) {
 		if s.cfg.Keyframes && !first && (beat >= 0 || end && beat == -1) {
-			s.keys = append(s.keys, Keyframe{Step: st.idx, Beat: beat, AtMS: int(math.Round(clock + at)), Image: cloneNRGBA(buf)})
+			img := buf
+			if peak != nil && peakBeat == beat {
+				img = peak
+			}
+			s.keys = append(s.keys, Keyframe{Step: st.idx, Beat: beat, AtMS: int(math.Round(clock + at)), Image: cloneNRGBA(img)})
 		}
+		peak, peakBeat = nil, -1
 	}
 	for _, ph := range st.phases {
 		sentKey := false
@@ -1061,13 +1081,18 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			c := ph.motion(mt)
 			stepT := ph.start + t
 			n := st.narrAt(stepT, s.speed)
+			fx := s.fxAt(st, n.beat, stepT)
 			still := t >= ph.anim && !n.caret && !ph.live
 			if still {
-				dt = s.progMS
+				// Hold, unless an effect moves before the next look.
+				nt := stepT + s.progMS
+				if s.fxAt(st, st.narrAt(nt, s.speed).beat, nt) == fx {
+					dt = s.progMS
+				}
 			}
 			dt = math.Min(dt, ph.dur-t)
 			prog := int(math.Round(float64(s.lay.Width) * math.Min(1, math.Floor(stepT/s.progMS)*s.progMS/st.dur)))
-			k := frameKey{c, n, prog}
+			k := frameKey{c, n, fx, prog}
 			if !first && k == prev && !(ph.key && !sentKey) {
 				sink.extend(dt)
 				t += dt
@@ -1077,12 +1102,16 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				keep(stepT, false)
 			}
 			if !haveC || c != lastC {
-				if mask != nil {
-					clear(mask.Pix)
+				if areaMask != nil {
+					clear(areaMask.Pix)
 				}
-				s.composeContent(area, st, c, mask)
+				s.composeContent(area, st, c, areaMask)
 				lastC, haveC = c, true
 			}
+			if mask != nil {
+				copy(mask.Pix, areaMask.Pix)
+			}
+			s.applyFX(shown, area, st, fx, n, mask)
 			// Band, content, narration into the frame buffer.
 			band := bands[c.bandK]
 			if band == nil {
@@ -1091,9 +1120,16 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			}
 			copy(buf.Pix, band.Pix)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
-			copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
+			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
 			if s.lay.NarrH > 0 {
 				s.drawNarration(buf, st, n, c)
+			}
+			if s.cfg.Keyframes && n.beat >= 0 && s.settledFX(st, n, fx) {
+				if peak == nil {
+					peak = image.NewNRGBA(buf.Rect)
+				}
+				copy(peak.Pix, buf.Pix)
+				peakBeat = n.beat
 			}
 			if s.cfg.observe != nil {
 				s.cfg.observe(buf, mask, frameInfo{step: st.idx})
@@ -1202,6 +1238,9 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 	fillRect(area, area.Rect, s.ui.ChromeBg)
 	if st.Animate == AnimNone {
 		blit(area, st.Final, st.Final.Rect, st.ox)
+		if len(st.badges) > 0 {
+			s.drawBadges(overlay{img: area, mask: mask, dx: st.ox, maskDY: flowBandH}, st, 0xff)
+		}
 		return
 	}
 	blit(area, st.Blank, st.Blank.Rect, st.ox)
@@ -1225,6 +1264,9 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 		blit(area, src(r.Panel), image.Rect(r.Rect.Min.X, r.Rect.Min.Y, x1, r.Rect.Max.Y), st.ox)
 	}
 	ov := overlay{img: area, mask: mask, dx: st.ox, dy: 0, maskDY: flowBandH}
+	if c.marks != 0 {
+		s.drawBadges(ov, st, c.marks)
+	}
 	if c.cursor {
 		s.drawCursor(ov, st, c)
 	}

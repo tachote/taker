@@ -52,7 +52,9 @@ type specStep struct {
 	Labels    []string // one per stage: two for a sent request whose response is its own stage
 	Say       []string
 	SayAt     []string // the moment each beat starts at; "" plays it in order
-	labelsKey bool     // the labels came as "labels", not "label"
+	SayFX     []render.BeatFX
+	labelsKey bool // the labels came as "labels", not "label"
+	sayList   bool // "say" came as a list: messages index its beats
 	Anim      string
 
 	File, Request, Response string
@@ -266,7 +268,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			return st, usageAt(where, "holds a control or private-use character; the band draws one line")
 		}
 	}
-	st.Say, st.SayAt = g.says("say")
+	st.Say, st.SayAt, st.SayFX = g.says("say")
+	_, sayStr := obj["say"].(string)
+	st.sayList = len(st.Say) > 0 && !sayStr
 	for j, a := range st.SayAt {
 		if a != "" && slices.Index(st.SayAt, a) < j {
 			return st, usageAt(fmt.Sprintf("%s.say[%d].at", at, j), "say[%d] already starts at this moment; one beat per moment", slices.Index(st.SayAt, a))
@@ -540,53 +544,82 @@ var sayAtRe = regexp.MustCompile(`^(request|send|response|reveal|marks|show|hold
 
 // says takes narration: a string, or a list whose items are strings (played
 // in order) or {"text": ..., "at": ...} objects tied to a moment.
-func (g *getter) says(k string) (texts, ats []string) {
+func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX) {
 	v, ok := g.obj[k]
 	if !ok || v == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if t, ok := v.(string); ok {
 		if t == "" {
 			g.fail(k, "is empty")
 		}
-		return []string{t}, []string{""}
+		return []string{t}, []string{""}, []render.BeatFX{{}}
 	}
 	list, ok := v.([]any)
 	if !ok {
 		g.fail(k, "must be a string or a list of beats, got %s", jsonKind(v))
-		return nil, nil
+		return nil, nil, nil
 	}
 	for i, e := range list {
 		item := fmt.Sprintf("%s[%d]", k, i)
 		switch t := e.(type) {
 		case string:
-			texts, ats = append(texts, t), append(ats, "")
+			texts, ats, fxs = append(texts, t), append(ats, ""), append(fxs, render.BeatFX{})
 		case map[string]any:
-			if err := checkKeys(g.path(item), t, []string{"text", "at"}); err != nil && g.err == nil {
+			if err := checkKeys(g.path(item), t, specSayKeys); err != nil && g.err == nil {
 				g.err = err
-				return nil, nil
+				return nil, nil, nil
 			}
 			text, _ := t["text"].(string)
 			at, isStr := t["at"].(string)
 			if _, ok := t["text"].(string); !ok {
 				g.fail(item+".text", "must be a string, got %s", jsonKind(t["text"]))
-				return nil, nil
+				return nil, nil, nil
 			}
 			if _, given := t["at"]; given && !isStr {
 				g.fail(item+".at", "must be a string, got %s", jsonKind(t["at"]))
-				return nil, nil
+				return nil, nil, nil
 			}
 			if at != "" && !sayAtRe.MatchString(at) {
 				g.fail(item+".at", "must be request, send, response, reveal, marks, show, hold or cmd:N (the Nth \"$ \" command)")
-				return nil, nil
+				return nil, nil, nil
 			}
-			texts, ats = append(texts, text), append(ats, at)
+			fx := g.beatFX(item, t)
+			if g.err != nil {
+				return nil, nil, nil
+			}
+			texts, ats, fxs = append(texts, text), append(ats, at), append(fxs, fx)
 		default:
 			g.fail(item, "must be a string or {\"text\": ..., \"at\": ...}, got %s", jsonKind(e))
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
-	return texts, ats
+	return texts, ats, fxs
+}
+
+// specSayKeys are the keys of a beat object.
+var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom"}
+
+// beatFX reads how a beat points at the evidence: "pin" (a mark's
+// number), "style": "callout" (a bubble beside the mark), "focus" (dim the
+// rest) and "zoom" (ease in on the marks).
+func (g *getter) beatFX(item string, t map[string]any) render.BeatFX {
+	sub := &getter{obj: t, at: g.path(item)}
+	fx := render.BeatFX{Pin: sub.int("pin"), Focus: sub.bool("focus"), Zoom: sub.bool("zoom")}
+	switch style := sub.str("style"); style {
+	case "", "footer":
+	case "callout":
+		fx.Callout = true
+	default:
+		sub.fail("style", "must be footer or callout, got %q", style)
+	}
+	if _, given := t["pin"]; given && sub.err == nil && fx.Pin < 1 {
+		sub.fail("pin", "must be a mark number, 1 or more, got %d", fx.Pin)
+	}
+	if sub.err != nil && g.err == nil {
+		g.err = sub.err
+	}
+	return fx
 }
 
 func (g *getter) int(k string) int {

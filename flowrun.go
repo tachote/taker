@@ -259,6 +259,10 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			ss.Beats = append(ss.Beats, scrub(norm(b)))
 		}
 		ss.BeatAt = st.SayAt
+		ss.BeatFX = st.SayFX
+		if err := checkBeatFX(st, ss); err != nil {
+			return rep.fail(exitUsage, kindUsage, "%s", err)
+		}
 		for _, b := range ss.Beats {
 			fs.Narration = append(fs.Narration, reportNarration(b))
 		}
@@ -283,7 +287,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	rep.rep.Redactions = total
 	return playStory(cmd, rep, opts, steps, reports, func(i, j int) string {
 		at := sp.Steps[i].at + ".say"
-		if len(sp.Steps[i].Say) > 1 || sp.Steps[i].SayAt[j] != "" {
+		if sp.Steps[i].sayList {
 			at += "[" + strconv.Itoa(j) + "]"
 		}
 		return at
@@ -722,4 +726,28 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		return rep.fail(exitFail, kindOutput, "%v", err)
 	}
 	return rep.done(cmd.Output)
+}
+
+// checkBeatFX checks that each beat that points at the evidence has
+// something to point at: a mark of that number, in a step taker renders.
+func checkBeatFX(st *specStep, ss *render.StoryStep) error {
+	marks := 0
+	if ss.Geo != nil {
+		marks = len(ss.Geo.Marks)
+	}
+	for j, fx := range st.SayFX {
+		if fx == (render.BeatFX{}) {
+			continue
+		}
+		at := fmt.Sprintf("%s.say[%d]", st.at, j)
+		switch {
+		case st.Kind == "image":
+			return fmt.Errorf("%s: an image step has no marks to point at; pin, callout, focus and zoom need a step taker renders", at)
+		case marks == 0:
+			return fmt.Errorf("%s: the step has no marks to point at; add \"mark\" or \"mark_re\"", at)
+		case fx.Pin > marks:
+			return fmt.Errorf("%s.pin: the step has %d mark(s), got pin %d", at, marks, fx.Pin)
+		}
+	}
+	return nil
 }

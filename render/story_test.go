@@ -74,6 +74,14 @@ func storySteps(t *testing.T) []StoryStep {
 // the redacted span ever shows anything but the box or the empty row.
 func TestStoryFramesComeFromRenders(t *testing.T) {
 	steps := storySteps(t)
+	// Badges, a callout, a spotlight and a zoom: chrome, or scaled pixels
+	// the mask covers, never a new rendering.
+	for i, fx := range map[int][]BeatFX{0: {{}, {Pin: 1, Callout: true}}, 2: {{Focus: true, Zoom: true}}} {
+		if len(steps[i].Geo.Marks) == 0 {
+			t.Fatalf("step %d has no marks to point at", i)
+		}
+		steps[i].BeatFX = fx
+	}
 	frames, overlays := 0, 0
 	seen := map[int]bool{}
 	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Speed: 4, HoldMS: 300, LastHoldMS: 300}
