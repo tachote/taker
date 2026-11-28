@@ -4,6 +4,12 @@
   "redact_re": [
     "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+"
   ],
+  "intro": {
+    "summary": "Un secreto de cliente expuesto basta para obtener un token con alcance de administración."
+  },
+  "outro": {
+    "verdict": "Impacto: escalada a admin"
+  },
   "steps": [
     {
       "labels": [
@@ -32,6 +38,10 @@
           "pin": 2,
           "style": "callout"
         }
+      ],
+      "impact": [
+        "La app envía su secreto de cliente.",
+        "El token concede write:admin sin pedirlo."
       ]
     },
     {
@@ -53,7 +63,8 @@
           "focus": true,
           "zoom": true
         }
-      ]
+      ],
+      "impact": "Cualquier cliente lista las cuentas de administración."
     }
   ]
 }

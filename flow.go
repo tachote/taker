@@ -37,7 +37,7 @@ type FlowCmd struct {
 	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
 	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`
 	Lossless   bool     `name:"webm-lossless" help:"WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it."`
-	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per settled narration beat into DIR."`
+	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per settled narration beat, and the intro and outro cards, into DIR."`
 	DryRun     bool     `name:"dry-run" help:"Build the GIF and report without writing it."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
 	TOON       bool     `name:"toon" help:"Write the report as TOON — same document, typically 25-40% fewer tokens than --json."`
