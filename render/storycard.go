@@ -258,6 +258,11 @@ func (s *story) playCard(sink storySink, buf *image.NRGBA, c *StoryCard, outro b
 	first := true
 	for t < dur-1e-6 {
 		dt := s.tick
+		if s.fps == 0 {
+			// Text fading in is many new colours a frame: a GIF takes the
+			// card's entrance at half the rate.
+			dt *= 2
+		}
 		if t >= settle {
 			dt = dur - t
 		}

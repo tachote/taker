@@ -53,17 +53,18 @@ const (
 )
 
 const (
-	narrSizePt    = 17.0 // the narrator's sans, ~17px at 1x
-	chipSizePt    = 10.5 // the stage chip
-	calloutSizePt = 13.5
-	badgeSizePt   = 9.0
-	narrPadY      = 20
-	narrPadR      = chromeMargin
-	narrChipGap   = 24
-	chipPadX      = 16
-	narrBoxRune   = 6 // cells a redaction box takes in wrapNarration
-	calloutMaxW   = 640
-	calloutPad    = 18
+	narrSizePt      = 17.0 // the narrator's sans, ~17px at 1x
+	chipSizePt      = 10.5 // the stage chip
+	calloutSizePt   = 13.5
+	badgeSizePt     = 9.0
+	narrPadY        = 20
+	narrPadR        = chromeMargin
+	narrChipGap     = 24
+	chipPadX        = 16
+	narrBoxRune     = 6 // cells a redaction box takes in wrapNarration
+	calloutMaxW     = 640
+	storyFadeFrames = 6
+	calloutPad      = 18
 
 	// Narration pace: typed at narrCPS, then held long enough to read.
 	narrCPS        = 45.0
@@ -1000,6 +1001,12 @@ func (s *story) planType(st *storyStep, sp float64) []phase {
 		cps := math.Max(30, float64(total-prompt)/1.5)
 		per := 1000 / cps * sp
 		cuts = append(cuts, t)
+		// The prompt waits a blink, as an idle terminal does, then the
+		// keys come in and the cursor stays solid behind them.
+		add(i, prompt, true)
+		t += caretBlinkMS / 2 * sp
+		add(i, prompt, false)
+		t += caretBlinkMS / 2 * sp
 		add(i, prompt, true)
 		t += 120 * sp
 		for k := i; k < j; k++ {
@@ -1269,7 +1276,9 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 	frames, ms := 0, 0
 	switch s.cfg.Transition {
 	case TransitionFade:
-		frames, ms = flowFadeFrames, flowFadeMS
+		// Every frame of a fade is a whole new GIF frame: a story, which
+		// fades up to three times more than a plain flow, takes fewer.
+		frames, ms = storyFadeFrames, flowFadeMS
 	case TransitionSlide:
 		frames, ms = flowSlideFrames, flowSlideMS
 	default:

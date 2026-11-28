@@ -19,7 +19,6 @@ import (
 
 const (
 	spotMS     = 280.0
-	spotSteps  = 10
 	zoomMS     = 620.0
 	zoomMax    = 1.8
 	zoomPad    = 44
@@ -32,7 +31,7 @@ const (
 // so a frame that would come out the same is not drawn twice.
 type fxState struct {
 	beat   int8 // the beat whose effects show; -1 none
-	spotK  int8 // dimming, 0..spotSteps
+	spotK  int8 // dimming, 0..s.spotSteps
 	zoomK  int8 // 0..s.zoomSteps
 	pulseK int8 // -1 none, else 0..rippleSteps
 }
@@ -82,7 +81,7 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 		ms = math.Min(ms, (to-from)/2)
 		return clamp01(math.Min((t-from)/ms, (to-t)/ms))
 	}
-	f.spotK = int8(math.Round(easeInOut(ramp(spotMS)) * spotSteps))
+	f.spotK = int8(math.Round(easeInOut(ramp(spotMS)) * float64(s.spotSteps())))
 	if fx.Zoom {
 		f.zoomK = int8(math.Round(easeInOut(ramp(zoomMS)) * float64(s.zoomSteps())))
 	}
@@ -100,7 +99,17 @@ func (s *story) zoomSteps() int {
 	if s.fps > 0 {
 		return int(math.Round(zoomMS / s.tick))
 	}
-	return 9
+	return 7
+}
+
+// spotSteps is how finely the dimming is sampled. Dimming touches every
+// pixel of the area, so in a GIF each level is a whole frame: four carry
+// the ease.
+func (s *story) spotSteps() int {
+	if s.fps > 0 {
+		return max(1, int(math.Round(spotMS/s.tick)))
+	}
+	return 4
 }
 
 // peak is the window of the area the zoom shows at its peak: the region,
@@ -161,7 +170,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 	o := overlay{img: dst, mask: mask, maskDY: flowBandH}
 	reg := v.rect(st.region(b).Add(image.Pt(st.ox, 0)))
 	if f.spotK > 0 {
-		k := float64(f.spotK) / spotSteps
+		k := float64(f.spotK) / float64(s.spotSteps())
 		dim := 0.66
 		if luminance(s.ui.ChromeBg) > 0.4 {
 			dim = 0.45
@@ -184,7 +193,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 		ringRect(o, reg, grow, 2.6, float64(markCornerR)+grow/2, st.Theme.UI.HighlightBorder, 0.95*math.Pow(1-k, 1.3))
 	}
 	if st.fx(b).Callout && f.spotK > 0 {
-		s.drawCallout(o, st, b, reg, float64(f.spotK)/spotSteps, n)
+		s.drawCallout(o, st, b, reg, float64(f.spotK)/float64(s.spotSteps()), n)
 	}
 }
 
@@ -462,7 +471,7 @@ func (s *story) settledFX(st *storyStep, n narrState, f fxState) bool {
 	if f.beat < 0 {
 		return true
 	}
-	if f.spotK < spotSteps || f.pulseK >= 0 {
+	if int(f.spotK) < s.spotSteps() || f.pulseK >= 0 {
 		return false
 	}
 	return !st.fx(n.beat).Zoom || int(f.zoomK) == s.zoomSteps()
