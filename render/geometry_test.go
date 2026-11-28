@@ -186,3 +186,53 @@ func TestGeometryCoordinates(t *testing.T) {
 		t.Errorf("snap gutter %v", sg.Gutter)
 	}
 }
+
+// TestGeometryInkAndRedactions checks the cells a callout must keep off: a
+// space cell draws nothing over the Blank render (unless a box covers it),
+// and each redaction is a solid black box in Final.
+func TestGeometryInkAndRedactions(t *testing.T) {
+	for name, mk := range map[string]func(*testing.T) ([3]*image.NRGBA, *Geometry){"snap": snapVariants, "http": httpVariants} {
+		imgs, geo := mk(t)
+		if len(geo.Redactions) == 0 {
+			t.Fatalf("%s: no redaction recorded", name)
+		}
+		for _, box := range geo.Redactions {
+			for y := box.Min.Y; y < box.Max.Y; y++ {
+				for x := box.Min.X; x < box.Max.X; x++ {
+					if c := imgs[0].NRGBAAt(x, y); c.R|c.G|c.B != 0 {
+						t.Fatalf("%s: redaction %v is not black at %d,%d", name, box, x, y)
+					}
+				}
+			}
+		}
+		inks := 0
+		for _, r := range geo.Rows {
+			if len(r.Ink) != r.Cells() {
+				t.Fatalf("%s: row %v has %d ink flags for %d cells", name, r.Rect, len(r.Ink), r.Cells())
+			}
+			for i, ink := range r.Ink {
+				c := r.Cell(i)
+				covered := false
+				for _, box := range geo.Redactions {
+					covered = covered || c.Overlaps(box)
+				}
+				if ink {
+					inks++
+				}
+				if ink || covered {
+					continue
+				}
+				for y := c.Min.Y; y < c.Max.Y; y++ {
+					for x := c.Min.X; x < c.Max.X; x++ {
+						if imgs[1].NRGBAAt(x, y) != imgs[2].NRGBAAt(x, y) {
+							t.Fatalf("%s: space cell %d of line %d draws at %d,%d", name, i, r.Line, x, y)
+						}
+					}
+				}
+			}
+		}
+		if inks == 0 {
+			t.Fatalf("%s: no ink cell", name)
+		}
+	}
+}

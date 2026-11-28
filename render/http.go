@@ -842,10 +842,11 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 				resGeo.Panels[i].Rect.Max.Y = h
 				resGeo.Panels[i].Body.Max.Y = h
 			}
-			resGeo.translate(0, 0, 0, image.Pt(reqImg.Bounds().Dx()+max(httpDividerMargin, 0)+httpDividerW, 0), 1)
+			resGeo.translate(0, 0, 0, 0, image.Pt(reqImg.Bounds().Dx()+max(httpDividerMargin, 0)+httpDividerW, 0), 1)
 			g.Rows = append(g.Rows, resGeo.Rows...)
 			g.Panels = append(g.Panels, resGeo.Panels...)
 			g.Marks = append(g.Marks, resGeo.Marks...)
+			g.Redactions = append(g.Redactions, resGeo.Redactions...)
 		}
 		redacted = req.Redacted + res.Redacted
 		// No window chrome here: a Burp screenshot is a flush pane, and evidence

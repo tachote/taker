@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/image/font"
@@ -36,6 +37,8 @@ type Geometry struct {
 	// when a line only has a wash.
 	Marks  []MarkGeom
 	Gutter image.Rectangle // line-number gutter of the first panel (empty for a transcript)
+	// Redactions are the black boxes drawn over secrets, merged as drawn.
+	Redactions []image.Rectangle
 }
 
 // RowGeom is one displayed row.
@@ -46,6 +49,9 @@ type RowGeom struct {
 	// Stops[i] is the x just past character i, measured with the face's
 	// real advances, so a reveal of k characters clips at Stops[k-1].
 	Stops []int
+	// Ink[i] says character i draws something: not a space. With Stops it
+	// tells the text from the free cells around it.
+	Ink   []bool
 	Panel int // index into Geometry.Panels
 	Line  int // source line number (0 for a gap band)
 	Gap   bool
@@ -72,7 +78,7 @@ type MarkGeom struct {
 
 // translate moves every rectangle recorded from firstRow / firstPanel /
 // firstMark on by d, and tags them with panel index p when p >= 0.
-func (g *Geometry) translate(firstRow, firstPanel, firstMark int, d image.Point, p int) {
+func (g *Geometry) translate(firstRow, firstPanel, firstMark, firstRedact int, d image.Point, p int) {
 	for i := firstRow; i < len(g.Rows); i++ {
 		r := &g.Rows[i]
 		r.Rect = r.Rect.Add(d)
@@ -92,6 +98,9 @@ func (g *Geometry) translate(firstRow, firstPanel, firstMark int, d image.Point,
 		}
 		pg.Body = pg.Body.Add(d)
 	}
+	for i := firstRedact; i < len(g.Redactions); i++ {
+		g.Redactions[i] = g.Redactions[i].Add(d)
+	}
 	for i := firstMark; i < len(g.Marks); i++ {
 		g.Marks[i].Rect = g.Marks[i].Rect.Add(d)
 		if p >= 0 {
@@ -100,14 +109,26 @@ func (g *Geometry) translate(firstRow, firstPanel, firstMark int, d image.Point,
 	}
 }
 
-// stops measures where each character of a row ends, from x.
-func stops(face font.Face, vl visualLine, x int) []int {
+// stops measures where each character of a row ends, from x, and which
+// characters draw ink.
+func stops(face font.Face, vl visualLine, x int) ([]int, []bool) {
 	var out []int
+	var ink []bool
 	for _, tok := range vl.tokens {
 		for i, r := range tok.Text {
 			out = append(out, x+textWidth(face, tok.Text[:i+utf8.RuneLen(r)]))
+			ink = append(ink, !unicode.IsSpace(r))
 		}
 		x += textWidth(face, tok.Text)
 	}
-	return out
+	return out, ink
+}
+
+// Cell is the box of character i of the row.
+func (r RowGeom) Cell(i int) image.Rectangle {
+	x0 := r.TextX
+	if i > 0 {
+		x0 = r.Stops[i-1]
+	}
+	return image.Rect(x0, r.Rect.Min.Y, r.Stops[i], r.Rect.Max.Y)
 }

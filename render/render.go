@@ -509,9 +509,9 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	blank := cfg.Variant == VariantBlank
 	marks := cfg.Variant == VariantFinal
 	geo := cfg.Geometry
-	firstRow, firstPanel, firstMark := 0, 0, 0
+	firstRow, firstPanel, firstMark, firstRedact := 0, 0, 0, 0
 	if geo != nil {
-		firstRow, firstPanel, firstMark = len(geo.Rows), len(geo.Panels), len(geo.Marks)
+		firstRow, firstPanel, firstMark, firstRedact = len(geo.Rows), len(geo.Panels), len(geo.Marks), len(geo.Redactions)
 	}
 
 	m, err := metricsFor()
@@ -652,7 +652,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 				r.Rect = image.Rect(0, y, l.totalWidth, y+gapRowHeight)
 			} else {
 				r.Rect = image.Rect(0, y, l.totalWidth, y+l.lineHeight)
-				r.Stops = stops(l.face, vl, l.codeX)
+				r.Stops, r.Ink = stops(l.face, vl, l.codeX)
 			}
 			geo.Rows = append(geo.Rows, r)
 		}
@@ -779,9 +779,13 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	// Redaction goes last: a masked span must cover whatever it overlaps,
 	// including a mark border. Black on every theme — a redaction bar reads
 	// the same whether the report page is dark or white.
-	if !blank {
-		for _, run := range mergeRuns(redactRuns) {
-			fillRect(img, image.Rect(run.x1, run.y1, run.x2, run.y2), color.NRGBA{0, 0, 0, 0xff})
+	for _, run := range mergeRuns(redactRuns) {
+		box := image.Rect(run.x1, run.y1, run.x2, run.y2)
+		if !blank {
+			fillRect(img, box, color.NRGBA{0, 0, 0, 0xff})
+		}
+		if geo != nil {
+			geo.Redactions = append(geo.Redactions, box)
 		}
 	}
 
@@ -789,7 +793,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		return img, nil // caller composes the panels, then adds the caption
 	}
 	if geo != nil {
-		geo.translate(firstRow, firstPanel, firstMark, snap.origin, -1)
+		geo.translate(firstRow, firstPanel, firstMark, firstRedact, snap.origin, -1)
 		if firstPanel == 0 && !geo.Gutter.Empty() {
 			geo.Gutter = geo.Gutter.Add(snap.origin)
 		}
