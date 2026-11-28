@@ -372,6 +372,22 @@ func TestStoryStages(t *testing.T) {
 	if bandK[0] != 0 || bandK[len(bandK)-1] != arrowSteps {
 		t.Errorf("band progress by phase = %v", bandK)
 	}
+	// The chip names the stage of the beat it labels: the first beat keeps
+	// "Step 1" while the band moves on during the send.
+	st0 := s.steps[0]
+	for _, ph := range st0.phases {
+		if ph.beat >= 0 {
+			if got, want := st0.chipStage(ph.beat, arrowSteps), st0.phaseStage(ph); got != want {
+				t.Errorf("chip stage of beat %d = %d, want %d", ph.beat, got, want)
+			}
+		}
+	}
+	if st0.chipStage(0, arrowSteps) != 0 {
+		t.Errorf("the first beat's chip follows the band")
+	}
+	if st0.chipStage(-1, arrowSteps) != 1 || st0.chipStage(-1, 0) != 0 {
+		t.Errorf("with no beat the chip does not follow the band")
+	}
 	steps[1].Labels = []string{"a", "b", "c", "d", "e", "f", "g", "h"}
 	if _, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1}); err == nil {
 		t.Errorf("too many stages: no error")

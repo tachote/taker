@@ -809,6 +809,27 @@ func (st *storyStep) phaseStage(ph phase) int {
 	return 0
 }
 
+// chipStage is the stage, 0 or 1, the narration chip names. With a beat
+// shown it is the stage that beat starts in, so the chip agrees with the
+// text it labels and with the description, while the band may already be
+// on the next stage (the request on its way); with no beat, the band's.
+func (st *storyStep) chipStage(beat int, bandK int8) int {
+	if !st.split {
+		return 0
+	}
+	if beat >= 0 {
+		for _, ph := range st.phases {
+			if ph.beat == beat {
+				return st.phaseStage(ph)
+			}
+		}
+	}
+	if bandK >= arrowSteps/2 {
+		return 1
+	}
+	return 0
+}
+
 // settled is the state a step ends in: everything shown, marks on, the
 // status chip (if the step sent a request) still up.
 func (s *story) settled(st *storyStep) contentState {
@@ -1852,10 +1873,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	// The stage chip, centred on the first line.
 	stage := s.stage[st.idx]
 	labels := st.stages()
-	k := 0
-	if st.split && c.bandK >= arrowSteps/2 {
-		k = 1
-	}
+	k := st.chipStage(n.beat, c.bandK)
 	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2
