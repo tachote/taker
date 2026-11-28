@@ -345,13 +345,13 @@ taker flow --spec <flow.json> [flags] -o <file.gif>
 taker flow <step.png> <step.png> [<step.png>...] [--say TEXT ...] [flags] -o <file.gif>
 ```
 
-A finding often takes more than one picture: the request that sends the stolen token, the response that hands back an admin scope, the command that proves the access. `taker flow` turns them into one animated GIF that walks through them in order and says, under each step, what the viewer is looking at. The request is written out, an arrow carries it to the response pane under a `Sending…` chip, the response streams in under `200 OK · 143 ms`, the marks pop, and a command is typed before its output appears.
+A finding often takes more than one picture: the request that sends the stolen token, the response that hands back an admin scope, the command that proves the access. `taker flow` turns them into one animated GIF that walks through them in order and says, under each step, what the viewer is looking at. The request is written out, an arrow carries it to the response pane under a `Sending…` chip, the response streams in under `200 OK · 143 ms`, the marks pop, and a command is typed before its output appears. The band at the top names the steps; a sent request can take two of its circles, one for the request and one for the response.
 
-**The safety rule.** Every frame is built only from pixels of images rendered by the normal pipeline, with all redaction applied. A step is rendered three times with the same layout — as its command would write it, without marks, and with its rows empty — and an animation only shows whole rows, or the part of a row left of a character boundary, from those renders. Nothing is re-rendered from partial text, so a secret that `--redact-re` hides only when it is whole never appears half-typed: its cells show the empty row and then the black box. The narration is scrubbed the same way: a redacted value in a `say` line becomes a black box on screen and `<redacted>` in the report.
+**The safety rule.** Every frame is built only from pixels of images rendered by the normal pipeline, with all redaction applied. A step is rendered three times with the same layout — as its command would write it, without marks, and with its rows empty — and an animation only shows whole rows, or the part of a row left of a character boundary, from those renders. Nothing is re-rendered from partial text, so a secret that `--redact-re` hides only when it is whole never appears half-typed: its cells show the empty row and then the black box. The narration is scrubbed the same way: a redacted value in a `say` line becomes a black box on screen and `<redacted>` in the report. Before matching, narration, labels and the title go through the same normalization as the inputs (ANSI codes stripped, zero-width and format characters such as ZWSP and soft hyphen deleted, accents composed), and each `redact` literal is matched both as typed and normalized; an invisible character, or an accent typed another way, does not let a value through. The narration boxes the whole value even with `redact_keep`. The title and the labels are drawn where no box can go, so one that holds a redacted value is refused (exit 2) without echoing it.
 
 #### Agent workflow
 
-1. `taker flow --example-spec > flow.json` prints a complete spec to start from.
+1. `taker flow --example-spec > flow.json` prints a complete spec to start from; `taker flow --spec-help` lists every key with its type and default.
 2. Point each step at its evidence (a capture, a transcript, a source file), say what the step proves, and put every secret in `redact` or `redact_re`.
 3. `taker flow --spec flow.json -o poc.gif --dry-run --json` builds the GIF without writing it. A wrong spec is refused before anything renders, with the JSON path of the problem (`steps[0].reponse: unknown key (did you mean "response"?)`, exit 2; `steps[1].request: stat req.http: no such file or directory`, exit 3).
 4. Read the report: each step's `phases` say when every beat of narration plays, `sources` give the hash of each input, and `warnings` say when a needle matched nothing or one pass runs past 60 s.
@@ -363,7 +363,7 @@ taker flow --spec flow.json -o example-flow.gif
 
 ![Animated flow: request sent, response streamed, command typed](assets/example-flow.gif)
 
-The spec behind the GIF above is [`assets/flow.json`](assets/flow.json): synthetic data, Spanish narration, one redacted value.
+The spec behind the GIF above is [`assets/flow.json`](assets/flow.json): synthetic data, Spanish narration, a client secret redacted with `redact` (8 characters kept readable in the image) and the bearer token with `redact_re`.
 
 #### The spec
 
@@ -372,12 +372,12 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `steps` | | 1 to 8 step objects, in order (required) |
-| `title` | | Text at the left of the step band |
+| `title` | | Text at the left of the step band. Refused if a `redact` or `redact_re` needle matches it |
 | `theme` | `vscode-dark` | Theme of the band, the narration and the `snap`/`term` steps. `http` steps keep Burp's colours |
 | `transition` | `fade` | `fade`, `slide` or `none` between steps |
 | `speed` | `1` | Playback speed, 0.25 to 4: `2` plays everything twice as fast |
-| `lang` | `en` | `en` or `es`: language of the send chip (`Sending…` / `Enviando…`) |
-| `redact`, `redact_re` | | Literals and patterns hidden in every step and in the narration, on top of each step's own |
+| `lang` | `en` | `en` or `es`: language of the send chip (`Sending…` / `Enviando…`) and of default labels (`Step N` / `Paso N`) |
+| `redact`, `redact_re` | | Literals and patterns hidden in every rendered step (`http`, `term`, `snap`) and in the narration, on top of each step's own. They do not reach an `image` step's pixels: taker warns for each one (`spec redact does not apply to image step N; render it with --redact first`) |
 | `hold`, `last_hold` | `1.2`, `2.5` | Seconds a settled step stays on screen after its animation and narration, and on the last step (twice `hold` when only `hold` is given) |
 | `loop` | `0` | Times the GIF plays; `0` loops forever |
 
@@ -386,8 +386,9 @@ Every step takes these keys:
 | Key | Meaning |
 |-----|---------|
 | `kind` | `http`, `term`, `snap` or `image`. May be left out when a step has `request`/`response` (http) or a `.png` `file` (image) |
-| `label` | Name in the step band (default `Step N`) |
-| `say` | Narration: a string, or a list of beats. The first beat plays as the step starts; the second comes in with the next phase (with the response, for a sent request); later ones follow before the step settles. A beat wraps to at most 3 lines of the band; longer is refused with the advice to split it into beats |
+| `label` | Name in the step band (default `Step N`, counting circles) |
+| `labels` | Instead of `label`, for a sent `http` step: two names, such as `["Request", "Response"]`. The step takes two circles and the band moves to the second as the request crosses |
+| `say` | Narration: a string, or a list of beats. A beat is a string or `{"text": "...", "at": "<moment>"}` (see below). A beat wraps to at most 3 lines of the band; longer is refused with the advice to split it into beats |
 | `animate` | `auto` (default) or one of: `send`, `reveal`, `none` for `http`; `type`, `reveal`, `none` for `term`; `reveal`, `none` for `snap`; `none` for `image` |
 | `mark`, `mark_re`, `max_marks` | As `-m`, `--mark-re` and `--max-marks` |
 | `redact`, `redact_re`, `redact_keep` | As `--redact`, `--redact-re` and `--redact-keep`, for this step |
@@ -397,24 +398,40 @@ And the keys of their own command:
 
 | Kind | Keys | Same as |
 |------|------|---------|
-| `http` | `request`, `response` or `file` (a combined capture); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; left out, the chip shows only the status) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
+| `http` | `request`, `response` or `file` (a combined capture); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; left out, the chip shows only the status; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
 | `term` | `file` (a saved transcript), `title`, `chrome`, `shadow`, `wrap_width` | `taker term` |
 | `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line` | `taker <file> -n -c -H --lang ...` |
 | `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
 
-A step's settled frame is exactly the PNG its own command writes with the same keys; the tests compare them pixel for pixel.
+A step's settled frame is the PNG its own command writes with the same keys, before GIF quantization; the tests compare them pixel for pixel. That includes the render's own footer (`1 region redacted` under an `http` step), which stays so the frame and the PNG agree.
+
+#### Moments and beats
+
+Each step plays as a few moments, and a beat of narration starts with one:
+
+| Moment | When |
+|--------|------|
+| `request`, `response` | A two-pane `http` step: each pane as it comes in |
+| `send` | The request crossing to the server, under `Sending…` |
+| `reveal` | A step with one pane: `snap`, `term` with `animate: "reveal"`, a one-pane `http` |
+| `marks` | The marks popping (the last pane that has marks) |
+| `cmd:N` | A `term` step: the Nth `$ ` command starting to be typed (`output` for a session with no command) |
+| `show` | A step that plays no animation |
+| `hold` | The settled moment at the end of the step |
+
+A plain string beat starts at the next moment that opens a part of the step and has no beat yet: the request, the response, the first command, the reveal. Beats left over follow, each with a still pause of its own, before the step settles. A beat with `at` starts at that moment; one beat per moment, and a moment the step does not have is refused with the list of the ones it has. A beat stays up as long as it takes to type and read: when it needs longer than its moments last, the step waits; a beat about the request keeps the request on screen, marks up, until it is read, and only then is the request sent.
 
 #### How each kind plays
 
 | Kind | `auto` plays | Timing |
 |------|--------------|--------|
-| `http` with both panes | `send`: the request rows appear, the arrow crosses to the response under `Sending…` with a spinner, the chip turns into the status line, the response streams in, the marks pop | Request ≈ 0.85 s, send ≈ 1.1 s, response at most 1.7 s |
-| `http` with one pane | `reveal` | |
+| `http` with both panes | `send`: the request rows appear, the arrow crosses from the request's title bar to the response's under `Sending…` with a spinner, the chip turns into the status line, the response streams in, the marks pop. The arrow and the chip stay in the title bars, which hold only the pane titles | Request ≈ 0.85 s, send ≈ 1.1 s, response at most 1.7 s |
+| `http` with one pane | `reveal`; a response gets the status chip as it comes in | |
 | `term` | `type`: each `$ ` command is typed with a cursor and a pause for Enter, its output follows | At least 30 characters/s, a command in ≈ 1.5 s |
 | `snap` | `reveal`: rows appear top to bottom | |
 | `image` | `none` | |
 
-Narration is typed at about 45 characters per second, then held about 230 ms per word (at least 1.5 s); a step lasts as long as its animation or its narration, whichever is longer. Frames are written only when something changes, as transparent deltas on the previous frame.
+Narration is drawn at the size of the evidence's code, typed at about 45 characters per second, then held about 290 ms per word (at least 1.5 s); a step lasts as long as its animation or its narration, whichever is longer. Frames are written only when something changes, as transparent deltas on the previous frame.
 
 #### PNG mode
 
@@ -434,13 +451,14 @@ A GIF frame holds at most 256 colours, so each frame gets its own palette, built
 |------|-------|---------|-------------|
 | `--spec` | | | Play the steps a JSON spec describes; `-` reads stdin. Takes no images, `-s` or `--say` (exit 2) |
 | `--example-spec` | | | Print a complete example spec and exit |
+| `--spec-help` | | | Print every key a spec takes (top level and per kind), with types and defaults, and exit |
 | `--say` | | | PNG mode: narration of the next image, in order. More than images, or an empty one, is refused (exit 2) |
 | `--speed` | | `1` | Playback speed of a narrated flow (0.25 to 4). Overrides the spec's `speed` |
-| `--title` | | | Title at the left of the band of a narrated flow. Overrides the spec's `title` |
+| `--title` | | | Title at the left of the band of a narrated flow. Overrides the spec's `title`, and is refused the same way when a needle matches it |
 | `--step` | `-s` | `Step N` | PNG mode: label of the next step, in order; a comma is part of it. More labels than images, or an empty label, is refused (exit 2) |
 | `--output` | `-o` | `output.gif` | Output GIF path. It must end in `.gif` and must not name one of the inputs (exit 2) |
-| `--transition` | | `fade` | `fade` (320ms crossfade), `slide` (480ms; the next step pushes in from the right) or `none` (a cut). The band animates with the content |
-| `--hold` | | 2.5 | Seconds each step stays on screen (0.2 to 60). With `--spec`, seconds a step stays settled after its animation and narration (default 1.2; the last step 2.5) |
+| `--transition` | | `fade` | `fade` (280ms crossfade), `slide` (440ms; the next step pushes in from the right) or `none` (a cut). The band animates with the content |
+| `--hold` | | 2.5 | PNG mode: seconds each step stays on screen. With `--spec`: seconds a step stays settled after its animation and narration (default 1.2; the last step 2.5). 0.2 to 60 |
 | `--last-hold` | | 2× `--hold` | Seconds on the last step, where the effect is |
 | `--loop` | | 0 | Times the GIF plays; `0` loops forever. Looping forever, the last step hands back to the first with the same transition; a finite loop ends on the last step |
 | `--theme` | `-T` | `vscode-dark` | Colours of the step band (circles, connector, accent). Any theme, `burp` included: its orange matches a flow of HTTP captures |
@@ -448,7 +466,7 @@ A GIF frame holds at most 256 colours, so each frame gets its own palette, built
 | `--json` | | | Machine-readable report on stdout |
 | `--toon` | | | Same document in TOON |
 
-A flag typed on the command line wins over the same key in the spec.
+A flag typed on the command line wins over the same key in the spec. An error names where the value came from: the spec's key (`hold: must be 0.2 to 60 seconds, got 99`, `theme: unknown "nope" (valid: ...)`) or the flag (`--hold: ...`).
 
 The GIF is written like a PNG: through a temporary file renamed into place, with the permissions a new file in that directory gets. It carries the same provenance in a GIF comment block, one `key=value` per line: `taker:version`, `taker:generated`, `taker:mode` (`flow`), `taker:command`, and one `taker:sha256:stepN` per input image, or, for a spec, `taker:sha256:spec` and one `taker:sha256:stepN:<input>` per file a step read (`request`, `response`, `transcript`, `source`, `image`). Those sums follow [Reproducing a sha256](#reproducing-a-sha256). Past 10 MB taker warns, because a GIF that size is hard to attach to a report; `--transition none` and fewer or narrower steps make it lighter. A canvas past 32000px on either side is refused (exit 4).
 
@@ -629,14 +647,14 @@ The keys always come in this order, in JSON and in TOON. A key marked
 | Key | Meaning |
 | --- | --- |
 | `tool`, `version`, `mode`, `ok`, `exit` | Always present. `mode` is `snap`, `http`, `exec`, `term` or `flow`. `exit` is the exit code below |
-| `output`, `bytes`, `width`, `height` | The PNG (or GIF) as written, read back off disk. Omitted on a failure and on `--dry-run`, except `taker flow` reports `bytes`, `width` and `height` on `--dry-run`: the GIF is built, only not written |
+| `output`, `bytes`, `width`, `height` | The PNG (or GIF) as written, read back off disk. Omitted on a failure and on `--dry-run`, except `taker flow` reports `output` (where it would write), `bytes`, `width` and `height` on `--dry-run`: the GIF is built, only not written |
 | `output_sha256`, `frames`, `duration_ms`, `transition` | `taker flow` only: the GIF file's SHA-256 (omitted on `--dry-run`), its frame count, one pass in milliseconds, and `fade`, `slide` or `none` |
 | `command`, `generated` | The invocation and its UTC time |
 | `dry_run` | `true` on `--dry-run`; omitted otherwise |
 | `source` | Where the bytes came from: `kind` (`file`, `git`, `stdin`, `http`, `exec`, `transcript`), `path`, and `rev` — the short commit — for `--git` |
 | `crop` | The extent the image shows (`snap`, `exec`, `term`) |
 | `panels` | `taker http` only: one crop per pane, `request` and `response`. A pane that was not given is omitted |
-| `steps` | `taker flow` only: one row per step, `path`, `label`, `sha256` (of the PNG file, or of the step's first input), `width`, `height`, `taker_mode`, `taker_version` and `redactions` (`null` for a PNG that does not record them). A narrated flow adds `kind`, `animate`, `sources` (`name`, `path`, `sha256` per input), `narration` (scrubbed), `marks`, `start_ms`, `duration_ms` and `phases` (`name`, `start_ms`, `end_ms`, and the `beat` that starts there, `-1` for none) |
+| `steps` | `taker flow` only: one row per step, `path`, `label`, `sha256` (of the PNG file, or of the step's first input), `width`, `height`, `taker_mode`, `taker_version` and `redactions` (`null` for a PNG that does not record them). A narrated flow adds `labels` (a step with two circles), `kind`, `animate`, `sources` (`name`, `path`, `sha256` per input), `narration` (scrubbed), `marks`, `start_ms` (always, `0` for the first step), `duration_ms` and `phases` (`name`, `start_ms`, `end_ms`, and the `beat` that starts there, `-1` for none) |
 | `sha256` | One `{name, sum}` per input: `source`, `request`, `response` or `transcript`; `step1`, `step2`... for `taker flow`, or `spec` and `step1:request`, `step2:transcript`... for a spec |
 | `redactions` | Always present: the black boxes the footnote declares. For `taker flow`, the sum over the steps that record a count |
 | `marks` | One row per `--mark`/`--mark-re`: `needle`, `matches`, `lines`, `kept`, `dropped`, `shown` |

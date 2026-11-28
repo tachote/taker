@@ -46,11 +46,14 @@ type flowSpec struct {
 }
 
 type specStep struct {
-	at    string // "steps[2]", for messages
-	Kind  string
-	Label string
-	Say   []string
-	Anim  string
+	at        string // "steps[2]", for messages
+	Kind      string
+	Label     string   // the first stage's label
+	Labels    []string // one per stage: two for a sent request whose response is its own stage
+	Say       []string
+	SayAt     []string // the moment each beat starts at; "" plays it in order
+	labelsKey bool     // the labels came as "labels", not "label"
+	Anim      string
 
 	File, Request, Response string
 	Mark, MarkRe            []string
@@ -85,7 +88,7 @@ func usageAt(at, format string, args ...any) error {
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
 		"hold", "last_hold", "loop", "steps"}
-	specCommonKeys = []string{"kind", "label", "say", "animate", "caption", "mark", "mark_re",
+	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
 		"max_marks", "redact", "redact_re", "redact_keep"}
 	specKindKeys = map[string][]string{
 		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line"},
@@ -126,7 +129,8 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 	sp.Title = g.str("title")
 	sp.Theme = g.str("theme")
 	sp.Transition = g.str("transition")
-	sp.Lang = strings.ToLower(g.str("lang"))
+	rawLang := g.str("lang")
+	sp.Lang = strings.ToLower(rawLang)
 	if v, ok := top["speed"]; ok {
 		sp.Speed = g.float("speed", v)
 	}
@@ -145,7 +149,7 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 		return nil, g.err
 	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
-		return nil, usageAt("lang", "must be \"en\" or \"es\", got %q", sp.Lang)
+		return nil, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang)
 	}
 	if !(sp.Speed >= 0.25 && sp.Speed <= 4) {
 		return nil, usageAt("speed", "must be 0.25 to 4, got %g", sp.Speed)
@@ -171,6 +175,21 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 		}
 		sp.Steps = append(sp.Steps, st)
 	}
+	// A step without a label takes the stage number it starts at, in the
+	// spec's language.
+	word := map[string]string{"en": "Step", "es": "Paso"}[sp.Lang]
+	stage := 0
+	for i := range sp.Steps {
+		st := &sp.Steps[i]
+		if len(st.Labels) == 0 {
+			st.Labels = []string{word + " " + strconv.Itoa(stage+1)}
+		}
+		st.Label = st.Labels[0]
+		stage += len(st.Labels)
+	}
+	if stage > render.MaxFlowSteps {
+		return nil, usageAt("steps", "the band holds at most %d stages, the steps' labels make %d", render.MaxFlowSteps, stage)
+	}
 	return sp, nil
 }
 
@@ -186,7 +205,8 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	}
 	g := getter{obj: obj, at: at}
 	st := specStep{at: at, ElapsedMS: -1}
-	st.Kind = strings.ToLower(g.str("kind"))
+	rawKind := g.str("kind")
+	st.Kind = strings.ToLower(rawKind)
 	if g.err != nil {
 		return st, g.err
 	}
@@ -196,16 +216,19 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	if st.Kind == "" {
 		st.Kind = inferKind(obj)
 		if st.Kind == "" {
+			if _, ok := obj["file"]; ok {
+				return st, usageAt(at, "give \"kind\": http, term, snap or image; a combined HTTP capture (Burp \"Save item\") in \"file\" takes \"kind\": \"http\"")
+			}
 			return st, usageAt(at, "give \"kind\": http, term, snap or image")
 		}
 	}
 	keys, ok := specKindKeys[st.Kind]
 	if !ok {
-		return st, usageAt(at+".kind", "must be http, term, snap or image, got %q", st.Kind)
+		return st, usageAt(at+".kind", "must be http, term, snap or image, got %q", rawKind)
 	}
 	allowed := slices.Concat(specCommonKeys, keys)
 	if st.Kind == "image" {
-		allowed = []string{"kind", "label", "say", "animate", "file"}
+		allowed = []string{"kind", "label", "labels", "say", "animate", "file"}
 	}
 	if err := checkKeys(at, obj, allowed); err != nil {
 		var se *specErr
@@ -220,15 +243,37 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 		}
 		return st, err
 	}
-	st.Label = g.str("label")
-	if st.Label == "" {
-		st.Label = "Step " + strconv.Itoa(i+1)
+	_, hasLabel := obj["label"]
+	_, hasLabels := obj["labels"]
+	if hasLabel && hasLabels {
+		return st, usageAt(at, "give \"label\" or \"labels\", not both")
 	}
-	if strings.ContainsFunc(st.Label, unicode.IsControl) {
-		return st, usageAt(at+".label", "holds a control character; the band draws one line")
+	if hasLabels {
+		st.labelsKey = true
+		st.Labels = g.strs("labels")
+		if g.err == nil && len(st.Labels) > 2 {
+			return st, usageAt(at+".labels", "takes one label per stage, at most 2 (the request and its response), got %d", len(st.Labels))
+		}
+	} else if l := g.str("label"); l != "" {
+		st.Labels = []string{l}
 	}
-	st.Say = g.strs("say")
-	st.Anim = strings.ToLower(g.str("animate"))
+	for j, l := range st.Labels {
+		where := at + ".label"
+		if hasLabels {
+			where = fmt.Sprintf("%s.labels[%d]", at, j)
+		}
+		if strings.ContainsFunc(l, func(r rune) bool { return unicode.IsControl(r) || r == render.RedactRune }) {
+			return st, usageAt(where, "holds a control or private-use character; the band draws one line")
+		}
+	}
+	st.Say, st.SayAt = g.says("say")
+	for j, a := range st.SayAt {
+		if a != "" && slices.Index(st.SayAt, a) < j {
+			return st, usageAt(fmt.Sprintf("%s.say[%d].at", at, j), "say[%d] already starts at this moment; one beat per moment", slices.Index(st.SayAt, a))
+		}
+	}
+	rawAnim := g.str("animate")
+	st.Anim = strings.ToLower(rawAnim)
 	st.File, st.Request, st.Response = g.str("file"), g.str("request"), g.str("response")
 	st.Mark, st.MarkRe = g.strs("mark"), g.strs("mark_re")
 	st.Redact, st.RedactRe = g.strs("redact"), g.strs("redact_re")
@@ -256,7 +301,13 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	}
 	if !slices.Contains(specAnimations[st.Kind], st.Anim) {
 		return st, usageAt(at+".animate", "a %s step plays %s, got %q", st.Kind,
-			strings.Join(specAnimations[st.Kind], ", "), st.Anim)
+			strings.Join(specAnimations[st.Kind], ", "), rawAnim)
+	}
+	if len(st.Labels) == 2 {
+		both := st.File != "" || (st.Request != "" && st.Response != "")
+		if st.Kind != "http" || !both || (st.Anim != "auto" && st.Anim != "send") {
+			return st, usageAt(at+".labels", "two labels name a sent request and its response: an http step with both panes that plays \"send\"")
+		}
 	}
 	for j, b := range st.Say {
 		where := fmt.Sprintf("%s.say[%d]", at, j)
@@ -264,6 +315,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			if _, isStr := obj["say"].(string); isStr {
 				where = at + ".say"
 			}
+		}
+		if st.SayAt[j] != "" {
+			where = fmt.Sprintf("%s.say[%d]", at, j)
 		}
 		if strings.TrimSpace(b) == "" {
 			return st, usageAt(where, "is empty")
@@ -480,6 +534,61 @@ func (g *getter) strs(k string) []string {
 	return nil
 }
 
+// sayAtRe is the moment a beat may name: a phase of the step, or the Nth
+// command of a transcript.
+var sayAtRe = regexp.MustCompile(`^(request|send|response|reveal|marks|show|hold|cmd:[1-9][0-9]*)$`)
+
+// says takes narration: a string, or a list whose items are strings (played
+// in order) or {"text": ..., "at": ...} objects tied to a moment.
+func (g *getter) says(k string) (texts, ats []string) {
+	v, ok := g.obj[k]
+	if !ok || v == nil {
+		return nil, nil
+	}
+	if t, ok := v.(string); ok {
+		if t == "" {
+			g.fail(k, "is empty")
+		}
+		return []string{t}, []string{""}
+	}
+	list, ok := v.([]any)
+	if !ok {
+		g.fail(k, "must be a string or a list of beats, got %s", jsonKind(v))
+		return nil, nil
+	}
+	for i, e := range list {
+		item := fmt.Sprintf("%s[%d]", k, i)
+		switch t := e.(type) {
+		case string:
+			texts, ats = append(texts, t), append(ats, "")
+		case map[string]any:
+			if err := checkKeys(g.path(item), t, []string{"text", "at"}); err != nil && g.err == nil {
+				g.err = err
+				return nil, nil
+			}
+			text, _ := t["text"].(string)
+			at, isStr := t["at"].(string)
+			if _, ok := t["text"].(string); !ok {
+				g.fail(item+".text", "must be a string, got %s", jsonKind(t["text"]))
+				return nil, nil
+			}
+			if _, given := t["at"]; given && !isStr {
+				g.fail(item+".at", "must be a string, got %s", jsonKind(t["at"]))
+				return nil, nil
+			}
+			if at != "" && !sayAtRe.MatchString(at) {
+				g.fail(item+".at", "must be request, send, response, reveal, marks, show, hold or cmd:N (the Nth \"$ \" command)")
+				return nil, nil
+			}
+			texts, ats = append(texts, text), append(ats, at)
+		default:
+			g.fail(item, "must be a string or {\"text\": ..., \"at\": ...}, got %s", jsonKind(e))
+			return nil, nil
+		}
+	}
+	return texts, ats
+}
+
 func (g *getter) int(k string) int {
 	v, ok := g.obj[k]
 	if !ok || v == nil {
@@ -627,21 +736,26 @@ const exampleSpec = `{
   "theme": "vscode-dark",
   "transition": "fade",
   "lang": "en",
+  "speed": 1,
+  "hold": 1.2,
+  "last_hold": 3,
+  "loop": 0,
   "redact": ["sk_live_4xT9mK2pQrN8vW1"],
   "redact_re": ["eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+"],
   "steps": [
     {
-      "label": "Request",
+      "labels": ["Request", "Response"],
       "kind": "http",
       "request": "request.http",
       "response": "response.http",
       "hr": "7",
       "mark": ["\"scope\": \"read:users write:admin\""],
+      "redact_keep": 8,
       "animate": "send",
       "elapsed_ms": 143,
       "say": [
         "The web client asks for a token with its own client secret.",
-        "The server answers with a token that carries write:admin."
+        {"text": "The server answers with a token that carries write:admin.", "at": "marks"}
       ]
     },
     {
@@ -658,10 +772,92 @@ const exampleSpec = `{
       "kind": "term",
       "file": "session.txt",
       "mark": ["\"role\": \"admin\""],
-      "say": "With that token, any client lists every admin account."
+      "say": [
+        {"text": "With that token, any client lists every admin account.", "at": "cmd:1"}
+      ]
     }
   ]
 }
+`
+
+// specHelp is what `taker flow --spec-help` prints: every key a spec takes.
+// TestFlowSpecHelpNamesEveryKey keeps it in step with the parser.
+const specHelp = `taker flow --spec FILE: the keys a spec takes. Paths start at the spec's directory.
+
+Top level
+  key         type              default        what it does
+  steps       list of objects   (required)     the steps, in order: 1 to 8 band stages in all
+  title       string            none           title at the left of the band (refused if a needle matches it)
+  theme       string            vscode-dark    colour theme of the band and of snap/term steps
+  transition  string            fade           fade (280 ms), slide (440 ms) or none, between steps
+  lang        string            en             en or es: default labels (Step N / Paso N) and the chip's words
+  speed       number            1              playback speed, 0.25 to 4
+  hold        number            1.2            seconds a step stays settled after its animation and narration
+                                               (0.2 to 60)
+  last_hold   number            2.5            the same for the last step (0.2 to 120; twice hold when hold
+                                               is given)
+  loop        integer           0              times the GIF plays; 0 loops forever
+  redact      list of strings   none           literals boxed in every rendered step and in all narration
+  redact_re   list of strings   none           regular expressions, the same way
+
+Every step
+  kind        string            inferred       http, term, snap or image (http when request/response is given,
+                                               image for a .png file; a combined capture in file needs "http")
+  label       string            Step N         the step's circle in the band
+  labels      list of strings   none           instead of label: two names for a sent request and its response;
+                                               the band moves to the second as the request crosses
+  say         string or list    none           narration: one beat per moment. A list item is a string or
+                                               {"text": "...", "at": MOMENT}
+  animate     string            auto           how the step plays (see the kinds below)
+  caption     string            none           caption under the image (not on image steps)
+  mark        list of strings   none           literals to mark (not on image steps)
+  mark_re     list of strings   none           regular expressions to mark
+  max_marks   integer           0 (all)        most matches kept per mark literal
+  redact      list of strings   none           this step's own literals, added to the spec's
+  redact_re   list of strings   none           this step's own patterns
+  redact_keep integer           0              characters of each redacted value left readable in the image;
+                                               narration boxes the whole value
+
+http
+  request     path              none           the raw request
+  response    path              none           the raw response
+  file        path              none           a combined capture (Burp "Save item") instead of the two
+  hr, hs      string            none           lines to highlight in the request / response ("7", "3-5")
+  nr, ns      string            none           line ranges to keep in the request / response
+  context     integer           0              lines of context around marks
+  wrap_width  integer           0              wrap long lines at this many columns
+  elapsed_ms  integer           none           added to the status chip ("200 OK · 143 ms")
+  animate     auto | send | reveal | none      auto sends when both panes are there
+
+term
+  file        path              (required)     a saved session; "$ " lines are commands, typed on screen
+  title, chrome, shadow, wrap_width            as taker term
+  animate     auto | type | reveal | none
+
+snap
+  file        path              (required)     the source file
+  lines, first_line, context, hl, lang, title, chrome, shadow, wrap_width   as taker snap
+  animate     auto | reveal | none
+
+image
+  file        path              (required)     a finished PNG, shown as it is: no redact, mark or caption
+                                               (render it with --redact first); takes kind, label, labels,
+                                               say and animate (auto | none)
+
+Moments (the "at" of a beat)
+  request, response         the panes of a two-pane http step, as each comes in
+  send                      the request crossing to the server
+  reveal                    a step with one pane: snap, term or http with animate "reveal"
+  marks                     when the marks pop (the last pane that has marks)
+  cmd:N                     a term step: when the Nth "$ " command starts to be typed
+  output                    a term step with no "$ " command
+  show                      a step that plays no animation
+  hold                      the settled moment at the end of the step
+  A plain string beat starts at the next moment that opens a step's part and has no beat yet: the
+  request, the response, the first command, the reveal. Beats left over follow, each with its own
+  pause. Every beat stays up at least 1.5 s, or 290 ms per word, plus the time to type it.
+
+Never: exec, command, cmd, run, sh or shell. A spec does not run commands.
 `
 
 // specFlagGiven says whether a flag was typed on the command line, so a

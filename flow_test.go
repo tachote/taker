@@ -347,8 +347,9 @@ func TestFlowDryRunWritesNothing(t *testing.T) {
 	if !rep.DryRun || !rep.OK || rep.Bytes == 0 || rep.Frames == 0 || rep.DurationMS == 0 || rep.Width == 0 {
 		t.Errorf("dry-run report = %+v", rep)
 	}
-	if rep.OutputSHA256 != "" || rep.Output != "" {
-		t.Errorf("dry run reports a file: output %q sha %q", rep.Output, rep.OutputSHA256)
+	// It says where it would write, but hashes nothing: there is no file.
+	if rep.OutputSHA256 != "" || rep.Output != "poc.gif" {
+		t.Errorf("dry run: output %q sha %q", rep.Output, rep.OutputSHA256)
 	}
 	if !slices.Contains(rep.Help, "rerun without --dry-run to write the GIF") {
 		t.Errorf("help = %v", rep.Help)

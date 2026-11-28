@@ -37,7 +37,9 @@ const (
 	flowPadX    = paddingX
 
 	// Timing. A browser clamps a GIF delay under 2cs to 10cs, so every frame
-	// is kept at 20ms or longer; 40ms (25fps) is the transition cadence.
+	// is kept at 20ms or longer; 40ms (25fps) is the transition cadence. A
+	// transition plays the frames between its two ends, frames-1 of them at
+	// ms/frames each: the fade lasts 7×40 = 280ms, the slide 11×40 = 440ms.
 	flowFadeFrames  = 8
 	flowFadeMS      = 320
 	flowSlideFrames = 12

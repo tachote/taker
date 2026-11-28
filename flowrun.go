@@ -76,36 +76,54 @@ func storyOptions(cmd *FlowCmd, rep *reporter, sp *flowSpec, argv []string) (*fl
 			}
 		}
 	}
+	// An error names where the value came from: the spec's key, or the
+	// flag that overrode it.
+	from := func(key string, flags ...string) string {
+		if sp == nil || specFlagGiven(argv, flags...) {
+			return flags[len(flags)-1]
+		}
+		return key
+	}
 	if strings.ContainsFunc(o.title, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return nil, rep.fail(exitUsage, kindUsage, "the title holds a control character; the band draws one line")
+		return nil, rep.fail(exitUsage, kindUsage, "%s: holds a control character; the band draws one line", from("title", "--title"))
 	}
 	o.transition = render.Transition(strings.ToLower(trName))
 	if o.transition != render.TransitionFade && o.transition != render.TransitionSlide && o.transition != render.TransitionNone {
-		return nil, rep.fail(exitUsage, kindUsage, "transition must be fade, slide or none, got %q", trName)
+		return nil, rep.fail(exitUsage, kindUsage, "%s: must be fade, slide or none, got %q", from("transition", "--transition"), trName)
 	}
 	if !(hold >= flowMinHold && hold <= flowMaxHold) {
-		return nil, rep.fail(exitUsage, kindUsage, "hold must be %g to %g seconds, got %g", flowMinHold, flowMaxHold, hold)
+		return nil, rep.fail(exitUsage, kindUsage, "%s: must be %g to %g seconds, got %g", from("hold", "--hold"), flowMinHold, flowMaxHold, hold)
 	}
 	if lastHold == 0 {
 		lastHold = 2 * hold
 	} else if !(lastHold >= flowMinHold && lastHold <= 2*flowMaxHold) {
-		return nil, rep.fail(exitUsage, kindUsage, "last hold must be %g to %g seconds, got %g", flowMinHold, 2*flowMaxHold, lastHold)
+		return nil, rep.fail(exitUsage, kindUsage, "%s: must be %g to %g seconds, got %g", from("last_hold", "--last-hold"), flowMinHold, 2*flowMaxHold, lastHold)
 	}
 	if o.loop < 0 || o.loop > flowMaxLoop {
-		return nil, rep.fail(exitUsage, kindUsage, "loop must be 0 (forever) to %d, got %d", flowMaxLoop, o.loop)
+		return nil, rep.fail(exitUsage, kindUsage, "%s: must be 0 (forever) to %d, got %d", from("loop", "--loop"), flowMaxLoop, o.loop)
 	}
 	if !(o.speed >= 0.25 && o.speed <= 4) {
-		return nil, rep.fail(exitUsage, kindUsage, "speed must be 0.25 to 4, got %g", o.speed)
+		return nil, rep.fail(exitUsage, kindUsage, "%s: must be 0.25 to 4, got %g", from("speed", "--speed"), o.speed)
 	}
 	theme, ok := render.Themes[strings.ToLower(o.themeName)]
 	if !ok {
 		themeHelp(rep)
-		return nil, rep.fail(exitUsage, kindUsage, "unknown theme %q", o.themeName)
+		return nil, rep.fail(exitUsage, kindUsage, "%s: unknown %q (valid: %s)", from("theme", "-T", "--theme"), o.themeName, strings.Join(themeNames(), ", "))
 	}
 	o.theme = theme
 	o.holdMS = int(math.Round(hold * 1000))
 	o.lastHoldMS = int(math.Round(lastHold * 1000))
 	return o, 0
+}
+
+// themeNames is every theme name, sorted.
+func themeNames() []string {
+	var names []string
+	for n := range render.Themes {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // readSpec reads a spec file, or stdin for "-". Relative paths in it start
@@ -134,7 +152,14 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	}
 	// The needles first: from here on no message carries them, the spec's
 	// own errors included.
+	// Each literal also as the images match it, normalized: a needle typed
+	// with a ZWSP or a decomposed accent hides the plain value too.
 	lits, pats := specNeedles(data)
+	for _, l := range lits {
+		if n := normalizeNeedle(l); n != l && n != "" {
+			lits = append(lits, n)
+		}
+	}
 	rep.setSecretsAll(slices.Concat(lits, pats), lits)
 	var res []*regexp.Regexp
 	for _, p := range pats {
@@ -144,6 +169,10 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	}
 	rep.secretRes = res
 	rep.scrubSecrets()
+	// What the band draws goes through the images' own normalization
+	// before it is matched: a ZWSP or a soft hyphen inside a secret no
+	// longer splits it, and an accent matches however it was typed.
+	norm := narrationNormalizer(lits, res)
 
 	sp, err := parseFlowSpec(data, dir)
 	if err == nil {
@@ -166,6 +195,32 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	opts, code := storyOptions(cmd, rep, sp, argv)
 	if opts == nil {
 		return code
+	}
+	// The title and the labels are drawn as typed, in the band, where no
+	// box can go: one that holds a needle is refused, and its value is not
+	// echoed.
+	hides := func(s string) bool { return rep.scrubTo(s, "\x00") != s }
+	opts.title = norm(opts.title)
+	if hides(opts.title) {
+		at := "title"
+		if specFlagGiven(argv, "--title") {
+			at = "--title"
+		}
+		return rep.fail(exitUsage, kindUsage, "%s: holds a value that redact or redact_re hides; the band cannot box it, so reword it", at)
+	}
+	for i := range sp.Steps {
+		st := &sp.Steps[i]
+		for j := range st.Labels {
+			st.Labels[j] = norm(st.Labels[j])
+			if hides(st.Labels[j]) {
+				at := st.at + ".label"
+				if st.labelsKey {
+					at = fmt.Sprintf("%s.labels[%d]", st.at, j)
+				}
+				return rep.fail(exitUsage, kindUsage, "%s: holds a value that redact or redact_re hides; the band cannot box it, so reword it", at)
+			}
+		}
+		st.Label = st.Labels[0]
 	}
 	// The spec is hashed with its needles masked, like every input: the
 	// raw hash would let anyone holding the GIF test guesses at them.
@@ -201,8 +256,9 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			return code
 		}
 		for _, b := range st.Say {
-			ss.Beats = append(ss.Beats, scrub(b))
+			ss.Beats = append(ss.Beats, scrub(norm(b)))
 		}
+		ss.BeatAt = st.SayAt
 		for _, b := range ss.Beats {
 			fs.Narration = append(fs.Narration, reportNarration(b))
 		}
@@ -227,11 +283,24 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	rep.rep.Redactions = total
 	return playStory(cmd, rep, opts, steps, reports, func(i, j int) string {
 		at := sp.Steps[i].at + ".say"
-		if len(sp.Steps[i].Say) > 1 {
+		if len(sp.Steps[i].Say) > 1 || sp.Steps[i].SayAt[j] != "" {
 			at += "[" + strconv.Itoa(j) + "]"
 		}
 		return at
 	})
+}
+
+// narrationNormalizer is normalizeInput for text taker draws itself: ANSI
+// codes stripped, invisible and format characters deleted, accents composed
+// unless that would split a needle. It warns about nothing: the text is
+// the spec's own, not evidence.
+func narrationNormalizer(lits []string, res []*regexp.Regexp) func(string) string {
+	g := newNeedleGuard(8, lits, res)
+	return func(s string) string {
+		b, _ := stripANSI([]byte(s))
+		out, _ := normalizeZeroWidth(b, g)
+		return string(out)
+	}
 }
 
 // flowOutputOK checks -o: a GIF, and none of the inputs.
@@ -271,6 +340,9 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	redactRe := slices.Concat(sp.RedactRe, st.RedactRe)
 	ss := &render.StoryStep{Label: st.Label, ElapsedMS: st.ElapsedMS, Lang: o.lang}
 	fs := FlowStep{Label: st.Label, Kind: st.Kind}
+	if len(st.Labels) > 1 {
+		ss.Labels, fs.Labels = st.Labels, st.Labels
+	}
 	paths := map[string]string{}
 	fail := func() (*render.StoryStep, FlowStep, int) {
 		forwardWarnings(rep, sub, st.at, seen)
@@ -354,6 +426,12 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 			forwardWarnings(rep, sub, st.at, seen)
 			return nil, fs, rep.fail(exitUsage, kindUsage, "%s.animate: \"send\" needs a request and a response; the capture holds one", st.at)
 		}
+		if len(st.Labels) == 2 && !both {
+			forwardWarnings(rep, sub, st.at, seen)
+			return nil, fs, rep.fail(exitUsage, kindUsage, "%s.labels: two labels name a request and its response; the capture holds one", st.at)
+		}
+		// The status chip comes with the response, sent on screen or not.
+		ss.StatusChip = b.cfg.Response != ""
 		// The chip says what the image says: nothing, if the status line
 		// is redacted there.
 		if s := statusOf(b.cfg.Response); s != "" && rep.scrub(s) == s && sub.scrub(s) == s {
@@ -409,6 +487,15 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if err != nil {
 			return nil, fs, rep.fail(exitInput, kindInput, "%s.file: %v", st.at, err)
 		}
+		// A PNG is shown as it is: the spec's needles never reach its
+		// pixels. Say so, and say what the PNG records of its own.
+		if len(sp.Redact)+len(sp.RedactRe) > 0 {
+			rec := "it records no redactions of its own"
+			if r, err := strconv.Atoi(in.meta["taker:redactions"]); err == nil && r > 0 {
+				rec = fmt.Sprintf("it records %d redaction(s) of its own", r)
+			}
+			rep.warn("spec redact does not apply to image step %d (%s); render it with --redact first", i+1, rec)
+		}
 		final = toNRGBA(in.img)
 		ss.Final, ss.Animate = final, render.AnimNone
 		fs.Path, fs.SHA256 = in.path, sha256Hex(in.data)
@@ -421,6 +508,9 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	}
 	if st.Anim == "none" || ss.NoMarks == nil || ss.Blank == nil {
 		ss.Animate = render.AnimNone
+	}
+	if st.ElapsedMS >= 0 && (ss.Animate == render.AnimNone || !ss.StatusChip) {
+		rep.warn("%s.elapsed_ms: no status chip shows it (the step has no response, or plays none)", st.at)
 	}
 	if ss.Animate != render.AnimNone {
 		ss.Geo = geo
@@ -524,12 +614,16 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
 	})
+	if be := (*render.BeatError)(nil); errors.As(err, &be) {
+		return rep.fail(exitUsage, kindUsage, "%s.at: no moment %q in this step (it has %s)", beatAt(be.Step, be.Beat), be.At, strings.Join(be.Moments, ", "))
+	}
 	if err != nil {
 		return rep.fail(exitFail, kindOutput, "render flow: %v", err)
 	}
 	for i := range reports {
 		t := g.Steps[i]
-		reports[i].StartMS, reports[i].DurationMS = t.StartMS, t.EndMS-t.StartMS
+		start := t.StartMS
+		reports[i].StartMS, reports[i].DurationMS = &start, t.EndMS-t.StartMS
 		for _, p := range t.Phases {
 			reports[i].Phases = append(reports[i].Phases, PhaseReport{Name: p.Name, StartMS: p.StartMS, EndMS: p.EndMS, Beat: p.Beat})
 		}
@@ -549,6 +643,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	}
 	if cmd.DryRun {
 		rep.rep.Bytes = int64(len(data))
+		rep.rep.Output = cmd.Output
 		return rep.doneDrySize(g.Width, g.Height)
 	}
 	err = writeOutput(cmd.Output, ".gif", rep, func() ([]byte, error) { return data, nil })

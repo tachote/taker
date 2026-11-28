@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -229,12 +230,14 @@ func TestStoryTiming(t *testing.T) {
 		for _, p := range g1.Steps[0].Phases {
 			names = append(names, p.Name)
 		}
-		if strings.Join(names, ",") != "request,send,response,hold" {
+		if got := strings.Join(names, ","); got != "request,send,response,hold" && got != "request,marks,send,response,marks,hold" && got != "request,send,response,marks,hold" {
 			t.Errorf("send phases = %v", names)
 		}
 		// The second beat comes in with the response.
-		if g1.Steps[0].Phases[2].Beat != 1 {
-			t.Errorf("beat 2 is not at the response")
+		for _, p := range g1.Steps[0].Phases {
+			if p.Name == "response" && p.Beat != 1 {
+				t.Errorf("beat 2 is not at the response")
+			}
 		}
 	}
 	d1, d2 := g1.Steps[2].EndMS, g2.Steps[2].EndMS
@@ -289,4 +292,83 @@ func mustTheme(t *testing.T, name string) *Theme {
 		t.Fatalf("no theme %s", name)
 	}
 	return th
+}
+
+func phaseNames(st StepTiming) string {
+	var names []string
+	for _, p := range st.Phases {
+		names = append(names, fmt.Sprintf("%s/%d", p.Name, p.Beat))
+	}
+	return strings.Join(names, ",")
+}
+
+// A beat tied to a moment starts there; the others keep their order; a
+// command is a moment of its own; a moment the step lacks is an error.
+func TestStoryBeatAt(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Beats = []string{"One.", "Two.", "Three."}
+	steps[0].BeatAt = []string{"send", "", "hold"}
+	steps[2].Beats = []string{"First command.", "Second command."}
+	steps[2].BeatAt = []string{"", "cmd:2"}
+	g, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 1000, LastHoldMS: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := phaseNames(g.Steps[0])
+	if !strings.Contains(got, "request/1") || !strings.Contains(got, "send/0") || !strings.HasSuffix(got, "hold/2") {
+		t.Errorf("http phases = %s", got)
+	}
+	if got := phaseNames(g.Steps[2]); !strings.HasPrefix(got, "cmd:1/0,cmd:2/1") {
+		t.Errorf("term phases = %s", got)
+	}
+	for _, at := range []string{"cmd:3", "request"} {
+		steps := storySteps(t)
+		steps[2].BeatAt = []string{at}
+		_, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+		var be *BeatError
+		if !errors.As(err, &be) || be.Step != 2 || be.Beat != 0 || !strings.Contains(err.Error(), "cmd:1, cmd:2") {
+			t.Errorf("at %q: err = %v", at, err)
+		}
+	}
+}
+
+// A step with two labels takes two circles of the band, and the band moves
+// to the second as the request crosses; the next step starts after both.
+func TestStoryStages(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	var bandK []int8
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 300, LastHoldMS: 300}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(s.stage) != "[0 2 3]" {
+		t.Fatalf("stages = %v", s.stage)
+	}
+	for _, ph := range s.steps[0].phases {
+		bandK = append(bandK, ph.motion(ph.anim).bandK)
+	}
+	if bandK[0] != 0 || bandK[len(bandK)-1] != arrowSteps {
+		t.Errorf("band progress by phase = %v", bandK)
+	}
+	steps[1].Labels = []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	if _, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1}); err == nil {
+		t.Errorf("too many stages: no error")
+	}
+}
+
+// A response shown alone has a pane for the status chip; a request alone
+// does not.
+func TestStoryStatusChipAlone(t *testing.T) {
+	steps := storySteps(t)
+	ss := &storyStep{StoryStep: steps[0]}
+	ss.Geo = &Geometry{Panels: ss.Geo.Panels[1:]}
+	if ss.responsePanel() != 0 {
+		t.Fatalf("response panel = %d", ss.responsePanel())
+	}
+	ss.Geo.Panels = []PanelGeom{{Name: "Request", TitleBand: image.Rect(0, 0, 9, 9)}}
+	if ss.responsePanel() != -1 {
+		t.Errorf("a request alone has a chip")
+	}
 }

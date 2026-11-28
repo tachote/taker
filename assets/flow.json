@@ -1,9 +1,10 @@
 {
   "title": "Secreto de cliente → API de administración",
   "lang": "es",
+  "redact_re": ["eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+"],
   "steps": [
     {
-      "label": "Petición",
+      "labels": ["Petición", "Respuesta"],
       "kind": "http",
       "request": "request.http",
       "response": "response.http",
@@ -16,7 +17,7 @@
       "elapsed_ms": 143,
       "say": [
         "La app web pide un token con su secreto de cliente, sk_live_4xT9mK2pQrN8vW1.",
-        "El servidor responde con un token Bearer que trae el alcance write:admin."
+        {"text": "El servidor responde con un token Bearer que trae el alcance write:admin.", "at": "marks"}
       ]
     },
     {
@@ -25,7 +26,9 @@
       "file": "session.txt",
       "mark": ["\"role\": \"admin\""],
       "wrap_width": 90,
-      "say": "Con ese token, cualquier cliente lista todas las cuentas de administración."
+      "say": [
+        {"text": "Con ese token, cualquier cliente lista todas las cuentas de administración.", "at": "cmd:1"}
+      ]
     }
   ]
 }

@@ -26,12 +26,13 @@ type FlowCmd struct {
 	Step       []string `short:"s" name:"step" sep:"none" help:"Label of the next step, in order; repeat -s per step (default: Step N)."`
 	Output     string   `short:"o" default:"output.gif" help:"Output GIF file path."`
 	Transition string   `name:"transition" default:"fade" help:"How one step gives way to the next: fade, slide or none."`
-	Hold       float64  `name:"hold" default:"2.5" help:"Seconds each step stays on screen (0.2 to 60)."`
+	Hold       float64  `name:"hold" default:"2.5" help:"PNG steps: seconds each stays on screen (default 2.5). With --spec: seconds a step stays settled after its animation (default 1.2). 0.2 to 60."`
 	LastHold   float64  `name:"last-hold" default:"0" help:"Seconds on the last step (default: twice --hold)."`
 	Loop       int      `name:"loop" default:"0" help:"Times the GIF plays; 0 loops forever."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme of the step band. Use --list-themes to see options."`
 	Spec       string   `name:"spec" placeholder:"FILE" help:"Play the steps a JSON spec describes, with narration ('-' reads stdin). See --example-spec."`
 	Example    bool     `name:"example-spec" help:"Print a complete example spec and exit."`
+	SpecHelp   bool     `name:"spec-help" help:"Print every key a spec takes, with types and defaults, and exit."`
 	Say        []string `name:"say" sep:"none" help:"Narration for the next image, in order; repeat --say per image."`
 	Speed      float64  `name:"speed" default:"1" help:"Playback speed of a narrated flow: 2 plays twice as fast (0.25 to 4)."`
 	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
@@ -61,6 +62,10 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 	argv := os.Args[1:]
 	if cmd.Example {
 		fmt.Fprint(rep.out, exampleSpec)
+		return exitOK
+	}
+	if cmd.SpecHelp {
+		fmt.Fprint(rep.out, specHelp)
 		return exitOK
 	}
 	if cmd.Spec != "" {
@@ -225,6 +230,7 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 		// The size is exact — the bytes exist, they are just not written —
 		// and it is the number a preflight checks against an upload limit.
 		rep.rep.Bytes = int64(len(data))
+		rep.rep.Output = cmd.Output
 		return rep.doneDrySize(g.Width, g.Height)
 	}
 	err = writeOutput(cmd.Output, ".gif", rep, func() ([]byte, error) { return data, nil })

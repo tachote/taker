@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,6 +107,25 @@ func TestFlowSpecRefusals(t *testing.T) {
 		{"bad json", "{\n  \"steps\": [\n    {\"kind\": \"term\",}\n  ]\n}", exitUsage, "spec: invalid JSON at line 3"},
 		{"kind left out", step(obj{"file": "session.txt"}), exitUsage, `steps[0]: give "kind"`},
 		{"bad redact pattern", step(obj{"kind": "term", "file": "session.txt", "redact_re": "("}), exitUsage, "steps[0]: parse --redact-re"},
+		{"title holds a needle", func() obj { s := goodSpec(); s["title"] = "Leak of " + specSecret; return s }(), exitUsage,
+			"title: holds a value that redact or redact_re hides"},
+		{"label holds a pattern match", step(obj{"label": "tok_A1B2C3D4E5F6G7H8", "kind": "term", "file": "session.txt"}), exitUsage,
+			"steps[0].label: holds a value"},
+		{"label splits a needle with a ZWSP", step(obj{"labels": []any{"Request", "sk_live_4xT9\u200bmK2pQrN8vW1"}, "kind": "http", "request": "req.http", "response": "res.http"}), exitUsage,
+			"steps[0].labels[1]: holds a value"},
+		{"two labels on one pane", step(obj{"labels": []any{"A", "B"}, "kind": "http", "request": "req.http"}), exitUsage,
+			"steps[0].labels: two labels name a sent request and its response"},
+		{"beat at a moment the step lacks", step(obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "at": "cmd:3"}}}), exitUsage,
+			`steps[0].say[0].at: no moment "cmd:3" in this step (it has cmd:1, hold)`},
+		{"beat at no moment", step(obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "at": "later"}}}), exitUsage,
+			`steps[0].say[0].at: `},
+		{"two beats at one moment", step(obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "at": "hold"}, obj{"text": "y", "at": "hold"}}}), exitUsage,
+			`steps[0].say[1].at: say[0] already starts at this moment`},
+		{"unknown theme", func() obj { s := goodSpec(); s["theme"] = "nope"; return s }(), exitUsage, `theme: unknown "nope" (valid: `},
+		{"bad hold", func() obj { s := goodSpec(); s["hold"] = 99; return s }(), exitUsage, `hold: must be 0.2 to 60 seconds`},
+		{"bad loop", func() obj { s := goodSpec(); s["loop"] = -1; return s }(), exitUsage, `loop: must be 0 (forever)`},
+		{"combined capture without kind", step(obj{"file": "req.http"}), exitUsage, `in "file" takes "kind": "http"`},
+		{"kind echoed as typed", step(obj{"kind": "VIDEO", "file": "a.mp4"}), exitUsage, `got "VIDEO"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeSpec(t, dir, "bad.json", tc.spec)
@@ -173,11 +194,14 @@ func TestFlowSpecWritesTheGIFAndReportsIt(t *testing.T) {
 	for _, p := range h.Phases {
 		names = append(names, p.Name)
 	}
-	if strings.Join(names, ",") != "request,send,response,hold" || h.Phases[2].Beat != 1 {
+	if strings.Join(names, ",") != "request,send,response,marks,hold" || h.Phases[2].Beat != 1 {
 		t.Errorf("phases %+v", h.Phases)
 	}
-	if rep.Steps[1].StartMS <= rep.Steps[0].StartMS+rep.Steps[0].DurationMS-1 {
-		t.Errorf("step 2 starts at %d, before step 1 ends", rep.Steps[1].StartMS)
+	if rep.Steps[0].StartMS == nil || *rep.Steps[0].StartMS != 0 || !strings.Contains(stdout, `"start_ms": 0,`) {
+		t.Errorf("step 1 has no start_ms 0")
+	}
+	if *rep.Steps[1].StartMS <= *rep.Steps[0].StartMS+rep.Steps[0].DurationMS-1 {
+		t.Errorf("step 2 starts at %d, before step 1 ends", *rep.Steps[1].StartMS)
 	}
 	comment := strings.Join(gifComments(t, data), "\n")
 	for _, k := range []string{"taker:sha256:spec=", "taker:sha256:step1:request=", "taker:sha256:step3:transcript="} {
@@ -373,6 +397,142 @@ func TestFlowSpecImageStepAndTOON(t *testing.T) {
 	for _, want := range []string{"steps[2]:", "kind: image", "animate: none", "kind: term", "animate: type", "sha256:", "image,2.png,"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("toon report has no %q\n%s", want, stdout)
+		}
+	}
+}
+
+// Narration is matched the way the images are: the text and the needles go
+// through the same normalization, so an invisible character on either side,
+// or an accent typed another way, does not let a secret through.
+func TestFlowSpecNarrationNormalized(t *testing.T) {
+	dir := specDir(t)
+	const plain = "SuperS3cretValue99"
+	writeFiles(t, dir, map[string]string{"s.txt": "$ echo hi\nhi\n"})
+	for _, tc := range []struct {
+		name, needle, say, value string
+	}{
+		{"ZWSP in the narration", plain, "zwsp: SuperS3cret\u200bValue99 end", plain},
+		{"soft hyphen in the narration", plain, "shy: Super\u00adS3cretValue99 end", plain},
+		{"ZWSP in the needle", "SuperS3cret\u200bValue99", "plain SuperS3cretValue99 end", plain},
+		{"decomposed needle", "contrasen\u0303aSecreta1", "la clave es contrase\u00f1aSecreta1", "contrase\u00f1aSecreta1"},
+		{"decomposed narration", "contrase\u00f1aSecreta1", "la clave es contrasen\u0303aSecreta1", "contrase\u00f1aSecreta1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeSpec(t, dir, "n.json", obj{"redact": []any{tc.needle}, "steps": []any{
+				obj{"label": "A", "kind": "term", "file": "s.txt", "say": tc.say}}})
+			code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "n.json", "-o", "n.gif", "--json", "--dry-run")
+			if code != 0 {
+				t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+			}
+			rep := decodeReport(t, stdout)
+			if n := rep.Steps[0].Narration; len(n) != 1 || !strings.Contains(n[0], "<redacted>") {
+				t.Errorf("narration = %q", n)
+			}
+			for _, v := range []string{tc.value, "SuperS3cret", "Value99", "Secreta1"} {
+				if strings.Contains(stdout+stderr, v) {
+					t.Errorf("output carries %q", v)
+				}
+			}
+		})
+	}
+}
+
+// The title from the command line is checked like the spec's.
+func TestFlowSpecTitleFlagRefused(t *testing.T) {
+	dir := specDir(t)
+	writeSpec(t, dir, "flow.json", goodSpec())
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "--title", "via tok_A1B2C3D4E5F6G7H8", "-o", "t.gif", "--json")
+	rep := decodeReport(t, stdout)
+	if code != exitUsage || rep.Error == nil || !strings.HasPrefix(rep.Error.Message, "--title: holds a value") {
+		t.Fatalf("exit %d, error %+v", code, rep.Error)
+	}
+	if strings.Contains(stdout+stderr, "tok_A1B2C3D4E5F6G7H8") {
+		t.Error("the refusal echoes the title")
+	}
+}
+
+// A sent request with two labels takes two stages; beats tied to moments
+// start there; the next default label counts stages, in the spec's
+// language; the dry run says where it would write and what.
+func TestFlowSpecStagesAndBeats(t *testing.T) {
+	dir := specDir(t)
+	s := goodSpec()
+	steps := s["steps"].([]any)
+	h := steps[0].(obj)
+	delete(h, "label")
+	h["labels"] = []any{"Petición", "Respuesta"}
+	h["say"] = []any{"Pide un token.", obj{"text": "El token trae write:admin.", "at": "marks"}, obj{"text": "Y tarda poco.", "at": "hold"}}
+	delete(steps[1].(obj), "label")
+	writeSpec(t, dir, "flow.json", s)
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "st.gif", "--json", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	r0 := rep.Steps[0]
+	if !slices.Equal(r0.Labels, []string{"Petición", "Respuesta"}) || r0.Label != "Petición" || rep.Steps[1].Label != "Paso 3" {
+		t.Errorf("labels %q / %q / %q", r0.Labels, r0.Label, rep.Steps[1].Label)
+	}
+	var got []string
+	for _, p := range r0.Phases {
+		got = append(got, p.Name+"/"+strconv.Itoa(p.Beat))
+	}
+	if strings.Join(got, ",") != "request/0,send/-1,response/-1,marks/1,hold/2" {
+		t.Errorf("phases %v", got)
+	}
+	if !rep.DryRun || rep.Output != "st.gif" || !strings.Contains(stderr, "would write a ") || !strings.Contains(stderr, " GIF") {
+		t.Errorf("dry run: output %q, dry_run %v, stderr %q", rep.Output, rep.DryRun, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "st.gif")); err == nil {
+		t.Error("the dry run wrote the GIF")
+	}
+}
+
+// A spec needle never reaches an image step's pixels, and the run says so;
+// elapsed_ms with no chip to show it is said too.
+func TestFlowSpecSaysWhatItCannotDo(t *testing.T) {
+	dir := specDir(t)
+	imgs := flowSteps(t, dir)
+	writeSpec(t, dir, "flow.json", obj{"redact": []any{specSecret}, "steps": []any{
+		obj{"kind": "image", "file": imgs[1]},
+		obj{"kind": "http", "request": "req.http", "elapsed_ms": 10},
+		obj{"kind": "http", "response": "res.http", "elapsed_ms": 12},
+	}})
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "w.gif", "--json", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	all := strings.Join(rep.Warnings, "\n")
+	for _, want := range []string{"spec redact does not apply to image step 1", "render it with --redact first",
+		"steps[1].elapsed_ms: no status chip shows it"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no warning %q in\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "steps[2].elapsed_ms") {
+		t.Errorf("a response shown alone has its chip:\n%s", all)
+	}
+}
+
+// --spec-help names every key the parser takes.
+func TestFlowSpecHelpNamesEveryKey(t *testing.T) {
+	code, stdout, _ := runTaker(t, t.TempDir(), "flow", "--spec-help")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	keys := slices.Concat(specTopKeys, specCommonKeys)
+	for _, k := range specKindKeys {
+		keys = append(keys, k...)
+	}
+	for _, k := range keys {
+		if !regexp.MustCompile(`(^|[\s,])` + regexp.QuoteMeta(k) + `([\s,]|$)`).MatchString(stdout) {
+			t.Errorf("--spec-help does not name %q", k)
+		}
+	}
+	for _, m := range []string{"request", "send", "response", "reveal", "marks", "cmd:N", "show", "hold"} {
+		if !strings.Contains(stdout, m) {
+			t.Errorf("--spec-help does not name the moment %q", m)
 		}
 	}
 }

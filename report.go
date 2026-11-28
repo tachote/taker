@@ -108,12 +108,13 @@ type FlowStep struct {
 	// Narration is what the band said, with <redacted> where it drew a
 	// box; StartMS and DurationMS place the step in one pass of the GIF
 	// and Phases its moments.
+	Labels     []string      `json:"labels,omitempty"`
 	Kind       string        `json:"kind,omitempty"`
 	Animate    string        `json:"animate,omitempty"`
 	Sources    []StepSource  `json:"sources,omitempty"`
 	Narration  []string      `json:"narration,omitempty"`
 	Marks      []MarkReport  `json:"marks,omitempty"`
-	StartMS    int           `json:"start_ms,omitempty"`
+	StartMS    *int          `json:"start_ms,omitempty"`
 	DurationMS int           `json:"duration_ms,omitempty"`
 	Phases     []PhaseReport `json:"phases,omitempty"`
 }
@@ -480,6 +481,18 @@ func (r *reporter) scrubSecrets() {
 	for i, m := range r.rep.Marks {
 		r.rep.Marks[i].Needle = r.scrub(m.Needle)
 	}
+	// A played step's words: drawn in the band, checked before drawing,
+	// scrubbed here again in case a path got past the check.
+	for i := range r.rep.Steps {
+		st := &r.rep.Steps[i]
+		st.Label = r.scrub(st.Label)
+		for j := range st.Labels {
+			st.Labels[j] = r.scrub(st.Labels[j])
+		}
+		for j := range st.Narration {
+			st.Narration[j] = r.scrub(st.Narration[j])
+		}
+	}
 	r.rep.Output = r.scrub(r.rep.Output)
 }
 
@@ -696,7 +709,11 @@ func (r *reporter) doneDrySize(w, h int) int {
 		kind = "GIF"
 	}
 	r.helpf("rerun without --dry-run to write the %s", kind)
-	r.note("dry run: would write a %dx%d image", w, h)
+	if r.rep.Mode == "flow" {
+		r.note("dry run: would write a %dx%d GIF", w, h)
+	} else {
+		r.note("dry run: would write a %dx%d image", w, h)
+	}
 	return r.emit(exitOK)
 }
 

@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +52,7 @@ const RedactRune = rune(0xE000)
 const NarrationMaxLines = 3
 
 const (
-	narrSizePt  = 11.0
+	narrSizePt  = fontSizePt // the evidence's own size: narration is read, not glanced at
 	narrLineMul = 1.42
 	narrPadY    = 16
 	narrBarW    = 4
@@ -62,7 +63,7 @@ const (
 	// Narration pace: typed at narrCPS, then held long enough to read.
 	narrCPS        = 45.0
 	narrReadMinMS  = 1500.0
-	narrReadWordMS = 230.0
+	narrReadWordMS = 290.0
 
 	storyTickMS = 40.0  // 25fps while anything moves
 	storyProgMS = 120.0 // progress bar step during a still moment
@@ -71,6 +72,10 @@ const (
 // StoryStep is one step of a story.
 type StoryStep struct {
 	Label string
+	// Labels, when given, name the step's stages in the band: two for a
+	// sent request whose response is a stage of its own — the band moves
+	// to the second as the request crosses. Empty means one stage, Label.
+	Labels []string
 	// Theme supplies the UI colours of what is drawn over this step: an
 	// HTTP step's chip and ripple use the Burp palette its panes are in.
 	Theme *Theme
@@ -87,10 +92,17 @@ type StoryStep struct {
 	// Beats are the narration, one per moment, already scrubbed: a
 	// redacted span is RedactRune.
 	Beats []string
+	// BeatAt names the moment each beat starts at (a phase name: request,
+	// send, response, reveal, marks, show, hold, cmd:N). "" or a short
+	// slice plays the beat in order, at the next moment no beat claimed.
+	BeatAt []string
 	// Status is what the chip says when the response arrives ("200 OK");
 	// ElapsedMS, when >= 0, is added to it.
 	Status    string
 	ElapsedMS int
+	// StatusChip puts the chip on the response pane as it arrives even
+	// when the request was not sent on screen (a response-only capture).
+	StatusChip bool
 	// Lang picks the chip's words: "es" or "en".
 	Lang string
 }
@@ -109,6 +121,17 @@ type StoryConfig struct {
 	// observe, in tests, sees every frame before it is quantized, with the
 	// mask of pixels drawn by an overlay.
 	observe func(fr *image.NRGBA, overlay *image.Alpha, info frameInfo)
+}
+
+// BeatError is a beat tied to a moment its step does not have.
+type BeatError struct {
+	Step, Beat int
+	At         string
+	Moments    []string
+}
+
+func (e *BeatError) Error() string {
+	return fmt.Sprintf("step %d beat %d: no moment %q in this step (it has %s)", e.Step+1, e.Beat+1, e.At, strings.Join(e.Moments, ", "))
 }
 
 type frameInfo struct {
@@ -292,6 +315,7 @@ type contentState struct {
 	ripple        int8  // panel+1 whose marks ripple, 0 none
 	rippleK       int8  // ripple progress, 0..rippleSteps
 	arrowK        int8  // send arrow progress, -1 none
+	bandK         int8  // 0..arrowSteps: how far the band moved to the step's second stage
 	chip          int8  // 0 none, 1 sending, 2 status
 	spin          int8  // spinner frame
 	cursor        bool
@@ -322,6 +346,7 @@ type phase struct {
 	start  float64
 	key    bool // sent as a whole frame: the step has settled
 	follow bool // carries on the moment before it: starts no beat
+	live   bool // motion keeps moving past anim (the spinner of a send that waits)
 }
 
 type storyStep struct {
@@ -333,6 +358,15 @@ type storyStep struct {
 	phases []phase
 	dur    float64
 	beatAt []float64 // start of each beat in step time
+	split  bool      // two stages: the band moves on as the request crosses
+}
+
+// stages is how many circles of the band the step takes.
+func (st *StoryStep) stages() []string {
+	if len(st.Labels) > 0 {
+		return st.Labels
+	}
+	return []string{st.Label}
 }
 
 type story struct {
@@ -343,6 +377,7 @@ type story struct {
 	nm     *narrMetrics
 	ui     UIColors
 	steps  []*storyStep
+	stage  []int // the band position each step starts at
 	speed  float64
 	titleX int
 	title  string
@@ -363,7 +398,7 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 	for i, st := range s.steps {
 		if i > 0 {
 			first := s.firstFrame(st)
-			clock += s.transition(sink, prevLast, first, i-1, i, 1)
+			clock += s.transition(sink, prevLast, first, s.lastStage(i-1), s.stage[i], 1)
 		}
 		tm := StepTiming{StartMS: int(math.Round(clock))}
 		for _, ph := range st.phases {
@@ -378,7 +413,7 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 		timing = append(timing, tm)
 		prevLast = cloneNRGBA(buf)
 		if i == n-1 && cfg.Loop == 0 && n > 1 {
-			clock += s.transition(sink, prevLast, s.firstFrame(s.steps[0]), i, 0, -1)
+			clock += s.transition(sink, prevLast, s.firstFrame(s.steps[0]), s.lastStage(i), 0, -1)
 		}
 	}
 	g, err := sink.encode(cfg.Loop)
@@ -387,6 +422,9 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 	}
 	return &StoryGIF{FlowGIF: *g, Steps: timing}, nil
 }
+
+// lastStage is the band position step i ends at.
+func (s *story) lastStage(i int) int { return s.stage[i] + len(s.steps[i].stages()) - 1 }
 
 func cloneNRGBA(img *image.NRGBA) *image.NRGBA {
 	out := image.NewNRGBA(img.Rect)
@@ -417,12 +455,18 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	}
 	imgs := make([]image.Image, n)
 	beats := make([][]string, n)
-	labels := make([]string, n)
+	var labels []string
+	var stage []int
 	for i, st := range cfg.Steps {
 		if st.Final == nil {
 			return nil, fmt.Errorf("step %d has no image", i+1)
 		}
-		imgs[i], beats[i], labels[i] = st.Final, st.Beats, st.Label
+		imgs[i], beats[i] = st.Final, st.Beats
+		stage = append(stage, len(labels))
+		labels = append(labels, st.stages()...)
+	}
+	if len(labels) > MaxFlowSteps {
+		return nil, fmt.Errorf("a story takes 1 to %d stages, got %d", MaxFlowSteps, len(labels))
 	}
 	lay, err := LayoutStory(imgs, beats)
 	if err != nil {
@@ -432,7 +476,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		return nil, fmt.Errorf("the story canvas would be %dx%d, past the %dpx browsers can decode",
 			lay.Width, lay.Height, MaxImageSide)
 	}
-	s := &story{cfg: cfg, lay: lay, m: m, nm: nm, ui: theme.UI, speed: speed}
+	s := &story{cfg: cfg, lay: lay, m: m, nm: nm, ui: theme.UI, speed: speed, stage: stage}
 	s.f = &flow{cfg: &FlowConfig{Transition: cfg.Transition}, lay: FlowLayout{Width: lay.Width, Height: lay.Height, BandH: flowBandH},
 		ui: theme.UI, m: m, pal: newStepperPalette(theme.UI)}
 	// The title takes the band's left edge; the stepper centres in the rest.
@@ -454,7 +498,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	s.f.band = band
 	cols := max(10, (lay.Width-narrTextX-narrPadR)/nm.charW)
 	for i, cs := range cfg.Steps {
-		st := &storyStep{StoryStep: cs, idx: i}
+		st := &storyStep{StoryStep: cs, idx: i, split: len(cs.Labels) == 2}
 		if st.Theme == nil {
 			st.Theme = theme
 		}
@@ -469,7 +513,9 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		if st.Geo == nil || st.NoMarks == nil || st.Blank == nil || !sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.Animate = AnimNone
 		}
-		s.plan(st, i == n-1)
+		if err := s.plan(st, i == n-1); err != nil {
+			return nil, err
+		}
 		s.steps = append(s.steps, st)
 	}
 	return s, nil
@@ -479,10 +525,12 @@ func sameRect(a, b, c *image.NRGBA) bool { return a.Rect == b.Rect && a.Rect == 
 
 // ── Planning ─────────────────────────────────────────────────────────────────
 
-// plan lays out a step's phases and their durations. Beats go to the
-// phases in order; a beat with no phase of its own gets a still one; every
-// phase lasts at least as long as the beat that starts with it.
-func (s *story) plan(st *storyStep, last bool) {
+// plan lays out a step's phases and their durations. A beat tied to a
+// moment starts with that phase; the others go, in order, to the phases
+// that open a moment (the request, the response, each command) and no beat
+// claimed; a beat left over gets a still phase of its own. Every beat stays
+// up long enough to be read.
+func (s *story) plan(st *storyStep, last bool) error {
 	sp := 1 / s.speed
 	var phases []phase
 	switch st.Animate {
@@ -495,49 +543,103 @@ func (s *story) plan(st *storyStep, last bool) {
 		final := s.settled(st)
 		phases = []phase{{name: "show", motion: func(float64) contentState { return final }}}
 	}
-	// Beats start with the phases that open a moment (the request, the
-	// response; not the send, which carries the first beat on).
-	b := 0
-	for i := range phases {
-		phases[i].beat = -1
-		if !phases[i].follow && b < len(st.Beats) {
-			phases[i].beat = b
-			b++
-		}
-	}
 	final := s.settled(st)
-	for ; b < len(st.Beats); b++ {
-		phases = append(phases, phase{name: "explain", beat: b, motion: func(float64) contentState { return final }})
-	}
 	hold := float64(s.cfg.HoldMS)
 	if last {
 		hold = float64(s.cfg.LastHoldMS)
 	}
-	phases = append(phases, phase{name: "hold", anim: hold * sp, beat: -1, key: true, follow: true,
-		motion: func(float64) contentState { return final }})
+	holdPh := phase{name: "hold", anim: hold * sp, beat: -1, key: true, follow: true,
+		motion: func(float64) contentState { return final }}
+	for i := range phases {
+		phases[i].beat = -1
+	}
+	at := func(b int) string {
+		if b < len(st.BeatAt) {
+			return st.BeatAt[b]
+		}
+		return ""
+	}
+	// Tied beats first, so the ones in order go around them.
+	holdBeat := -1
+	for b := range st.Beats {
+		name := at(b)
+		if name == "" {
+			continue
+		}
+		if name == "hold" {
+			holdBeat = b
+			continue
+		}
+		k := -1
+		for i := range phases {
+			if phases[i].name == name {
+				k = i // the last "marks" is the one that shows the finding
+			}
+		}
+		if k < 0 {
+			var names []string
+			for _, p := range phases {
+				if !slices.Contains(names, p.name) {
+					names = append(names, p.name)
+				}
+			}
+			return &BeatError{Step: st.idx, Beat: b, At: name, Moments: append(names, "hold")}
+		}
+		if phases[k].beat >= 0 {
+			return &BeatError{Step: st.idx, Beat: b, At: name, Moments: []string{"one beat per moment"}}
+		}
+		phases[k].beat = b
+	}
+	next := 0
+	for b := range st.Beats {
+		if at(b) != "" {
+			continue
+		}
+		for next < len(phases) && (phases[next].follow || phases[next].beat >= 0) {
+			next++
+		}
+		if next < len(phases) {
+			phases[next].beat = b
+			next++
+			continue
+		}
+		bb := b
+		phases = append(phases, phase{name: "explain", beat: bb, motion: func(float64) contentState { return final }})
+		next = len(phases)
+	}
+	holdPh.beat = holdBeat
+	phases = append(phases, holdPh)
 	for i := range phases {
 		phases[i].dur = math.Max(phases[i].anim, storyTickMS)
 	}
-	// A beat runs from its phase to the next one that starts a beat; when
-	// it needs longer, its own phase waits: the request stays on screen
-	// until it is read, then goes.
+	// A beat runs from its phase to the next one that starts a beat. When
+	// it needs longer, the last phase of that span before any send waits:
+	// a beat about the request keeps the request on screen, its marks up,
+	// until it is read, and only then is the request sent.
 	for i := range phases {
 		if phases[i].beat < 0 {
 			continue
 		}
-		span := 0.0
+		span, end, sent := 0.0, i, false
 		for j := i; j < len(phases); j++ {
 			if j > i && (phases[j].beat >= 0 || phases[j].name == "hold") {
 				break
 			}
 			span += phases[j].dur
+			sent = sent || (j > i && phases[j].name == "send")
+			if !sent {
+				end = j
+			}
 		}
 		if need := beatMS(st.Beats[phases[i].beat], s.speed); need > span {
-			phases[i].dur += need - span
+			phases[end].dur += need - span
 		}
 	}
 	t := 0.0
 	st.beatAt = make([]float64, len(st.Beats))
+	for i := range st.beatAt {
+		st.beatAt[i] = math.Inf(1)
+	}
 	for i := range phases {
 		phases[i].start = t
 		if b := phases[i].beat; b >= 0 {
@@ -547,16 +649,37 @@ func (s *story) plan(st *storyStep, last bool) {
 	}
 	st.phases = phases
 	st.dur = t
+	return nil
 }
 
 // settled is the state a step ends in: everything shown, marks on, the
 // status chip (if the step sent a request) still up.
 func (s *story) settled(st *storyStep) contentState {
 	c := contentState{done: len(st.order), marks: 0xff, arrowK: -1}
-	if st.Animate == AnimSend {
+	if st.Animate != AnimNone && st.responsePanel() >= 0 && (st.Animate == AnimSend || st.StatusChip) {
 		c.chip = 2
 	}
+	if st.split {
+		c.bandK = arrowSteps
+	}
 	return c
+}
+
+// responsePanel is the index of the pane the status chip sits on, -1 for
+// none.
+func (st *storyStep) responsePanel() int {
+	if st.Geo == nil {
+		return -1
+	}
+	switch len(st.Geo.Panels) {
+	case 2:
+		return 1
+	case 1:
+		if st.Geo.Panels[0].Name == "Response" && !st.Geo.Panels[0].TitleBand.Empty() {
+			return 0
+		}
+	}
+	return -1
 }
 
 func (st *storyStep) rowsOf(panel int) []int {
@@ -648,42 +771,47 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 			tr.at[i] *= sp
 		}
 		anim := (t + 220) * sp
-		popAt := -1.0
-		if st.hasMarks(p) {
-			popAt = anim
-			anim += rippleMS * sp
-		}
 		before := marks
 		chip := int8(0)
-		if send && p == 1 {
+		if p == st.responsePanel() && (send || st.StatusChip) {
 			chip = 2
 		}
-		pp := p
+		bandK := int8(0)
+		if st.split && p == 1 {
+			bandK = arrowSteps
+		}
 		name := "reveal"
 		if panels == 2 {
 			name = strings.ToLower(st.Geo.Panels[p].Name)
 		}
 		phases = append(phases, phase{name: name, anim: anim, motion: func(t float64) contentState {
-			c := contentState{done: tr.done(t), marks: before, arrowK: -1, chip: chip}
-			if popAt >= 0 && t >= popAt {
-				c.marks |= 1 << pp
-				if k := (t - popAt) / (rippleMS * sp); k < 1 {
+			return contentState{done: tr.done(t), marks: before, arrowK: -1, chip: chip, bandK: bandK}
+		}})
+		if st.hasMarks(p) {
+			// The marks pop once their pane is in, with a ripple that
+			// takes the eye there.
+			marks |= 1 << p
+			done, m, pp := len(st.order), marks, p
+			phases = append(phases, phase{name: "marks", anim: rippleMS * sp, follow: true, motion: func(t float64) contentState {
+				c := contentState{done: done, marks: m, arrowK: -1, chip: chip, bandK: bandK}
+				if k := t / (rippleMS * sp); k < 1 {
 					c.ripple, c.rippleK = int8(pp+1), int8(k*rippleSteps)
 				}
-			}
-			return c
-		}})
-		if popAt >= 0 {
-			marks |= 1 << p
+				return c
+			}})
 		}
 		if send && p == 0 {
 			done := len(st.order)
 			m := marks
+			split := st.split
 			anim := (arrowMS + pulseMS + 260) * sp
-			phases = append(phases, phase{name: "send", anim: anim, follow: true, motion: func(t float64) contentState {
+			phases = append(phases, phase{name: "send", anim: anim, follow: true, live: true, motion: func(t float64) contentState {
 				c := contentState{done: done, marks: m, arrowK: -1, chip: 1, spin: int8(int(t/(spinMS*sp)) % 8)}
 				if t < (arrowMS+pulseMS)*sp {
 					c.arrowK = int8(math.Min(arrowSteps+4, t/(arrowMS*sp)*arrowSteps))
+				}
+				if split {
+					c.bandK = int8(math.Min(arrowSteps, t/(arrowMS*sp)*arrowSteps))
 				}
 				return c
 			}})
@@ -702,6 +830,7 @@ func (s *story) planType(st *storyStep, sp float64) []phase {
 		c contentState
 	}
 	var keys []key
+	var cuts []float64 // when each command starts to be typed
 	t := 0.0
 	add := func(done, partial int, cursor bool) {
 		keys = append(keys, key{t, contentState{done: done, partial: partial, cursor: cursor, arrowK: -1}})
@@ -740,6 +869,7 @@ func (s *story) planType(st *storyStep, sp float64) []phase {
 		prompt := min(len(promptCells), r.Cells())
 		cps := math.Max(30, float64(total-prompt)/1.5)
 		per := 1000 / cps * sp
+		cuts = append(cuts, t)
 		add(i, prompt, true)
 		t += 120 * sp
 		for k := i; k < j; k++ {
@@ -763,8 +893,7 @@ func (s *story) planType(st *storyStep, sp float64) []phase {
 		t += 90 * sp
 		i = j
 	}
-	anim := t
-	phases := []phase{{name: "type", anim: anim, motion: func(t float64) contentState {
+	at := func(t float64) contentState {
 		c := keys[0].c
 		for _, k := range keys {
 			if k.t > t {
@@ -773,7 +902,28 @@ func (s *story) planType(st *storyStep, sp float64) []phase {
 			c = k.c
 		}
 		return c
-	}}}
+	}
+	// One moment per command, "cmd:N", so a beat can wait for the command
+	// it speaks of; output before the first command goes with it. In order,
+	// beats only start with the first: the rest are for beats tied to them.
+	if len(cuts) == 0 {
+		cuts = []float64{0}
+	}
+	cuts[0] = 0
+	var phases []phase
+	for k, from := range cuts {
+		to := t
+		if k+1 < len(cuts) {
+			to = cuts[k+1]
+		}
+		name := "cmd:" + strconv.Itoa(k+1)
+		if !anyCommand(st, rows) {
+			name = "output"
+		}
+		phases = append(phases, phase{name: name, anim: to - from, follow: k > 0, motion: func(t float64) contentState {
+			return at(from + t)
+		}})
+	}
 	if st.hasMarks(0) {
 		done := len(st.order)
 		phases = append(phases, phase{name: "marks", anim: (rippleMS + 200) * sp, follow: true, motion: func(t float64) contentState {
@@ -794,6 +944,15 @@ const promptCells = "$ "
 // ── Playing ──────────────────────────────────────────────────────────────────
 
 // narrAt is the narration at t ms into a step.
+func anyCommand(st *storyStep, rows []int) bool {
+	for _, r := range rows {
+		if st.TypeLines[st.Geo.Rows[r].Line] && !st.Geo.Rows[r].Continuation {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *storyStep) narrAt(t, speed float64) narrState {
 	ns := narrState{beat: -1}
 	for b, at := range st.beatAt {
@@ -826,7 +985,7 @@ func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
 	if s.cfg.observe != nil {
 		mask = image.NewAlpha(buf.Rect)
 	}
-	band := s.bandImage(st.idx)
+	bands := map[int8]*image.NRGBA{}
 	var prev frameKey
 	first := true
 	var lastC contentState
@@ -835,10 +994,14 @@ func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
 		sentKey := false
 		for t := 0.0; t < ph.dur-1e-6; {
 			dt := storyTickMS
-			c := ph.motion(math.Min(t, ph.anim))
+			mt := math.Min(t, ph.anim)
+			if ph.live {
+				mt = t
+			}
+			c := ph.motion(mt)
 			stepT := ph.start + t
 			n := st.narrAt(stepT, s.speed)
-			still := t >= ph.anim && !n.caret
+			still := t >= ph.anim && !n.caret && !ph.live
 			if still {
 				dt = storyProgMS
 			}
@@ -858,6 +1021,11 @@ func (s *story) play(sink *frameSink, buf *image.NRGBA, st *storyStep) {
 				lastC, haveC = c, true
 			}
 			// Band, content, narration into the frame buffer.
+			band := bands[c.bandK]
+			if band == nil {
+				band = s.bandImage(s.stage[st.idx], c.bandK)
+				bands[c.bandK] = band
+			}
 			copy(buf.Pix, band.Pix)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
@@ -887,7 +1055,7 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	ph := st.phases[0]
 	s.composeContent(area, st, ph.motion(0), nil)
-	copy(buf.Pix, s.bandImage(st.idx).Pix)
+	copy(buf.Pix, s.bandImage(s.stage[st.idx], 0).Pix)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 	if s.lay.NarrH > 0 {
 		s.drawNarration(buf, st, st.narrAt(0, s.speed))
@@ -895,11 +1063,11 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	return buf
 }
 
-// bandImage is the band with step i active and the title drawn, the track
-// empty.
-func (s *story) bandImage(i int) *image.NRGBA {
+// bandImage is the band at stage i, k/arrowSteps of the way to the next,
+// with the title drawn and the track empty.
+func (s *story) bandImage(i int, k int8) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
-	s.f.drawBand(img, float64(i))
+	s.f.drawBand(img, float64(i)+float64(k)/arrowSteps)
 	s.drawTitle(img)
 	return img
 }
@@ -1099,11 +1267,16 @@ func roundRectDist(px, py, x0, y0, x1, y1, r float64) float64 {
 // sendPath is where the send arrow runs: along the middle of the title
 // band, from the right half of the request pane over the splitter to the
 // start of the response pane.
-func sendPath(st *storyStep) (x0, x1, y int) {
+func sendPath(m *metrics, st *storyStep) (x0, x1, y int) {
 	req, res := st.Geo.Panels[0], st.Geo.Panels[1]
 	y = (req.TitleBand.Min.Y + req.TitleBand.Max.Y) / 2
-	x0 = req.Rect.Min.X + req.Rect.Dx()*55/100
-	x1 = res.Rect.Min.X + 4
+	// From the right end of the request's title band to the splitter, its
+	// head pointing at the response's title, with the chip right after
+	// it. The bands hold nothing but the titles, and the head stops short
+	// of the response's, so the arrow covers no evidence.
+	titleEnd := req.Rect.Min.X + burpTitleX + textWidth(m.face, req.Name) + 28
+	x0 = max(titleEnd, req.Rect.Max.X-320)
+	x1 = res.Rect.Min.X - 7
 	return x0, x1, y
 }
 
@@ -1115,7 +1288,7 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 		return
 	}
 	acc := st.Theme.UI.TabAccent
-	x0, x1, y := sendPath(st)
+	x0, x1, y := sendPath(s.m, st)
 	travel := math.Min(1, k)
 	head := float64(x0) + easeInOut(travel)*float64(x1-x0)
 	fade := 1.0
@@ -1131,6 +1304,7 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 		}
 	}
 	if fade > 0 {
+		diskOverlay(o, float64(x0), float64(y), 4, acc, 0.35*fade)
 		// Glow, then a solid arrowhead pointing right.
 		diskOverlay(o, head, float64(y), 13, acc, 0.18*fade)
 		for yy := y - 10; yy <= y+10; yy++ {
@@ -1149,7 +1323,7 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 	}
 	if k > 1 {
 		p := math.Min(1, (k-1)*arrowSteps/4)
-		r := 5 + 16*p
+		r := 4 + 12*p // stays clear of the response title, 12px in
 		for yy := y - 24; yy <= y+24; yy++ {
 			for xx := x1 - 24; xx <= x1+24; xx++ {
 				d := math.Hypot(float64(xx)+0.5-float64(x1), float64(yy)+0.5-float64(y))
@@ -1199,20 +1373,29 @@ func statusColour(status string, ui UIColors) color.NRGBA {
 	return ui.TabAccent
 }
 
-// ChipRect is where the status chip sits for a response pane: right-aligned
-// in its title band, which holds nothing but the pane title on its left.
+// chipRect is where the status chip sits: in the response pane's title
+// band, right after the title, where the send arrow lands. The band holds
+// nothing but the title, so the chip covers no evidence.
 func chipRect(m *metrics, st *storyStep, text string) image.Rectangle {
-	band := st.Geo.Panels[1].TitleBand
-	h := 32
-	w := textWidth(m.uiFace, text) + 2*12 + 22
+	p := st.Geo.Panels[st.responsePanel()]
+	band := p.TitleBand
+	h := m.ascent + m.descent + 14
+	w := textWidth(m.face, text) + chipPad(m)*2 + chipDot(m)
+	x := p.Rect.Min.X + burpTitleX + textWidth(m.face, p.Name) + 24
+	x = max(p.Rect.Min.X, min(x, band.Max.X-14-w))
 	y := band.Min.Y + (band.Dy()-h)/2
-	return image.Rect(band.Max.X-14-w, y, band.Max.X-14, y+h)
+	return image.Rect(x, y, x+w, y+h)
 }
+
+// chipPad and chipDot size the chip's padding and its dot or spinner to the
+// text, so the chip reads like the title beside it.
+func chipPad(m *metrics) int { return (m.ascent + m.descent) / 2 }
+func chipDot(m *metrics) int { return m.ascent + m.descent }
 
 // drawChip is the request's state in the response pane's title band:
 // sending, with a spinner, then the status that came back.
 func (s *story) drawChip(o overlay, st *storyStep, c contentState) {
-	if len(st.Geo.Panels) < 2 {
+	if st.responsePanel() < 0 {
 		return
 	}
 	ui := st.Theme.UI
@@ -1238,27 +1421,28 @@ func (s *story) drawChip(o overlay, st *storyStep, c contentState) {
 			}
 		}
 	}
-	cx, cy := float64(fr.Min.X+12+8), float64(fr.Min.Y)+float64(fr.Dy())/2
+	pad, dot := chipPad(s.m), float64(chipDot(s.m))
+	cx, cy := float64(fr.Min.X+pad)+dot*0.35, float64(fr.Min.Y)+float64(fr.Dy())/2
 	if sending {
 		for i := 0; i < 8; i++ {
 			ang := float64(i) / 8 * 2 * math.Pi
 			age := float64((int(c.spin)-i+8)%8) / 8
-			px, py := cx+6.5*math.Cos(ang), cy+6.5*math.Sin(ang)
-			diskOverlay(o, px, py, 2.1, col, 1-0.8*age)
+			px, py := cx+dot*0.26*math.Cos(ang), cy+dot*0.26*math.Sin(ang)
+			diskOverlay(o, px, py, dot*0.085, col, 1-0.8*age)
 		}
 	} else {
-		diskOverlay(o, cx, cy, 5, col, 1)
+		diskOverlay(o, cx, cy, dot*0.2, col, 1)
 	}
 	// Text through a scratch image, so its pixels land in the mask too.
-	tw := textWidth(s.m.uiFace, text)
+	tw := textWidth(s.m.face, text)
 	scratch := image.NewNRGBA(image.Rect(0, 0, tw+4, fr.Dy()))
 	for y := 0; y < scratch.Rect.Dy(); y++ {
 		for x := 0; x < scratch.Rect.Dx(); x++ {
 			scratch.SetNRGBA(x, y, color.NRGBA{})
 		}
 	}
-	drawString(scratch, s.m.uiFace, text, 0, s.m.baselineUI(0, fr.Dy()), fg)
-	tx := fr.Min.X + 12 + 22
+	drawString(scratch, s.m.face, text, 0, s.m.baselineIn(0, fr.Dy()), fg)
+	tx := fr.Min.X + pad + int(dot*0.85)
 	for y := 0; y < scratch.Rect.Dy(); y++ {
 		for x := 0; x < scratch.Rect.Dx(); x++ {
 			p := scratch.NRGBAAt(x, y)
