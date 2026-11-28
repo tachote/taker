@@ -274,6 +274,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	steps := make([]render.StoryStep, len(sp.Steps))
 	reports := make([]FlowStep, len(sp.Steps))
 	rendered, total := 0, 0
+	letters := 0 // marks lettered by the steps before this one
 	seen := map[string]bool{}
 	for i := range sp.Steps {
 		st := &sp.Steps[i]
@@ -285,9 +286,12 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			ss.Beats = append(ss.Beats, scrub(norm(b)))
 		}
 		ss.BeatAt = st.SayAt
-		ss.BeatFX = st.SayFX
-		if err := checkBeatFX(st, ss); err != nil {
+		ss.BeatFX = slices.Clone(st.SayFX)
+		if err := checkBeatFX(st, ss, letters); err != nil {
 			return rep.fail(exitUsage, kindUsage, "%s", err)
+		}
+		if ss.Geo != nil {
+			letters += len(ss.Geo.Pinnable())
 		}
 		for _, b := range ss.Beats {
 			fs.Narration = append(fs.Narration, reportNarration(b))
@@ -719,6 +723,9 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		for _, p := range t.Phases {
 			reports[i].Phases = append(reports[i].Phases, PhaseReport{Name: p.Name, StartMS: p.StartMS, EndMS: p.EndMS, Beat: p.Beat, Stage: p.Stage + 1})
 		}
+		for _, b := range t.Beats {
+			reports[i].cites = append(reports[i].cites, b.Cites)
+		}
 	}
 	rep.rep.Steps = reports
 	rep.rep.Transition = string(o.transition)
@@ -787,14 +794,21 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 }
 
 // checkBeatFX checks that each beat that points at the evidence has
-// something to point at: a mark of that number, in a step taker renders.
-func checkBeatFX(st *specStep, ss *render.StoryStep) error {
-	marks := 0
+// something to point at, in a step taker renders: a mark of that number,
+// or of that letter (letters run across the flow, letter0 marks lettered
+// by the steps before), which it resolves to the number in ss.BeatFX. A
+// focus, zoom or callout without a pin may point at whole-line highlights.
+func checkBeatFX(st *specStep, ss *render.StoryStep, letter0 int) error {
+	marks, pins := 0, 0
 	if ss.Geo != nil {
-		marks = len(ss.Geo.Marks)
+		marks, pins = len(ss.Geo.Marks), len(ss.Geo.Pinnable())
 	}
 	for j, fx := range st.SayFX {
-		if fx == (render.BeatFX{}) {
+		pin := ""
+		if j < len(st.SayPin) {
+			pin = st.SayPin[j]
+		}
+		if fx == (render.BeatFX{}) && pin == "" {
 			continue
 		}
 		at := fmt.Sprintf("%s.say[%d]", st.at, j)
@@ -803,11 +817,27 @@ func checkBeatFX(st *specStep, ss *render.StoryStep) error {
 			return fmt.Errorf("%s: an image step has no marks to point at; pin, callout, focus and zoom need a step taker renders", at)
 		case marks == 0:
 			return fmt.Errorf("%s: the step has no marks to point at; add \"mark\" or \"mark_re\"", at)
-		case fx.Pin > marks:
-			return fmt.Errorf("%s.pin: the step has %d mark(s), got pin %d", at, marks, fx.Pin)
+		case (fx.Pin > 0 || pin != "") && pins == 0:
+			return fmt.Errorf("%s.pin: the step's highlights are whole lines, which take no pin; mark a value with \"mark\" or \"mark_re\"", at)
+		case pin != "":
+			n := render.MarkIndex(pin) - letter0
+			if n < 0 || n >= pins {
+				return fmt.Errorf("%s.pin: mark %s is not in this step, whose marks are %s", at, pin, markRange(letter0, pins))
+			}
+			ss.BeatFX[j].Pin = n + 1
+		case fx.Pin > pins:
+			return fmt.Errorf("%s.pin: the step has %d mark(s) (%s), got pin %d", at, pins, markRange(letter0, pins), fx.Pin)
 		}
 	}
 	return nil
+}
+
+// markRange names a step's mark letters: "C", "C to E".
+func markRange(letter0, n int) string {
+	if n == 1 {
+		return render.MarkLetter(letter0)
+	}
+	return render.MarkLetter(letter0) + " to " + render.MarkLetter(letter0+n-1)
 }
 
 // specCards checks the intro's and outro's words — drawn as typed, where no

@@ -523,3 +523,61 @@ func TestStoryPacing(t *testing.T) {
 		t.Error("the verdict does not pulse")
 	}
 }
+
+// Marks are lettered across the flow; a whole-line highlight takes no
+// letter, no badge and no pin, and the caption names what a beat cites.
+func TestMarkLetters(t *testing.T) {
+	steps := storySteps(t)
+	geo := *steps[0].Geo
+	r := geo.Rows[0].Rect
+	geo.Marks = append([]MarkGeom{{Rect: image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Max.Y), Line: true}}, geo.Marks...)
+	steps[0].Geo = &geo
+	steps[0].BeatFX = []BeatFX{{}, {Pin: 1, Callout: true}}
+	steps[2].BeatFX = []BeatFX{{Focus: true}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, c := s.steps[0], s.steps[2]
+	if len(a.pins) != len(geo.Marks)-1 || a.pins[0] != 1 || len(a.badges) != len(a.pins) {
+		t.Fatalf("step 1 pins %v, badges %d, of %d marks: the whole-line one must take none", a.pins, len(a.badges), len(geo.Marks))
+	}
+	if want := len(a.pins) + len(s.steps[1].pins); c.letter0 != want {
+		t.Errorf("step 3 letters start at %d, want %d", c.letter0, want)
+	}
+	if got := a.cites(1); len(got) != 1 || got[0] != "A" {
+		t.Errorf("pin 1 cites %v, want [A]", got)
+	}
+	if got := a.cites(0); got != nil {
+		t.Errorf("a plain beat cites %v", got)
+	}
+	if got, want := a.region(1), geo.Marks[1].Rect; got != want {
+		t.Errorf("pin 1 points at %v, want the first real mark %v", got, want)
+	}
+	if got := c.cites(0); len(got) != len(c.pins) || got[0] != MarkLetter(c.letter0) {
+		t.Errorf("a focus beat cites %v, want every mark of its step from %s", got, MarkLetter(c.letter0))
+	}
+	for _, tc := range []struct {
+		lang    string
+		letters []string
+		want    string
+	}{
+		{"es", []string{"A"}, "(marca A)"},
+		{"es", []string{"B", "C"}, "(marcas B y C)"},
+		{"en", []string{"A", "B", "C"}, "(marks A, B and C)"},
+		{"en", nil, ""},
+	} {
+		if got := CiteMarks(tc.lang, tc.letters); got != tc.want {
+			t.Errorf("CiteMarks(%s, %v) = %q, want %q", tc.lang, tc.letters, got, tc.want)
+		}
+	}
+	for i, l := range []string{"A", "Z", "AA", "AZ", "BA"} {
+		n := []int{0, 25, 26, 51, 52}[i]
+		if MarkLetter(n) != l || MarkIndex(l) != n {
+			t.Errorf("letter %d: %q / %d, want %q", n, MarkLetter(n), MarkIndex(l), l)
+		}
+	}
+	if MarkIndex("a") != -1 || MarkIndex("") != -1 || MarkIndex("A1") != -1 {
+		t.Error("MarkIndex takes only capital letters")
+	}
+}

@@ -772,7 +772,10 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 			merged = mergeRuns(washRuns)
 		}
 		for _, run := range merged {
-			geo.Marks = append(geo.Marks, MarkGeom{Rect: image.Rect(run.x1, run.y1, run.x2, run.y2)})
+			// A whole-line box spans exactly these columns; a column mark
+			// starts at the code.
+			line := run.x1 == wholeLineInsetL && run.x2 == l.highlightR
+			geo.Marks = append(geo.Marks, MarkGeom{Rect: image.Rect(run.x1, run.y1, run.x2, run.y2), Line: line})
 		}
 	}
 

@@ -24,7 +24,7 @@ const (
 	zoomMS  = 620.0
 	zoomMax = 1.6
 	zoomPad = 44
-	badgeR  = 13.0
+	badgeR  = 14.0 // half the side of a mark's square badge
 	spotPad = 10
 )
 
@@ -44,12 +44,15 @@ func (st *storyStep) region(b int) image.Rectangle {
 		return image.Rectangle{}
 	}
 	fx := st.fx(b)
-	if fx.Pin > 0 && fx.Pin <= len(st.Geo.Marks) {
-		return st.Geo.Marks[fx.Pin-1].Rect
+	if fx.Pin > 0 && fx.Pin <= len(st.pins) {
+		return st.Geo.Marks[st.pins[fx.Pin-1]].Rect
 	}
+	// Every mark; a step with only whole-line highlights points at those.
 	var r image.Rectangle
 	for _, m := range st.Geo.Marks {
-		r = r.Union(m.Rect)
+		if !m.Line || len(st.pins) == 0 {
+			r = r.Union(m.Rect)
+		}
 	}
 	return r
 }
@@ -268,8 +271,9 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 
 // ── Badges ───────────────────────────────────────────────────────────────────
 
-// placeBadges puts each mark's number at the corner of its box that covers
-// the least text, never on another badge.
+// placeBadges puts each pinnable mark's letter at the corner of its box
+// that covers the least text, never on another badge. A whole-line
+// highlight gets none.
 func placeBadges(st *storyStep) []image.Point {
 	if st.Geo == nil || st.NoMarks == nil || st.Blank == nil {
 		return nil
@@ -293,7 +297,8 @@ func placeBadges(st *storyStep) []image.Point {
 	}
 	var out []image.Point
 	r := int(badgeR)
-	for _, m := range st.Geo.Marks {
+	for _, mi := range st.pins {
+		m := st.Geo.Marks[mi]
 		b := m.Rect
 		mid := (b.Min.Y + b.Max.Y) / 2
 		cands := []image.Point{
@@ -327,7 +332,7 @@ func placeBadges(st *storyStep) []image.Point {
 				n += 1 << 21
 			}
 			for j, other := range st.Geo.Marks {
-				if j != len(out) && disc.Overlaps(other.Rect) {
+				if j != mi && disc.Overlaps(other.Rect) {
 					n += 1 << 19
 				}
 			}
@@ -340,14 +345,14 @@ func placeBadges(st *storyStep) []image.Point {
 	return out
 }
 
-// drawBadges numbers the marks of the panels whose marks are up.
+// drawBadges letters the marks of the panels whose marks are up.
 func (s *story) drawBadges(o overlay, st *storyStep, marks uint8) {
-	for i, m := range st.Geo.Marks {
-		if marks&(1<<m.Panel) == 0 || i >= len(st.badges) {
+	for j, mi := range st.pins {
+		if marks&(1<<st.Geo.Marks[mi].Panel) == 0 || j >= len(st.badges) {
 			continue
 		}
-		c := st.badges[i]
-		s.drawBadge(o, float64(c.X), float64(c.Y), badgeR, i+1, st.Theme.UI.HighlightBorder, 1)
+		c := st.badges[j]
+		s.drawMarkBadge(o, float64(c.X), float64(c.Y), badgeR, st.letter(j), st.Theme.UI.HighlightBorder, 1)
 	}
 }
 
@@ -584,14 +589,14 @@ func (s *story) placeCallout(st *storyStep, b int) (calloutPlace, []string, bool
 
 // noteLine is the narration card's line while a bubble says the beat: a
 // muted pointer to it, so the card does not sit empty.
-func noteLine(lang string, pin int) string {
+func noteLine(lang string, letters []string) string {
 	switch {
-	case lang == "es" && pin > 0:
-		return "Ver la nota junto a la marca " + strconv.Itoa(pin)
+	case lang == "es" && len(letters) == 1:
+		return "Ver la nota junto a la marca " + letters[0]
 	case lang == "es":
 		return "Ver la nota junto a las marcas"
-	case pin > 0:
-		return "See the note beside mark " + strconv.Itoa(pin)
+	case len(letters) == 1:
+		return "See the note beside mark " + letters[0]
 	}
 	return "See the note beside the marks"
 }
@@ -628,9 +633,9 @@ func (s *story) drawCallout(o overlay, st *storyStep, b int, k float64, n narrSt
 	fg := strongText(bg)
 	tx := r.Min.X + calloutPad
 	top := r.Min.Y + calloutPad - (f.lineH-f.ascent-f.descent)/2
-	if p := st.fx(b).Pin; p > 0 {
+	if p := st.fx(b).Pin; p > 0 && p <= len(st.pins) {
 		d := float64(f.ascent + f.descent)
-		s.drawBadge(o, float64(tx)+d/2, float64(top)+float64(f.lineH)/2, d/2*0.9, p, accent, k)
+		s.drawMarkBadge(o, float64(tx)+d/2, float64(top)+float64(f.lineH)/2, d/2*0.9, st.letter(p-1), accent, k)
 		tx += s.fonts.pinW()
 	}
 	left := n.chars

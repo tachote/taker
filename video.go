@@ -163,6 +163,11 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 			}
 		}
 		for j, n := range st.Narration {
+			if j < len(st.cites) {
+				if c := render.CiteMarks(lang, st.cites[j]); c != "" {
+					n = strings.TrimRight(strings.TrimSpace(n), ".") + " " + c
+				}
+			}
 			stages[first+at[j]].beats = append(stages[first+at[j]].beats, sentence(n))
 		}
 	}

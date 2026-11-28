@@ -110,7 +110,7 @@ func TestBadgesInsidePane(t *testing.T) {
 	for _, st := range s.steps {
 		r := int(badgeR)
 		for i, c := range st.badges {
-			pane := st.Geo.Panels[st.Geo.Marks[i].Panel].Body
+			pane := st.Geo.Panels[st.Geo.Marks[st.pins[i]].Panel].Body
 			if disc := image.Rect(c.X-r, c.Y-r, c.X+r+1, c.Y+r+1); !disc.In(pane) {
 				t.Errorf("step %d badge %d at %v leaves its pane %v", st.idx, i+1, c, pane)
 			}

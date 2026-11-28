@@ -35,7 +35,7 @@
         {
           "text": "El servidor responde con un token Bearer que trae el alcance write:admin, aunque nadie lo pidió.",
           "at": "marks",
-          "pin": 2,
+          "pin": "A",
           "style": "callout"
         }
       ],

@@ -82,7 +82,8 @@ const (
 // BeatFX is how a beat points at the evidence.
 type BeatFX struct {
 	// Pin is the mark the beat speaks of, 1 for the step's first: its
-	// number leads the line and the mark pulses as the beat starts.
+	// letter leads the line and the mark pulses as the beat starts. A
+	// whole-line highlight is not a mark here (see Geometry.Pinnable).
 	Pin int
 	// Callout puts the beat in a bubble beside the mark (the pinned one,
 	// or all the step's marks) instead of the narration card.
@@ -226,6 +227,30 @@ type StoryGIF struct {
 type StepTiming struct {
 	StartMS, EndMS int
 	Phases         []PhaseTiming
+	// Marks are the marks a beat can point at, each with its letter.
+	Marks []MarkTiming
+	// Beats say, per beat, when it plays, what it points at and how.
+	Beats []BeatTiming
+}
+
+// MarkTiming is one lettered mark: Index is its place in Geometry.Marks.
+type MarkTiming struct {
+	Letter string
+	Index  int
+}
+
+// BeatTiming is one beat as played.
+type BeatTiming struct {
+	Moment string // the phase it starts with
+	Pin    string // the pinned mark's letter, "" for none
+	// Cites are the marks the beat points at: its pin, or every mark of
+	// the step for a focus, zoom or callout beat.
+	Cites []string
+	// Style is "card" or "callout", as played; Fallback, a callout said in
+	// the card for want of room beside the mark.
+	Style          string
+	Fallback       bool
+	StartMS, EndMS int
 }
 
 // PhaseTiming is one moment of a step.
@@ -447,6 +472,46 @@ type storyStep struct {
 	foot [][]string
 	// beatStage is the stage (0 or 1 of a split step) each beat starts in.
 	beatStage []int
+	// pins are the Geo.Marks a beat can point at (Pin n is pins[n-1]);
+	// letter0 is the flow-wide letter of the first.
+	pins    []int
+	letter0 int
+}
+
+// letter is the letter of pinnable mark j (from 0).
+func (st *storyStep) letter(j int) string { return MarkLetter(st.letter0 + j) }
+
+// cites are the letters of the marks beat b points at: its pin, or every
+// mark of the step when it focuses, zooms or calls out without one.
+func (st *storyStep) cites(b int) []string {
+	fx := st.fx(b)
+	if fx.Pin > 0 && fx.Pin <= len(st.pins) {
+		return []string{st.letter(fx.Pin - 1)}
+	}
+	if !fx.Focus && !fx.Zoom && !fx.Callout {
+		return nil
+	}
+	var out []string
+	for j := range st.pins {
+		out = append(out, st.letter(j))
+	}
+	return out
+}
+
+// CiteMarks is how a caption names the marks it speaks of: "(marca A)",
+// "(marcas B y C)"; "" for none.
+func CiteMarks(lang string, letters []string) string {
+	if len(letters) == 0 {
+		return ""
+	}
+	one, many, and := "mark", "marks", " and "
+	if lang == "es" {
+		one, many, and = "marca", "marcas", " y "
+	}
+	if len(letters) == 1 {
+		return "(" + one + " " + letters[0] + ")"
+	}
+	return "(" + many + " " + strings.Join(letters[:len(letters)-1], ", ") + and + letters[len(letters)-1] + ")"
 }
 
 // stages is how many circles of the band the step takes.
@@ -515,6 +580,26 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 				Name: ph.name, Beat: ph.beat, Stage: s.stage[i] + st.phaseStage(ph),
 				StartMS: int(math.Round(clock + ph.start)), EndMS: int(math.Round(clock + ph.start + ph.dur)),
 			})
+		}
+		for j := range st.pins {
+			tm.Marks = append(tm.Marks, MarkTiming{Letter: st.letter(j), Index: st.pins[j]})
+		}
+		for b := range st.Beats {
+			bt := BeatTiming{Cites: st.cites(b), Style: "card", Fallback: st.noted[b]}
+			if fx := st.fx(b); fx.Pin > 0 && fx.Pin <= len(st.pins) {
+				bt.Pin = st.letter(fx.Pin - 1)
+			}
+			if _, ok := st.callouts[b]; ok {
+				bt.Style = "callout"
+			}
+			for _, ph := range st.phases {
+				if ph.beat == b {
+					bt.Moment = ph.name
+				}
+			}
+			from, to := st.beatSpan(b)
+			bt.StartMS, bt.EndMS = int(math.Round(clock+from)), int(math.Round(clock+to))
+			tm.Beats = append(tm.Beats, bt)
 		}
 		s.play(sink, buf, st, clock)
 		clock += st.dur
@@ -625,8 +710,15 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		}
 	}
 	maxW := lay.Width - lay.NarrX - narrPadR
+	letters := 0
 	for i, cs := range cfg.Steps {
-		st := &storyStep{StoryStep: cs, idx: i, split: len(cs.Labels) == 2}
+		st := &storyStep{StoryStep: cs, idx: i, split: len(cs.Labels) == 2, letter0: letters}
+		if st.Geo != nil {
+			// Letters run across the flow: the same rule decides them
+			// wherever a pin is resolved.
+			st.pins = st.Geo.Pinnable()
+			letters += len(st.pins)
+		}
 		if st.Theme == nil {
 			st.Theme = theme
 		}
@@ -1899,9 +1991,9 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	fx := st.fx(n.beat)
 	fg := strongText(bg)
 	x0 := s.lay.NarrX
-	if fx.Pin > 0 {
+	if fx.Pin > 0 && fx.Pin <= len(st.pins) {
 		d := float64(f.narr.ascent + f.narr.descent)
-		s.drawBadge(p, float64(x0)+d/2, float64(lineTop)+float64(f.narr.lineH)/2, d/2, fx.Pin, st.Theme.UI.HighlightBorder, 1)
+		s.drawMarkBadge(p, float64(x0)+d/2, float64(lineTop)+float64(f.narr.lineH)/2, d/2, st.letter(fx.Pin-1), st.Theme.UI.HighlightBorder, 1)
 		x0 += f.pinW()
 	}
 	lines := st.narr[n.beat]
@@ -1909,7 +2001,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		lines = st.foot[n.beat]
 	} else if fx.Callout {
 		// The bubble says the beat; the card points at it, muted.
-		f.narr.draw(p, noteLine(st.Lang, fx.Pin), -1, x0, f.narr.baseline(lineTop, f.narr.lineH), mix(bg, fg, 0.55), 1, false)
+		f.narr.draw(p, noteLine(st.Lang, st.cites(n.beat)), -1, x0, f.narr.baseline(lineTop, f.narr.lineH), mix(bg, fg, 0.55), 1, false)
 		return
 	}
 	left := n.chars
@@ -1939,8 +2031,8 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	}
 }
 
-// drawBadge is a mark's number: a filled disk in the mark's colour with
-// the digit knocked out in white.
+// drawBadge is a stage's number on a card: a filled disk with the digit
+// knocked out in white, as the band's circles are.
 func (s *story) drawBadge(p painter, cx, cy, r float64, n int, col color.NRGBA, alpha float64) {
 	disk(p, cx, cy, r+1.5, s.ui.TabBarBg, 0.9*alpha)
 	disk(p, cx, cy, r, col, alpha)
@@ -1952,3 +2044,31 @@ func (s *story) drawBadge(p painter, cx, cy, r float64, n int, col color.NRGBA, 
 	w := f.width(t, true)
 	f.draw(p, t, -1, int(math.Round(cx))-w/2, f.baseline(int(math.Round(cy-r)), int(math.Round(2*r))), rgb(0xff, 0xff, 0xff), alpha, true)
 }
+
+// drawMarkBadge is a mark's letter: a rounded square in the mark's colour,
+// half wide each way of (cx, cy), the letter knocked out in white. Square,
+// so it never reads as one of the band's numbered stage circles.
+func (s *story) drawMarkBadge(p painter, cx, cy, half float64, label string, col color.NRGBA, alpha float64) {
+	square := func(h, r float64, c color.NRGBA, a float64) {
+		x0, y0, x1, y1 := cx-h, cy-h, cx+h, cy+h
+		for y := int(math.Floor(y0)) - 1; y <= int(math.Ceil(y1)); y++ {
+			for x := int(math.Floor(x0)) - 1; x <= int(math.Ceil(x1)); x++ {
+				d := roundRectDist(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+				if cov := clamp01(0.5 - d); cov > 0 {
+					p.blend(x, y, c, cov*a)
+				}
+			}
+		}
+	}
+	square(half+1.5, markBadgeR+1.5, s.ui.TabBarBg, 0.9*alpha)
+	square(half, markBadgeR, col, alpha)
+	f := s.fonts.badge
+	if half > 16 {
+		f = s.fonts.chip
+	}
+	w := f.width(label, true)
+	f.draw(p, label, -1, int(math.Round(cx))-w/2, f.baseline(int(math.Round(cy-half)), int(math.Round(2*half))), rgb(0xff, 0xff, 0xff), alpha, true)
+}
+
+// markBadgeR is a mark badge's corner radius.
+const markBadgeR = 4.0

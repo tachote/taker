@@ -135,6 +135,9 @@ type FlowStep struct {
 	StartMS    *int          `json:"start_ms,omitempty"`
 	DurationMS int           `json:"duration_ms,omitempty"`
 	Phases     []PhaseReport `json:"phases,omitempty"`
+	// cites are, per beat, the letters of the marks it points at: the
+	// description names them.
+	cites [][]string
 }
 
 // StepSource is one input file of a played step.

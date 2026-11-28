@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"image"
+	"image/gif"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -122,9 +124,15 @@ func TestFlowSpecRefusals(t *testing.T) {
 		{"two beats at one moment", step(obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "at": "hold"}, obj{"text": "y", "at": "hold"}}}), exitUsage,
 			`steps[0].say[1].at: say[0] already starts at this moment`},
 		{"pin past the marks", step(obj{"kind": "term", "file": "session.txt", "mark": "role", "say": []any{obj{"text": "x", "pin": 2}}}), exitUsage,
-			`steps[0].say[0].pin: the step has 1 mark(s), got pin 2`},
+			`steps[0].say[0].pin: the step has 1 mark(s) (A), got pin 2`},
 		{"pin zero", step(obj{"kind": "term", "file": "session.txt", "mark": "admin", "say": []any{obj{"text": "x", "pin": 0}}}), exitUsage,
-			`steps[0].say[0].pin: must be a mark number`},
+			`steps[0].say[0].pin: must be a mark's letter or its number in the step`},
+		{"pin not a letter", step(obj{"kind": "term", "file": "session.txt", "mark": "admin", "say": []any{obj{"text": "x", "pin": "a"}}}), exitUsage,
+			`steps[0].say[0].pin: must be a mark's letter (A, B, ...) or its number in the step, got "a"`},
+		{"pin letter of another step", step(obj{"kind": "term", "file": "session.txt", "mark": "admin", "say": []any{obj{"text": "x", "pin": "Z"}}}), exitUsage,
+			`steps[0].say[0].pin: mark Z is not in this step, whose marks are A`},
+		{"pin on a whole-line highlight", step(obj{"kind": "http", "request": "req.http", "hr": "1", "say": []any{obj{"text": "x", "pin": 1}}}), exitUsage,
+			`steps[0].say[0].pin: the step's highlights are whole lines, which take no pin`},
 		{"callout without marks", step(obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "style": "callout"}}}), exitUsage,
 			`steps[0].say[0]: the step has no marks to point at`},
 		{"bad style", step(obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "style": "bubble"}}}), exitUsage,
@@ -620,5 +628,49 @@ func TestFlowSpecProvenance(t *testing.T) {
 	data, _ := json.Marshal(s)
 	if _, err := parseFlowSpec(data, t.TempDir()); err == nil || !strings.Contains(err.Error(), "provenance: must be true or false") {
 		t.Errorf("a string provenance: %v", err)
+	}
+}
+
+// A pin names a mark by its flow-wide letter or by its number in the step,
+// to the same frames; the caption cites the letter. A snap step's whole-line
+// highlight takes no letter, so the effect's mark is B.
+func TestFlowPinLetters(t *testing.T) {
+	dir := specDir(t)
+	run := func(name string, pin0, pin2 any) Report {
+		s := goodSpec()
+		steps := s["steps"].([]any)
+		steps[0].(obj)["say"] = []any{"The client sends its secret.", obj{"text": "The server answers with write:admin.", "pin": pin0, "style": "callout"}}
+		steps[2].(obj)["say"] = []any{obj{"text": "Anyone lists the admins.", "pin": pin2, "focus": true}}
+		writeSpec(t, dir, name+".json", s)
+		code, stdout, stderr := runTaker(t, dir, "flow", "--spec", name+".json", "-o", name+".gif", "--json")
+		if code != 0 {
+			t.Fatalf("%s: exit %d\n%s%s", name, code, stdout, stderr)
+		}
+		return decodeReport(t, stdout)
+	}
+	rep := run("letters", "A", "B")
+	run("numbers", 1, 1)
+	frames := func(name string) [][]uint8 {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		g, err := gif.DecodeAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out [][]uint8
+		for _, im := range g.Image {
+			out = append(out, im.Pix)
+		}
+		return out
+	}
+	// The files differ only in the comment that names the spec's hash.
+	if a, b := frames("letters.gif"), frames("numbers.gif"); len(a) == 0 || !reflect.DeepEqual(a, b) {
+		t.Error("pin by letter and pin by number play different frames")
+	}
+	if !strings.Contains(rep.Description, "write:admin (marca A).") || !strings.Contains(rep.Description, "admins (marca B).") {
+		t.Errorf("description %q", rep.Description)
 	}
 }

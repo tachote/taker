@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,6 +61,7 @@ type specStep struct {
 	Say       []string
 	SayAt     []string // the moment each beat starts at; "" plays it in order
 	SayFX     []render.BeatFX
+	SayPin    []string // a pin given as a mark's letter, resolved once the marks are known
 	Impact    []string // the outro's line for each stage
 	labelsKey bool     // the labels came as "labels", not "label"
 	sayList   bool     // "say" came as a list: messages index its beats
@@ -292,7 +294,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 		}
 	}
 	st.Impact = g.strs("impact")
-	st.Say, st.SayAt, st.SayFX = g.says("say")
+	st.Say, st.SayAt, st.SayFX, st.SayPin = g.says("say")
 	_, sayStr := obj["say"].(string)
 	st.sayList = len(st.Say) > 0 && !sayStr
 	for j, a := range st.SayAt {
@@ -568,67 +570,77 @@ var sayAtRe = regexp.MustCompile(`^(request|send|response|reveal|marks|show|hold
 
 // says takes narration: a string, or a list whose items are strings (played
 // in order) or {"text": ..., "at": ...} objects tied to a moment.
-func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX) {
+func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX, pins []string) {
 	v, ok := g.obj[k]
 	if !ok || v == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if t, ok := v.(string); ok {
 		if t == "" {
 			g.fail(k, "is empty")
 		}
-		return []string{t}, []string{""}, []render.BeatFX{{}}
+		return []string{t}, []string{""}, []render.BeatFX{{}}, []string{""}
 	}
 	list, ok := v.([]any)
 	if !ok {
 		g.fail(k, "must be a string or a list of beats, got %s", jsonKind(v))
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	for i, e := range list {
 		item := fmt.Sprintf("%s[%d]", k, i)
 		switch t := e.(type) {
 		case string:
-			texts, ats, fxs = append(texts, t), append(ats, ""), append(fxs, render.BeatFX{})
+			texts, ats, fxs, pins = append(texts, t), append(ats, ""), append(fxs, render.BeatFX{}), append(pins, "")
 		case map[string]any:
 			if err := checkKeys(g.path(item), t, specSayKeys); err != nil && g.err == nil {
 				g.err = err
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 			text, _ := t["text"].(string)
 			at, isStr := t["at"].(string)
 			if _, ok := t["text"].(string); !ok {
 				g.fail(item+".text", "must be a string, got %s", jsonKind(t["text"]))
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 			if _, given := t["at"]; given && !isStr {
 				g.fail(item+".at", "must be a string, got %s", jsonKind(t["at"]))
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 			if at != "" && !sayAtRe.MatchString(at) {
 				g.fail(item+".at", "must be request, send, response, reveal, marks, show, hold or cmd:N (the Nth \"$ \" command)")
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
-			fx := g.beatFX(item, t)
+			fx, pin := g.beatFX(item, t)
 			if g.err != nil {
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
-			texts, ats, fxs = append(texts, text), append(ats, at), append(fxs, fx)
+			texts, ats, fxs, pins = append(texts, text), append(ats, at), append(fxs, fx), append(pins, pin)
 		default:
 			g.fail(item, "must be a string or {\"text\": ..., \"at\": ...}, got %s", jsonKind(e))
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
 	}
-	return texts, ats, fxs
+	return texts, ats, fxs, pins
 }
 
 // specSayKeys are the keys of a beat object.
 var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom"}
 
-// beatFX reads how a beat points at the evidence: "pin" (a mark's
-// number), "style": "callout" (a bubble beside the mark), "focus" (dim the
+// beatFX reads how a beat points at the evidence: "pin" (a mark's letter,
+// returned to be resolved once the marks are known, or its number in the
+// step), "style": "callout" (a bubble beside the mark), "focus" (dim the
 // rest) and "zoom" (ease in on the marks).
-func (g *getter) beatFX(item string, t map[string]any) render.BeatFX {
+func (g *getter) beatFX(item string, t map[string]any) (render.BeatFX, string) {
 	sub := &getter{obj: t, at: g.path(item)}
+	var letter string
+	if s, ok := t["pin"].(string); ok {
+		if render.MarkIndex(s) < 0 {
+			sub.fail("pin", "must be a mark's letter (A, B, ...) or its number in the step, got %q", s)
+		}
+		letter, t = s, maps.Clone(t)
+		delete(t, "pin")
+		sub.obj = t
+	}
 	fx := render.BeatFX{Pin: sub.int("pin"), Focus: sub.bool("focus"), Zoom: sub.bool("zoom")}
 	switch style := sub.str("style"); style {
 	case "", "footer":
@@ -638,12 +650,12 @@ func (g *getter) beatFX(item string, t map[string]any) render.BeatFX {
 		sub.fail("style", "must be footer or callout, got %q", style)
 	}
 	if _, given := t["pin"]; given && sub.err == nil && fx.Pin < 1 {
-		sub.fail("pin", "must be a mark number, 1 or more, got %d", fx.Pin)
+		sub.fail("pin", "must be a mark's letter or its number in the step, 1 or more, got %d", fx.Pin)
 	}
 	if sub.err != nil && g.err == nil {
 		g.err = sub.err
 	}
-	return fx
+	return fx, letter
 }
 
 func (g *getter) int(k string) int {
@@ -833,7 +845,7 @@ const exampleSpec = `{
       "elapsed_ms": 143,
       "say": [
         "The web client asks for a token with its own client secret.",
-        {"text": "The server answers with a token that carries write:admin.", "at": "marks", "pin": 2, "style": "callout"}
+        {"text": "The server answers with a token that carries write:admin.", "at": "marks", "pin": "A", "style": "callout"}
       ],
       "impact": ["The client sends its secret.", "The token carries write:admin unasked."]
     },
@@ -952,9 +964,11 @@ Moments (the "at" of a beat)
 Beats (a say item as an object)
   text        string            (required)     what the narration says
   at          string            next moment    when it starts (see Moments)
-  pin         integer           none           a mark to point at, by number: marks are numbered 1, 2, ... in
-                                               reading order, panes left to right, and an hr/hs/hl highlight
-                                               is a mark; the number shows as a badge on the mark
+  pin         letter or integer none           a mark to point at: its letter ("B"), or its number in the step
+                                               (2 is the step's second mark). Marks are lettered A, B, C, ...
+                                               across the whole flow, in reading order, panes left to right;
+                                               the letter shows on the mark as a square badge. An hr/hs/hl
+                                               highlight of whole lines is context, not a mark: no badge, no pin
   style       string            footer         footer (the narration card, 2 lines) or callout (a bubble beside
                                                the pinned mark, or beside all the marks; 3 lines)
   focus       bool              false          dim everything but the pinned mark (or all the marks) while the

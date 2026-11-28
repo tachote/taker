@@ -79,6 +79,44 @@ type PanelGeom struct {
 type MarkGeom struct {
 	Rect  image.Rectangle
 	Panel int
+	// Line is a highlight of whole lines (hr, hs, hl naming no columns):
+	// context for the reader, not a finding a beat points at.
+	Line bool
+}
+
+// Pinnable is the index in Marks of each mark a beat can point at, in
+// order: every mark but the whole-line highlights.
+func (g *Geometry) Pinnable() []int {
+	var out []int
+	for i, m := range g.Marks {
+		if !m.Line {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// MarkLetter names the i-th mark of a flow, from 0: A to Z, then AA, AB...
+func MarkLetter(i int) string {
+	if i < 26 {
+		return string(rune('A' + i))
+	}
+	return MarkLetter(i/26-1) + string(rune('A'+i%26))
+}
+
+// MarkIndex is the inverse of MarkLetter, -1 for a string that is not one.
+func MarkIndex(s string) int {
+	if s == "" || len(s) > 3 {
+		return -1
+	}
+	n := 0
+	for _, r := range s {
+		if r < 'A' || r > 'Z' {
+			return -1
+		}
+		n = n*26 + int(r-'A') + 1
+	}
+	return n - 1
 }
 
 // translate moves every rectangle recorded from firstRow / firstPanel /
