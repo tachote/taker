@@ -81,86 +81,49 @@ func TestArgvNeedleValues(t *testing.T) {
 	}
 }
 
-// unbalancedRE is the tell that kong's comma split cut a pattern in half.
-func TestUnbalancedRE(t *testing.T) {
-	for p, want := range map[string]bool{
-		`.{0`:       true,
-		`[a`:        true,
-		`(foo`:      true,
-		`\\{`:       true, // an escaped backslash, then a real brace
-		`\{`:        false,
-		`a\[b`:      false,
-		`.{0,3}`:    false,
-		`[a,b]`:     false,
-		`(x|y)+`:    false,
-		`tok_[0-9]`: false,
-	} {
-		if got := unbalancedRE(p); got != want {
-			t.Errorf("unbalancedRE(%q) = %v, want %v", p, got, want)
-		}
-	}
-}
-
-// Kong splits flag lists on commas, so compileRegex must put a split pattern
-// back together and leave whole patterns alone. A wrong rejoin is not
-// cosmetic: two --redact-re patterns fused into one match neither secret, and
-// the image ships with both visible.
-func TestCompileRegexCommaRejoin(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		in   []string
-		want []string
-	}{
-		{"split repeat", []string{`.{0`, `3}x`}, []string{`.{0,3}x`}},
-		{"split class", []string{`[a`, `b]+`}, []string{`[a,b]+`}},
-		{"split group", []string{`(a`, `b)`}, []string{`(a,b)`}},
-		{"separate patterns", []string{`tok_[0-9]+`, `key-[a-f]+`}, []string{`tok_[0-9]+`, `key-[a-f]+`}},
-		{"escaped brace stays whole", []string{`a\{b`, `c+`}, []string{`a\{b`, `c+`}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			res, err := compileRegex("--redact-re", tc.in)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, re := range res {
-				got = append(got, re.String())
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("compileRegex(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-// A bracket inside a character class is not an opener: `[^)]+` is a whole
-// pattern. unbalancedRE counts it anyway, so the next --redact-re is glued on
-// with a comma and neither pattern matches what it was given for.
-func TestCompileRegexKeepsClassBracketPatternsApart(t *testing.T) {
+// Each pattern compiles on its own. A spec's redact_re list, and repeated
+// regex flags, used to go through a rejoin heuristic for kong's comma
+// split; a pattern ending in an unbalanced brace glued the next one on, the
+// fused pattern matched neither secret, and both shipped in clear.
+func TestCompileRegexKeepsPatternsApart(t *testing.T) {
 	for _, in := range [][]string{
+		{`"secret":"[^"]+"}`, `Bearer [A-Za-z0-9]+`},
 		{`=[^)]+`, `sekrit[0-9]+`},
-		{`[(]tok`, `sekrit[0-9]+`},
-		{`x[{]`, `sekrit[0-9]+`},
-		{`[]a]+`, `sekrit[0-9]+`},
-		{`[^]a]+`, `sekrit[0-9]+`},
-		{`[[:alpha:]]+`, `sekrit[0-9]+`},
-		{`[\]]+`, `sekrit[0-9]+`},
+		{`x{`, `sekrit[0-9]+`},
+		{`.{0,3}x`, `[a,b]+`},
 	} {
 		res, err := compileRegex("--redact-re", in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res) != 2 {
-			t.Errorf("compileRegex(%q): got %d patterns %v, want the two that were given", in, len(res), res)
+		var got []string
+		for _, re := range res {
+			got = append(got, re.String())
+		}
+		if !slices.Equal(got, in) {
+			t.Errorf("compileRegex(%q) = %q, want the patterns as given", in, got)
 		}
 	}
-	// A class kong cut in half is still rejoined.
-	res, err := compileRegex("--redact-re", []string{`[a`, `)]+`})
-	if err != nil {
+}
+
+// The regex flags take no comma split: a comma is part of the pattern, and
+// two patterns are two flags.
+func TestRegexFlagsKeepCommas(t *testing.T) {
+	dir := t.TempDir()
+	src := "a = 1\nkey = \"AB,CD\"\ntok = sekrit42\n"
+	if err := os.WriteFile(filepath.Join(dir, "x.py"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 1 || res[0].String() != `[a,)]+` {
-		t.Errorf("split class with a bracket member = %v, want [a,)]+", res)
+	code, stdout, stderr := runTaker(t, dir, "x.py", "--redact-re", `"[A-Z]{2},[A-Z]{2}"`, "--redact-re", `sekrit[0-9]+`, "--json", "-o", "x.png")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	var rep Report
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Redactions != 2 {
+		t.Errorf("redactions = %v, want 2 (one per pattern, the comma inside the first)", rep.Redactions)
 	}
 }
 

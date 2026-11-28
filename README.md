@@ -93,10 +93,10 @@ taker [file] [flags]
 | `--repo-dir` | | `.` | Repository directory for `--git` |
 | `--highlight` | `-H` | — | Regions to highlight in red: `15`, `13,15`, `10-20`, or `15:20-45` for columns. Overlapping regions and marks draw as one box |
 | `--mark` | `-m` | — | Highlight every occurrence of this text; a comma is part of it. Repeat `-m` for more |
-| `--mark-re` | | — | Highlight every regex match. Repeatable; a comma splits the value in two (write `\,` to keep it), except inside `{}`, `[]` or `()` |
+| `--mark-re` | | — | Highlight every regex match. Repeatable; each value is one pattern, a comma included |
 | `--max-marks` | | 0 (all) | Keep at most N matches per `--mark` literal, earliest first |
 | `--redact` | | — | Hide every occurrence of this text under a black box. Repeatable; a comma splits the value in two (write `\,` to keep it). The value's parts between `-:=,/.;` and spaces (3 bytes or more) are also hidden where they stand as whole tokens, so a fragment a parser echoed is not left readable |
-| `--redact-re` | | — | Hide every regex match under a black box. Repeatable; commas split as for `--mark-re` |
+| `--redact-re` | | — | Hide every regex match under a black box. Repeatable; each value is one pattern, a comma included |
 | `--redact-keep` | | 0 | Leave the first N characters of each `--redact` match visible (`4` → `sk_l…████`). A run where any match is N characters or shorter is refused (exit 2): that match would be drawn in full |
 | `--label` | `-L` | — | Caption stating what the image proves |
 | `--context` | `-c` | 0 | Include N context lines around each highlighted line |
@@ -206,7 +206,7 @@ Renders a side-by-side Request / Response pane built to look like Burp Suite's m
 | `--hr` | Regions to highlight in the request: `8-9`, or `8:20-45` for columns |
 | `--hs` | Regions to highlight in the response: `4`, or `4:12-60` for columns |
 | `--mark` / `-m` | Highlight every occurrence of this text in either panel; a comma is part of it. Repeat `-m` for more |
-| `--mark-re` | Highlight every regex match in either panel. Repeatable; commas split as in code evidence |
+| `--mark-re` | Highlight every regex match in either panel. Repeatable; each value is one pattern |
 | `--max-marks` | Keep at most N matches per `--mark` literal, earliest first |
 | `--redact` | Hide every occurrence of this text under a black box. Repeatable; commas and parts as in code evidence |
 | `--redact-re` | Hide every regex match under a black box. Repeatable |

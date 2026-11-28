@@ -37,11 +37,11 @@ type SnapCmd struct {
 	Git        string   `name:"git" placeholder:"<rev>:<path>" help:"Render <path> at <rev> instead of the working-tree copy, e.g. HEAD:src/auth/login.py."`
 	Highlight  string   `short:"H" help:"Regions to highlight: '15', '13,15', '10-20', or '15:20-45' for columns."`
 	Mark       []string `short:"m" sep:"none" help:"Highlight every occurrence of this text; a comma is part of it. Repeat -m for more."`
-	MarkRe     []string `name:"mark-re" help:"Highlight every match of this regular expression. Repeatable."`
+	MarkRe     []string `name:"mark-re" sep:"none" help:"Highlight every match of this regular expression. Repeatable; a comma is part of the pattern."`
 	MaxMarks   int      `name:"max-marks" default:"0" help:"Keep at most N matches per --mark literal, earliest first (default: all)."`
 	Redact     []string `name:"redact" help:"Hide every occurrence of this text under a black box (secrets, tokens, PII). Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
 	RedactKeep int      `name:"redact-keep" default:"0" help:"Leave the first N characters of each --redact match visible (e.g. 4 gives sk_l…████)."`
-	RedactRe   []string `name:"redact-re" help:"Hide every regex match under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
+	RedactRe   []string `name:"redact-re" sep:"none" help:"Hide every regex match under a black box. Repeatable; a comma is part of the pattern."`
 	Label      string   `short:"L" help:"Caption strip stating what the image proves."`
 	Context    int      `short:"c" default:"0" help:"Include N context lines around each highlighted line (requires --highlight or --mark)."`
 	Wrap       bool     `short:"w" help:"Wrap long lines at a column boundary."`
@@ -67,11 +67,11 @@ type HTTPCmd struct {
 	ReqHL      string   `name:"hr" help:"Regions to highlight in request: '8-9' or '8:20-45' for columns."`
 	ResHL      string   `name:"hs" help:"Regions to highlight in response: '4' or '4:12-60' for columns."`
 	Mark       []string `short:"m" sep:"none" help:"Highlight every occurrence of this text in either panel; a comma is part of it. Repeat -m for more."`
-	MarkRe     []string `name:"mark-re" help:"Highlight every regex match in either panel. Repeatable."`
+	MarkRe     []string `name:"mark-re" sep:"none" help:"Highlight every regex match in either panel. Repeatable; a comma is part of the pattern."`
 	MaxMarks   int      `name:"max-marks" default:"0" help:"Keep at most N matches per --mark literal, earliest first (default: all)."`
 	Redact     []string `name:"redact" help:"Hide every occurrence of this text under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
 	RedactKeep int      `name:"redact-keep" default:"0" help:"Leave the first N characters of each --redact match visible."`
-	RedactRe   []string `name:"redact-re" help:"Hide every regex match under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
+	RedactRe   []string `name:"redact-re" sep:"none" help:"Hide every regex match under a black box. Repeatable; a comma is part of the pattern."`
 	Label      string   `short:"L" help:"Caption strip stating what the image proves."`
 	ReqLines   string   `name:"nr" help:"Lines to include from the request, e.g. '1-20'."`
 	ResLines   string   `name:"ns" help:"Lines to include from the response, e.g. '1-30'."`
@@ -93,11 +93,11 @@ type ExecCmd struct {
 	Output     string   `short:"o" default:"output.png" help:"Output PNG file path."`
 	Label      string   `short:"L" help:"Caption strip stating what the image proves."`
 	Mark       []string `short:"m" sep:"none" help:"Highlight every occurrence of this text; a comma is part of it. Repeat -m for more."`
-	MarkRe     []string `name:"mark-re" help:"Highlight every regex match. Repeatable."`
+	MarkRe     []string `name:"mark-re" sep:"none" help:"Highlight every regex match. Repeatable; a comma is part of the pattern."`
 	MaxMarks   int      `name:"max-marks" default:"0" help:"Keep at most N matches per --mark literal."`
 	Redact     []string `name:"redact" help:"Hide every occurrence of this text under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
 	RedactKeep int      `name:"redact-keep" default:"0" help:"Leave the first N characters of each --redact match visible."`
-	RedactRe   []string `name:"redact-re" help:"Hide every regex match under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
+	RedactRe   []string `name:"redact-re" sep:"none" help:"Hide every regex match under a black box. Repeatable; a comma is part of the pattern."`
 	WrapWidth  int      `name:"wrap-width" default:"80" help:"Columns per row before output wraps (default: 80, minimum 20)."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme. Use --list-themes to see options."`
 	Title      string   `short:"t" default:"Terminal" help:"Title shown in the window bar."`
@@ -115,11 +115,11 @@ type TermCmd struct {
 	Output     string   `short:"o" default:"output.png" help:"Output PNG file path."`
 	Label      string   `short:"L" help:"Caption strip stating what the image proves."`
 	Mark       []string `short:"m" sep:"none" help:"Highlight every occurrence of this text; a comma is part of it. Repeat -m for more."`
-	MarkRe     []string `name:"mark-re" help:"Highlight every regex match. Repeatable."`
+	MarkRe     []string `name:"mark-re" sep:"none" help:"Highlight every regex match. Repeatable; a comma is part of the pattern."`
 	MaxMarks   int      `name:"max-marks" default:"0" help:"Keep at most N matches per --mark literal."`
 	Redact     []string `name:"redact" help:"Hide every occurrence of this text under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
 	RedactKeep int      `name:"redact-keep" default:"0" help:"Leave the first N characters of each --redact match visible."`
-	RedactRe   []string `name:"redact-re" help:"Hide every regex match under a black box. Repeatable; a comma inside a value splits it into two needles - escape it with a backslash-comma."`
+	RedactRe   []string `name:"redact-re" sep:"none" help:"Hide every regex match under a black box. Repeatable; a comma is part of the pattern."`
 	WrapWidth  int      `name:"wrap-width" default:"80" help:"Columns per row before output wraps."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme. Use --list-themes to see options."`
 	Title      string   `short:"t" default:"Terminal" help:"Title shown in the window bar."`
@@ -1068,19 +1068,11 @@ func compileRegex(flag string, patterns []string) ([]*regexp.Regexp, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
+	// One pattern per value, never glued to the next: the regex flags take
+	// no comma split (sep:"none") and a spec lists its patterns one by one.
 	out := make([]*regexp.Regexp, 0, len(patterns))
-	for i := 0; i < len(patterns); i++ {
-		p := patterns[i]
+	for _, p := range patterns {
 		re, err := regexp.Compile(p)
-		// Kong splits flag lists on commas, so `.{0,3}` or `[a,b]` arrive as
-		// pieces. An open paren fails the compile, but a lone `{` or `[` is a
-		// legal literal — brace-balance is the only reliable tell. Rejoin
-		// commas until the piece both balances and compiles.
-		for (err != nil || unbalancedRE(p)) && i+1 < len(patterns) {
-			i++
-			p += "," + patterns[i]
-			re, err = regexp.Compile(p)
-		}
 		if err != nil {
 			return nil, fmt.Errorf("parse %s %q: %w", flag, p, err)
 		}
@@ -1093,54 +1085,6 @@ func compileRegex(flag string, patterns []string) ([]*regexp.Regexp, error) {
 		out = append(out, re)
 	}
 	return out, nil
-}
-
-// unbalancedRE reports p as a fragment of a split pattern: an opener rune
-// without its closer means kong's comma-split cut it in half. Inside a
-// character class a bracket is a member, not an opener: `=[^)]+` is a whole
-// pattern, and counting its ')' glued the next --redact-re onto it, so the
-// fused pattern matched neither secret and both rendered in clear. A class
-// left open at the end ("[a" from "[a,b]") is the split it looks like.
-func unbalancedRE(p string) bool {
-	depth := 0
-	inClass := false
-	for i := 0; i < len(p); i++ {
-		// Every metacharacter is ASCII, and no byte of a multi-byte UTF-8
-		// rune is, so walking bytes cannot mistake a rune for syntax.
-		c := p[i]
-		if c == '\\' {
-			i++ // the escaped byte is a literal
-			continue
-		}
-		if inClass {
-			switch {
-			case c == '[' && i+1 < len(p) && p[i+1] == ':':
-				// A POSIX class "[:alpha:]" nests inside the brackets.
-				if j := strings.Index(p[i+2:], ":]"); j >= 0 {
-					i += j + 3
-				}
-			case c == ']':
-				inClass = false
-			}
-			continue
-		}
-		switch c {
-		case '[':
-			inClass = true
-			// "[]a]" and "[^]a]": a ']' first in the class is a member.
-			if i+1 < len(p) && p[i+1] == '^' {
-				i++
-			}
-			if i+1 < len(p) && p[i+1] == ']' {
-				i++
-			}
-		case '(', '{':
-			depth++
-		case ')', '}':
-			depth--
-		}
-	}
-	return depth != 0 || inClass
 }
 
 // promptRGB is the classic shell-prompt green on the "$ " prefix.
@@ -1368,9 +1312,7 @@ func runGuard(rep *reporter, tabWidth int, redact, mark []string, redactRe []*re
 }
 
 // argvRedactRe collects the --redact-re values off the raw argv, for the
-// parse-error path, split on unescaped commas the way kong splits a parsed
-// flag list — compileRegex then rejoins a pattern whose commas kong would
-// have cut, exactly as it does on the parsed path.
+// parse-error path: one pattern per value, as the parsed flag takes them.
 func argvRedactRe(args []string) []string {
 	var out []string
 	for i, a := range args {
@@ -1386,10 +1328,8 @@ func argvRedactRe(args []string) []string {
 		default:
 			continue
 		}
-		for _, p := range kong.SplitEscaped(val, ',') {
-			if p != "" {
-				out = append(out, p)
-			}
+		if val != "" {
+			out = append(out, val)
 		}
 	}
 	return out
