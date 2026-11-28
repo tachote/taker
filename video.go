@@ -1,0 +1,349 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tachote/taker/render"
+)
+
+// A WebM is the flow for upload forms that take video and refuse GIF.
+// taker draws the frames — the same frames a GIF holds, sampled at a fixed
+// rate — and ffmpeg encodes them: VP9 in yuv420p, which every browser plays.
+// taker hands ffmpeg raw pixels through a pipe and an argument list, never a
+// shell; ffmpeg writes a temporary file next to -o that is renamed into
+// place once it is complete, so a failed encode leaves nothing behind.
+
+const (
+	flowMinFPS  = 10
+	flowMaxFPS  = 60
+	webmWarnMiB = 20 // the usual cap of an evidence upload slot
+)
+
+// errNoFFmpeg is a WebM asked for on a machine without ffmpeg.
+var errNoFFmpeg = errors.New("ffmpeg not found")
+
+// isWebM reports whether path asks for a WebM.
+func isWebM(path string) bool { return strings.EqualFold(filepath.Ext(path), ".webm") }
+
+// ffmpegArgs is the encoder's command line: raw RGBA on stdin, VP9 out.
+// Text is what the viewer reads, so the quality is set for crisp glyph
+// edges rather than a small file: constant quality, no bitrate cap.
+func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out string) []string {
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostats",
+		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
+		"-framerate", strconv.FormatFloat(fps, 'f', -1, 64), "-i", "pipe:0",
+		"-an", "-c:v", "libvpx-vp9",
+		// RGB to BT.709 with accurate rounding and full chroma
+		// interpolation, tagged as such, so browsers convert it back to the
+		// colours taker drew.
+		"-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+		"-g", strconv.Itoa(max(1, int(2*fps))), "-row-mt", "1", "-tile-columns", "2",
+		"-deadline", "good", "-cpu-used", "4",
+	}
+	if lossless {
+		args = append(args, "-pix_fmt", "yuv444p", "-lossless", "1")
+	} else {
+		args = append(args, "-pix_fmt", "yuv420p", "-crf", "20", "-b:v", "0")
+	}
+	for _, kv := range meta {
+		args = append(args, "-metadata", kv[0]+"="+kv[1])
+	}
+	return append(args, "-f", "webm", "-y", out)
+}
+
+// webmMeta is the provenance a WebM carries: a title and a comment that
+// holds what a flow GIF's comment holds. The values are already scrubbed.
+func webmMeta(title string, prov [][2]string) [][2]string {
+	var c strings.Builder
+	for i, kv := range prov {
+		if i > 0 {
+			c.WriteString("; ")
+		}
+		c.WriteString(kv[0] + "=" + strings.ReplaceAll(kv[1], "\n", " "))
+	}
+	if title == "" {
+		title = "taker flow"
+	}
+	return [][2]string{{"title", title}, {"comment", c.String()}}
+}
+
+// encodeWebM plays the story into ffmpeg and writes path through a
+// temporary file. With dry, nothing runs: the frames are counted only.
+func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, dry bool, meta [][2]string) (*render.StoryVideo, error) {
+	if dry {
+		return render.RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
+	}
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, errNoFFmpeg
+	}
+	var v *render.StoryVideo
+	err = writeOutputFile(path, ".webm", rep, func(tmp string) error {
+		var cmd *exec.Cmd
+		var stdin io.WriteCloser
+		var stderr bytes.Buffer
+		v, err = render.RenderStoryVideo(cfg, func(w, h int, fps float64) (io.Writer, error) {
+			cmd = exec.Command(bin, ffmpegArgs(w, h, fps, lossless, meta, tmp)...)
+			cmd.Stdout = io.Discard
+			cmd.Stderr = &stderr
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				return nil, err
+			}
+			stdin = in
+			if err := cmd.Start(); err != nil {
+				return nil, fmt.Errorf("start ffmpeg: %w", err)
+			}
+			return in, nil
+		})
+		if cmd == nil || cmd.Process == nil {
+			return err
+		}
+		stdin.Close()
+		werr := cmd.Wait()
+		if werr != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
+				msg = msg[i+1:]
+			}
+			if msg == "" {
+				msg = werr.Error()
+			}
+			return fmt.Errorf("ffmpeg: %s", msg)
+		}
+		return err
+	})
+	return v, err
+}
+
+// flowDescription is a caption for the evidence slot, built from what the
+// narration says, one numbered part per stage of the band: "Paso 1
+// Petición: ... Paso 2 Respuesta: ... Paso 3 Efecto: ...". A beat goes
+// with the stage its moment plays in (its phase's stage), so the two
+// stages of a sent request each get their own words. The narration is
+// already scrubbed. Separators are plain ASCII (": " and ". "), and the
+// characters upload forms refuse (guillemets, the ellipsis, backticks,
+// dashes, arrows) are spelled out or dropped.
+func flowDescription(steps []FlowStep, lang, verdict string) string {
+	var parts []string
+	for _, st := range flowStages(steps, lang) {
+		parts = append(parts, st.caption)
+	}
+	body := strings.Join(parts, " ")
+	v := strings.TrimSpace(verdict)
+	if v == "" {
+		return captionText(body, lang)
+	}
+	// The verdict is the point: when the whole is too long the stages
+	// are cut, never the verdict.
+	v = captionText(sentence(v), lang)
+	return strings.TrimSpace(captionTextN(body, lang, captionMax-1-utf8.RuneCountInString(v)) + " " + v)
+}
+
+// flowStage is one stage of the band as the captions tell it: "Paso 2
+// Respuesta: <its beats, each citing its marks>."
+type flowStage struct {
+	label   string
+	caption string
+}
+
+// flowStages is every stage of the band, in order, each with the beats that
+// start in it. The WebM's description and every keyframe's caption are cut
+// from these, so they number, cite and word a stage the same way.
+func flowStages(steps []FlowStep, lang string) []flowStage {
+	word := "Paso"
+	if lang != "es" {
+		word = "Step"
+	}
+	type stage struct {
+		label string
+		what  string // the endpoint or status, in brackets after the label
+		beats []string
+	}
+	var stages []stage
+	for _, st := range steps {
+		first := len(stages)
+		labels := st.Labels
+		if len(labels) == 0 {
+			labels = []string{st.Label}
+		}
+		for _, l := range labels {
+			stages = append(stages, stage{label: l})
+		}
+		// The request's stage names the endpoint, the response's the
+		// status; one stage for both says both.
+		req, res := &stages[first], &stages[len(stages)-1]
+		switch {
+		case req == res && st.target != "" && st.status != "":
+			req.what = st.target + ", " + st.status
+		case req == res:
+			req.what = st.target + st.status
+		default:
+			req.what, res.what = st.target, st.status
+		}
+		if st.from > 0 {
+			src := "value from step "
+			if lang == "es" {
+				src = "valor del paso "
+			}
+			if req.what != "" {
+				req.what += ", "
+			}
+			req.what += src + strconv.Itoa(st.from)
+		}
+		// The stage each beat starts in, from the phase that starts it;
+		// a beat no phase names stays with the step's first stage.
+		at := make([]int, len(st.Narration))
+		for _, ph := range st.Phases {
+			if ph.Beat >= 0 && ph.Beat < len(at) && ph.Stage > 0 {
+				at[ph.Beat] = min(max(ph.Stage-1-first, 0), len(labels)-1)
+			}
+		}
+		for j, n := range st.Narration {
+			if j < len(st.cites) {
+				if c := render.CiteMarks(lang, st.cites[j]); c != "" {
+					n = strings.TrimRight(strings.TrimSpace(n), ".") + " " + c
+				}
+			}
+			stages[first+at[j]].beats = append(stages[first+at[j]].beats, sentence(n))
+		}
+	}
+	out := make([]flowStage, len(stages))
+	for i, st := range stages {
+		p := fmt.Sprintf("%s %d %s", word, i+1, strings.TrimSpace(st.label))
+		if st.what != "" {
+			p += " (" + st.what + ")"
+		}
+		if len(st.beats) > 0 {
+			p += ": " + strings.Join(st.beats, " ")
+		}
+		out[i] = flowStage{label: st.label, caption: sentence(p)}
+	}
+	return out
+}
+
+// captionText makes s a caption an upload form takes: boxes spelled out in
+// the flow's language (angle brackets read as markup to some forms), plain
+// ASCII separators, none of the characters forms refuse (guillemets, the
+// ellipsis, backticks), one line, at most 500 characters cut at a word.
+func captionText(s, lang string) string { return captionTextN(s, lang, captionMax) }
+
+// captionMax is the most characters an evidence description takes.
+const captionMax = 500
+
+// captionTextN is captionText cut at maxRunes.
+func captionTextN(s, lang string, maxRunes int) string {
+	box := "[redacted]"
+	if lang == "es" {
+		box = "[redactado]"
+	}
+	to := " a "
+	if lang != "es" {
+		to = " to "
+	}
+	s = redactedTagRe.ReplaceAllString(s, "["+strings.Trim(box, "[]")+"$1]")
+	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ", "\r", " ", "\t", " ",
+		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to,
+		"“", "\"", "”", "\"", "‘", "'", "’", "'", "·", "-").Replace(s)
+	s = strings.Join(strings.Fields(s), " ")
+	if maxRunes < 3 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) > maxRunes {
+		r := []rune(s)[:maxRunes-3]
+		cut := string(r)
+		if i := strings.LastIndexByte(cut, ' '); i > maxRunes/2 {
+			cut = cut[:i]
+		}
+		s = strings.TrimRight(cut, " ,;:.") + "..."
+	}
+	return s
+}
+
+// sentence ends s with a full stop unless it already ends a sentence.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") || strings.HasSuffix(s, "?") || strings.HasSuffix(s, "…") {
+		return s
+	}
+	return s + "."
+}
+
+// writeKeyframes writes one PNG per stage, and per card, into dir, each
+// with the metadata a taker PNG carries, and reports their paths.
+func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []FlowStep, dry bool) ([]KeyframeReport, error) {
+	if !dry {
+		if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+			return nil, fmt.Errorf("%w: --keyframes %s is not a directory", errOutUsage, dir)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("--keyframes: %v", err)
+		}
+	}
+	var out []KeyframeReport
+	for _, k := range keys {
+		path := filepath.Join(dir, k.Name+".png")
+		beats := make([]int, len(k.Beats))
+		for i, b := range k.Beats {
+			beats[i] = b + 1
+		}
+		red := 0 // a card shows no evidence
+		if k.Step >= 0 && k.Step < len(steps) && steps[k.Step].Redactions != nil {
+			red = *steps[k.Step].Redactions
+		}
+		meta := [][2]string{
+			{"taker:version", version},
+			{"taker:generated", rep.rep.Generated},
+			{"taker:mode", "flow-keyframe"},
+		}
+		if rep.rep.Command != "" {
+			meta = append(meta, [2]string{"taker:command", rep.rep.Command})
+		}
+		meta = append(meta, [2]string{"taker:redactions", strconv.Itoa(red)})
+		if k.Card != "" {
+			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("card=%s at_ms=%d", k.Card, k.AtMS)})
+		} else {
+			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("step=%d stage=%d beats=%s at_ms=%d", k.Step+1, k.Stage+1, joinInts(beats), k.AtMS)})
+		}
+		for _, h := range rep.rep.SHA256 {
+			meta = append(meta, [2]string{"taker:sha256:" + h.Name, h.Sum})
+		}
+		if !dry {
+			img := k.Image
+			err := writeOutput(path, ".png", rep, func() ([]byte, error) { return pngWithMeta(img, meta) })
+			if err != nil {
+				return out, err
+			}
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			abs = path
+		}
+		out = append(out, KeyframeReport{Path: abs, Step: k.Step + 1, Stage: k.Stage + 1, Beats: beats, Card: k.Card != "", AtMS: k.AtMS, Redactions: red})
+	}
+	return out, nil
+}
+
+// joinInts is "1,2", "" for none.
+func joinInts(ns []int) string {
+	s := make([]string, len(ns))
+	for i, n := range ns {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ",")
+}
+
+// redactedTagRe is a box of the report's narration that names its value.
+var redactedTagRe = regexp.MustCompile(`<redacted( S[0-9]+)>`)

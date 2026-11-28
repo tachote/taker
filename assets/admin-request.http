@@ -1,0 +1,4 @@
+GET /v1/admin/users HTTP/1.1
+Host: api.example.com
+Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ3ZWJfYXBwIn0
+Accept: application/json

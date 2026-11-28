@@ -1,0 +1,79 @@
+{
+  "title": "Token con alcance no pedido → API admin",
+  "lang": "es",
+  "captured_at": "2026-11-27T14:03:00Z",
+  "redact_re": [
+    "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+"
+  ],
+  "last_hold": 1.2,
+  "intro": {
+    "summary": "La app pide un token solo con read:users y el servidor le da también write:admin."
+  },
+  "outro": {
+    "verdict": "Impacto: el token trae write:admin sin pedirlo y lee cuentas admin"
+  },
+  "steps": [
+    {
+      "labels": [
+        "Petición",
+        "Respuesta"
+      ],
+      "kind": "http",
+      "request": "token-request.http",
+      "response": "token-response.http",
+      "hr": "6",
+      "mark": [
+        "scope=read:users",
+        "write:admin"
+      ],
+      "redact": [
+        "sk_live_4xT9mK2pQrN8vW1"
+      ],
+      "redact_keep": 8,
+      "wrap_width": 60,
+      "animate": "send",
+      "elapsed_ms": 143,
+      "say": [
+        {
+          "text": "La app pide un token solo con read:users y envía su secreto, sk_live_4xT9mK2pQrN8vW1.",
+          "at": "request",
+          "pin": "A"
+        },
+        {
+          "text": "El token vuelve también con write:admin, que la app no pidió.",
+          "at": "marks",
+          "pin": "B"
+        }
+      ],
+      "impact": [
+        "La app pide solo read:users.",
+        "El token trae también write:admin."
+      ]
+    },
+    {
+      "label": "Efecto",
+      "kind": "http",
+      "request": "admin-request.http",
+      "response": "admin-response.http",
+      "mark": [
+        "\"role\": \"admin\""
+      ],
+      "wrap_width": 60,
+      "animate": "send",
+      "elapsed_ms": 98,
+      "say": [
+        {
+          "text": "Con el mismo token, S2, la app pide las cuentas de administración.",
+          "at": "request"
+        },
+        {
+          "text": "La lista vuelve con dos cuentas de rol admin.",
+          "at": "marks",
+          "focus": true,
+          "zoom": true
+        }
+      ],
+      "impact": "El token lee las cuentas de administración."
+    }
+  ]
+}
