@@ -519,7 +519,7 @@ func TestStoryPacing(t *testing.T) {
 	// The verdict pulses once: a frame at its pulse differs from the
 	// settled card, which a frame long after equals.
 	outro := &StoryCard{Stages: cards[1:], Verdict: "Admin", Lang: "en"}
-	in := float64(len(outro.Stages)+1) * cardStagger
+	in := s.verdictInMS(outro)
 	settled := s.cardFrame(outro, true, 1e6)
 	if !bytes.Equal(s.cardFrame(outro, true, in+cardFadeMS+50).Pix, settled.Pix) {
 		t.Error("the card moves before the pulse")

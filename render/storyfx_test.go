@@ -378,8 +378,10 @@ func TestSpotlightKeepsBadges(t *testing.T) {
 }
 
 // With an outro verdict, the last step's last beat holds its peak to the
-// end; at the peak the band's last node turns red and the verdict chip
-// shows in free space; the outro's verdict has landed from its first frame.
+// end; at the peak the band's last node turns red. The verdict is never
+// drawn over the evidence: no step frame changes with the verdict's text,
+// and the outro shows it only once its rows are in, at least as large as
+// they are.
 func TestClimax(t *testing.T) {
 	steps := storySteps(t)
 	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
@@ -390,7 +392,7 @@ func TestClimax(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := s.steps[2]
-	if s.climax == nil || s.climax.beat != 0 || !s.climax.found {
+	if s.climax == nil || s.climax.beat != 0 {
 		t.Fatalf("climax %+v", s.climax)
 	}
 	end := s.fxAt(st, 0, st.dur-1)
@@ -400,39 +402,63 @@ func TestClimax(t *testing.T) {
 	if before := s.fxAt(st, 0, s.climaxPeak(st, 0)-1); before.hot != -1 {
 		t.Errorf("the climax starts before the peak: %+v", before)
 	}
-	// The chip sits in free space of the peak view, clear of the marks.
-	occ := s.occupancy(st, s.peakView(st, 0))
-	if r := (image.Rectangle{Min: s.climax.at, Max: s.climax.at.Add(s.climax.sprite.Rect.Size())}); !occ.free(r) {
-		t.Errorf("the chip at %v covers the evidence", r)
-	}
-	// A frame at the peak: the last node is red.
-	var peak *image.NRGBA
-	cfg.observe = func(img *image.NRGBA, _ *image.Alpha, fi frameInfo) {
-		if fi.step == 2 && !fi.transition {
-			peak = cloneNRGBA(img)
+	// Every step frame below the band, with and without the verdict.
+	below := func(cfg *StoryConfig) (frames [][]byte, peak *image.NRGBA) {
+		cfg.observe = func(img *image.NRGBA, _ *image.Alpha, fi frameInfo) {
+			if fi.step >= 0 && !fi.transition {
+				frames = append(frames, slices.Clone(img.Pix[flowBandH*img.Stride:]))
+				if fi.step == 2 {
+					peak = cloneNRGBA(img)
+				}
+			}
 		}
+		s, _ := newStory(cfg)
+		s.run(gifSink{newFrameSink(s.lay.Width, s.lay.Height)})
+		return frames, peak
 	}
-	s, _ = newStory(cfg)
-	s.run(gifSink{newFrameSink(s.lay.Width, s.lay.Height)})
+	with, peak := below(cfg)
+	other := *cfg
+	other.Outro = &StoryCard{Lang: "en", Stages: outro.Stages, Verdict: "Impact: a different and much longer verdict"}
+	without, _ := below(&other)
 	if peak == nil {
 		t.Fatal("no frame of the last step")
+	}
+	if len(with) != len(without) {
+		t.Fatalf("%d step frames with one verdict, %d with another", len(with), len(without))
+	}
+	for i := range with {
+		if !bytes.Equal(with[i], without[i]) {
+			t.Fatalf("step frame %d: the verdict draws over the evidence or the narration", i)
+		}
 	}
 	j := s.lastStage(2)
 	if got := peak.NRGBAAt(s.f.band.cx[j]-flowCircleR+3, s.f.band.cy); got != s.danger() {
 		t.Errorf("the last node is %v at the peak, want %v", got, s.danger())
 	}
-	if s.climaxClean == nil {
-		t.Error("no clean climax frame to fade from")
+	// On the outro: no verdict until the last row is in, then the verdict
+	// in a face no smaller than the rows'.
+	if s.verdictSprite(outro.Verdict).Rect.Dy() < s.cards.row.lineH+16 {
+		t.Error("the verdict is smaller than the rows")
 	}
-	// Landed, the outro's verdict is there at t=0; otherwise it fades in.
-	vr := spriteRect(s.climax.sprite, s.verdictAt)
-	px := image.Pt(vr.Min.X+vr.Dy()/2, vr.Min.Y+2)
-	if fr := s.cardFrame(outro, true, 0); fr.NRGBAAt(px.X, px.Y) == s.danger() {
-		t.Error("an outro not landed shows its verdict at once")
+	red := func(fr *image.NRGBA) bool {
+		for y := flowBandH; y < fr.Rect.Dy()-s.lay.FootH; y++ {
+			for x := 0; x < fr.Rect.Dx(); x++ {
+				if fr.NRGBAAt(x, y) == s.danger() {
+					return true
+				}
+			}
+		}
+		return false
 	}
-	s.landed = true
-	if fr := s.cardFrame(outro, true, 0); fr.NRGBAAt(px.X, px.Y) == s.ui.ChromeBg {
-		t.Error("a landed verdict is not there at the outro's start")
+	rowsIn := float64(len(outro.Stages)-1)*cardStagger + cardFadeMS
+	if s.verdictInMS(outro) < rowsIn {
+		t.Errorf("the verdict starts at %.0f ms, before the rows are in at %.0f", s.verdictInMS(outro), rowsIn)
+	}
+	if red(s.cardFrame(outro, true, 0)) || red(s.cardFrame(outro, true, s.verdictInMS(outro)/cfg.Speed)) {
+		t.Error("the verdict shows before the rows are in")
+	}
+	if !red(s.cardFrame(outro, true, 1e6)) {
+		t.Error("no verdict on the settled outro")
 	}
 	// No outro, no climax: the zoom eases back out.
 	cfg.Outro = nil
