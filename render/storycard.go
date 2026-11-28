@@ -161,7 +161,7 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 	fg := strongText(ui.ChromeBg)
 	muted := mix(fg, ui.ChromeBg, 0.38)
 	acc := ui.TabAccent
-	red := s.steps[0].Theme.UI.HighlightBorder
+	red := s.danger()
 	w := s.cardW()
 	x0 := (s.lay.Width - w) / 2
 	top, bottom := flowBandH, s.lay.Height
@@ -252,12 +252,19 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 	if c.Verdict != "" {
 		in := float64(el) * cardStagger
 		a, dy = alpha()
+		if s.landed {
+			// The chip flew here from the climax: it is in already.
+			in, a, dy = 0, 1, 0
+		}
 		y += gap
-		ch := f.chip.lineH + 16
-		cw := f.chip.width(c.Verdict, true) + 40
-		r := image.Rect(x0, y+dy, x0+cw, y+dy+ch)
-		pill(p, r, float64(ch)/2, mix(ui.ChromeBg, red, 0.2), red, a, a, 1.5)
-		f.chip.draw(p, c.Verdict, -1, x0+20, f.chip.baseline(r.Min.Y, ch), fg, a, true)
+		spr := s.verdictSprite(c.Verdict)
+		at := image.Pt(x0-spriteMargin, y+dy-spriteMargin)
+		if dy == 0 {
+			s.verdictAt = at
+		}
+		drawSprite(p, spr, at, 1, a)
+		r := spriteRect(spr, at)
+		ch := r.Dy()
 		// One pulse once it is in, to say: this is the finding.
 		if k := (t*s.speed - in - cardPulseAtMS) / rippleMS; k >= 0 && k < 1 {
 			grow := 2 + 10*easeOut(k)

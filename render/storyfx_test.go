@@ -323,3 +323,71 @@ func TestSpotlightKeepsBadges(t *testing.T) {
 		}
 	}
 }
+
+// With an outro verdict, the last step's last beat holds its peak to the
+// end; at the peak the band's last node turns red and the verdict chip
+// shows in free space; the outro's verdict has landed from its first frame.
+func TestClimax(t *testing.T) {
+	steps := storySteps(t)
+	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
+	outro := &StoryCard{Lang: "en", Verdict: "Impact: admin takeover", Stages: []CardStage{{Label: "Request"}, {Label: "Code"}, {Label: "Effect"}}}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 4, HoldMS: 200, LastHoldMS: 1500, Outro: outro}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[2]
+	if s.climax == nil || s.climax.beat != 0 || !s.climax.found {
+		t.Fatalf("climax %+v", s.climax)
+	}
+	end := s.fxAt(st, 0, st.dur-1)
+	if int(end.zoomK) != s.zoomSteps() || int(end.spotK) != s.spotSteps() || int(end.hot) != rippleSteps {
+		t.Errorf("at the step's end: %+v, want the peak held and the climax in", end)
+	}
+	if before := s.fxAt(st, 0, s.climaxPeak(st, 0)-1); before.hot != -1 {
+		t.Errorf("the climax starts before the peak: %+v", before)
+	}
+	// The chip sits in free space of the peak view, clear of the marks.
+	occ := s.occupancy(st, s.peakView(st, 0))
+	if r := (image.Rectangle{Min: s.climax.at, Max: s.climax.at.Add(s.climax.sprite.Rect.Size())}); !occ.free(r) {
+		t.Errorf("the chip at %v covers the evidence", r)
+	}
+	// A frame at the peak: the last node is red.
+	var peak *image.NRGBA
+	cfg.observe = func(img *image.NRGBA, _ *image.Alpha, fi frameInfo) {
+		if fi.step == 2 && !fi.transition {
+			peak = cloneNRGBA(img)
+		}
+	}
+	s, _ = newStory(cfg)
+	s.run(gifSink{newFrameSink(s.lay.Width, s.lay.Height)})
+	if peak == nil {
+		t.Fatal("no frame of the last step")
+	}
+	j := s.lastStage(2)
+	if got := peak.NRGBAAt(s.f.band.cx[j]-flowCircleR+3, s.f.band.cy); got != s.danger() {
+		t.Errorf("the last node is %v at the peak, want %v", got, s.danger())
+	}
+	if s.climaxClean == nil {
+		t.Error("no clean climax frame to fade from")
+	}
+	// Landed, the outro's verdict is there at t=0; otherwise it fades in.
+	vr := spriteRect(s.climax.sprite, s.verdictAt)
+	px := image.Pt(vr.Min.X+vr.Dy()/2, vr.Min.Y+2)
+	if fr := s.cardFrame(outro, true, 0); fr.NRGBAAt(px.X, px.Y) == s.danger() {
+		t.Error("an outro not landed shows its verdict at once")
+	}
+	s.landed = true
+	if fr := s.cardFrame(outro, true, 0); fr.NRGBAAt(px.X, px.Y) == s.ui.ChromeBg {
+		t.Error("a landed verdict is not there at the outro's start")
+	}
+	// No outro, no climax: the zoom eases back out.
+	cfg.Outro = nil
+	s, _ = newStory(cfg)
+	if s.climax != nil {
+		t.Error("a climax without an outro")
+	}
+	if f := s.fxAt(s.steps[2], 0, s.steps[2].dur-1); f.zoomK != 0 || f.hot != -1 {
+		t.Errorf("without an outro the zoom is held: %+v", f)
+	}
+}

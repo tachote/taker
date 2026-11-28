@@ -36,6 +36,7 @@ type fxState struct {
 	spotK  int8 // dimming, 0..s.spotSteps
 	zoomK  int8 // 0..s.zoomSteps
 	pulseK int8 // -1 none, else 0..rippleSteps
+	hot    int8 // the climax's entrance: -1 none, else 0..rippleSteps
 }
 
 // region is what beat b points at, in step coordinates: its pinned mark,
@@ -71,7 +72,7 @@ func (st *storyStep) beatSpan(b int) (from, to float64) {
 
 // fxAt is the effects at t ms into the step, with beat b on screen.
 func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
-	f := fxState{beat: -1, pulseK: -1}
+	f := fxState{beat: -1, pulseK: -1, hot: -1}
 	if b < 0 || st.region(b).Empty() {
 		return f
 	}
@@ -81,10 +82,18 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 	}
 	f.beat = int8(b)
 	from, to := st.beatSpan(b)
+	climax := s.isClimax(st, b)
 	ramp := func(ms float64) float64 {
 		ms /= s.speed
+		if climax {
+			// Held at its peak into the outro: no way back out.
+			return clamp01((t - from) / math.Min(ms, to-from))
+		}
 		ms = math.Min(ms, (to-from)/2)
 		return clamp01(math.Min((t-from)/ms, (to-t)/ms))
+	}
+	if peak := s.climaxPeak(st, b); climax && t >= peak {
+		f.hot = int8(math.Round(math.Min(1, (t-peak)/(rippleMS/s.speed)) * rippleSteps))
 	}
 	f.spotK = int8(math.Round(easeInOut(ramp(spotMS)) * float64(s.spotSteps())))
 	if fx.Zoom {

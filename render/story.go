@@ -539,6 +539,22 @@ type story struct {
 	// sampled; fps, for a video, sets the frame count of a transition.
 	tick, progMS, fps float64
 	keys              []Keyframe
+	// climax is the last step's held peak and verdict chip (nil: none);
+	// climaxClean, its last frame without the chip, which the outro
+	// transition fades from while the chip flies to the card; landed, the
+	// outro's verdict is there from its first frame.
+	climax      *climaxPlan
+	climaxClean *image.NRGBA
+	flight      *chipFlight
+	landed      bool
+	verdictAt   image.Point // the outro verdict sprite's top-left, settled
+}
+
+// chipFlight is the verdict chip moving from the climax to the outro card
+// over a transition, in frame coordinates.
+type chipFlight struct {
+	sprite   *image.RGBA
+	from, to image.Point
 }
 
 // RenderStory composes and encodes a story.
@@ -610,8 +626,17 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	last, lastPos, lastStep := prevLast, s.lastStage(n-1), s.steps[n-1]
 	if s.cfg.Outro != nil {
 		total := s.lastStage(n-1) + 1
-		clock += s.transition(sink, prevLast, s.cardFrame(s.cfg.Outro, true, 0), lastPos, total, lastStep, nil, 1)
+		from := prevLast
+		if s.climax != nil && s.climax.found && s.climaxClean != nil {
+			// The chip flies from the climax to the verdict's place.
+			s.cardFrame(s.cfg.Outro, true, math.Inf(1))
+			from = s.climaxClean
+			s.flight = &chipFlight{sprite: s.climax.sprite, from: s.climax.at.Add(image.Pt(0, flowBandH)), to: s.verdictAt}
+		}
+		clock += s.transition(sink, from, s.cardFrame(s.cfg.Outro, true, 0), lastPos, total, lastStep, nil, 1)
+		s.landed, s.flight = s.flight != nil, nil
 		clock += s.playCard(sink, buf, s.cfg.Outro, true, clock)
+		s.landed = false
 		last, lastPos, lastStep = cloneNRGBA(buf), total, nil
 	}
 	// A GIF loops back to the start; a video ends on the last scene.
@@ -765,6 +790,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			}
 		}
 	}
+	s.climax = s.planClimax()
 	return s, nil
 }
 
@@ -1377,6 +1403,14 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			if s.lay.NarrH > 0 {
 				s.drawNarration(buf, st, n, c, false)
 			}
+			if fx.hot >= 0 {
+				// The climax: the frame without its chip is where the
+				// outro transition starts, the chip flying from it.
+				k := float64(fx.hot) / rippleSteps
+				s.drawClimaxBand(buf, st, k, prog)
+				s.climaxClean = cloneNRGBA(buf)
+				s.drawClimaxChip(overlay{img: buf, mask: mask}, k)
+			}
 			if s.cfg.observe != nil {
 				s.cfg.observe(buf, mask, frameInfo{step: st.idx})
 			}
@@ -1504,6 +1538,11 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 		s.drawTitle(fr)
 		if sa != nil {
 			s.drawRedactBadge(fr, sa, 1-e)
+		}
+		if fl := s.flight; fl != nil {
+			at := image.Pt(int(math.Round(float64(fl.from.X)+float64(fl.to.X-fl.from.X)*e)),
+				int(math.Round(float64(fl.from.Y)+float64(fl.to.Y-fl.from.Y)*e)))
+			drawSprite(imgPainter{fr}, fl.sprite, at, 1, 1)
 		}
 		step := -1
 		if sb != nil {
