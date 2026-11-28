@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 )
 
 // The upload plan maps what a flow wrote onto Integrates' evidence slots,
@@ -38,14 +37,13 @@ type UploadSlot struct {
 
 const (
 	uploadMaxEvidence = 5
-	uploadMaxRunes    = 500
 )
 
 // uploadPlan builds the plan from the report the run has filled.
 func uploadPlan(cmd *FlowCmd, rep *reporter, o *flowOpts) []UploadSlot {
 	var plan []UploadSlot
 	out := cmd.Output
-	anim := UploadSlot{Slot: "ANIMATION", Path: out, Description: uploadText(rep.scrub(rep.rep.Description), o.lang)}
+	anim := UploadSlot{Slot: "ANIMATION", Path: out, Description: captionText(rep.scrub(rep.rep.Description), o.lang)}
 	if !isWebM(out) {
 		anim.Path = strings.TrimSuffix(out, filepath.Ext(out)) + ".webm"
 		again := "taker flow ... -o " + singleQuote(anim.Path)
@@ -59,11 +57,6 @@ func uploadPlan(cmd *FlowCmd, rep *reporter, o *flowOpts) []UploadSlot {
 	}
 	plan = append(plan, anim)
 
-	labels := stageLabels(rep.rep.Steps)
-	word := "Paso"
-	if o.lang != "es" {
-		word = "Step"
-	}
 	last := map[int]int{} // stage (1-based) -> index into Keyframes
 	for i, k := range rep.rep.Keyframes {
 		base := strings.ToLower(filepath.Base(k.Path))
@@ -77,20 +70,16 @@ func uploadPlan(cmd *FlowCmd, rep *reporter, o *flowOpts) []UploadSlot {
 		}
 		last[stage] = i
 	}
-	beats := stageBeats(rep.rep.Steps)
+	stages := flowStages(rep.rep.Steps, o.lang)
 	n := 0
-	for stage := 1; stage <= len(labels) && n < uploadMaxEvidence; stage++ {
+	for stage := 1; stage <= len(stages) && n < uploadMaxEvidence; stage++ {
 		i, ok := last[stage]
 		if !ok {
 			continue
 		}
 		n++
-		text := fmt.Sprintf("%s %d %s", word, stage, strings.TrimSpace(labels[stage-1]))
-		if b := beats[stage]; len(b) > 0 {
-			text += ": " + strings.Join(b, " ")
-		}
 		plan = append(plan, UploadSlot{Slot: fmt.Sprintf("EVIDENCE%d", n), Path: rep.rep.Keyframes[i].Path,
-			Description: uploadText(rep.scrub(sentence(text)), o.lang)})
+			Description: captionText(rep.scrub(stages[stage-1].caption), o.lang)})
 	}
 	for i := range plan {
 		p := &plan[i]
@@ -99,67 +88,6 @@ func uploadPlan(cmd *FlowCmd, rep *reporter, o *flowOpts) []UploadSlot {
 			p.Slot, singleQuote(p.Path), singleQuote(p.Description))
 	}
 	return plan
-}
-
-// stageLabels is every stage of the band, in order.
-func stageLabels(steps []FlowStep) []string {
-	var out []string
-	for _, st := range steps {
-		if len(st.Labels) > 0 {
-			out = append(out, st.Labels...)
-		} else {
-			out = append(out, st.Label)
-		}
-	}
-	return out
-}
-
-// stageBeats is each stage's narration (1-based), each beat a sentence. A
-// beat goes with the stage its phase starts in, as in flowDescription.
-func stageBeats(steps []FlowStep) map[int][]string {
-	out := map[int][]string{}
-	first := 0
-	for _, st := range steps {
-		n := max(1, len(st.Labels))
-		at := make([]int, len(st.Narration))
-		for _, ph := range st.Phases {
-			if ph.Beat >= 0 && ph.Beat < len(at) && ph.Stage > 0 {
-				at[ph.Beat] = min(max(ph.Stage-1-first, 0), n-1)
-			}
-		}
-		for j, b := range st.Narration {
-			s := first + at[j] + 1
-			out[s] = append(out[s], sentence(b))
-		}
-		first += n
-	}
-	return out
-}
-
-// uploadText is a caption an upload form takes: plain ASCII separators,
-// none of the characters forms refuse (guillemets, the ellipsis,
-// backticks), one line, at most 500 characters cut at a word.
-func uploadText(s, lang string) string {
-	box := "[redacted]"
-	if lang == "es" {
-		box = "[redactado]"
-	}
-	to := " to "
-	if lang == "es" {
-		to = " a "
-	}
-	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ", "\r", " ", "\t", " ",
-		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to,
-		"“", "\"", "”", "\"", "‘", "'", "’", "'", "·", "-").Replace(s)
-	s = strings.Join(strings.Fields(s), " ")
-	if utf8.RuneCountInString(s) > uploadMaxRunes {
-		cut := string([]rune(s)[:uploadMaxRunes-3])
-		if i := strings.LastIndexByte(cut, ' '); i > uploadMaxRunes/2 {
-			cut = cut[:i]
-		}
-		s = strings.TrimRight(cut, " ,;:.") + "..."
-	}
-	return s
 }
 
 // singleQuote is s as one single-quoted shell word.

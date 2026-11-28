@@ -137,6 +137,27 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 // characters upload forms refuse (guillemets, the ellipsis, backticks,
 // dashes, arrows) are spelled out or dropped.
 func flowDescription(steps []FlowStep, lang, verdict string) string {
+	var parts []string
+	for _, st := range flowStages(steps, lang) {
+		parts = append(parts, st.caption)
+	}
+	if v := strings.TrimSpace(verdict); v != "" {
+		parts = append(parts, sentence(v))
+	}
+	return captionText(strings.Join(parts, " "), lang)
+}
+
+// flowStage is one stage of the band as the captions tell it: "Paso 2
+// Respuesta: <its beats, each citing its marks>."
+type flowStage struct {
+	label   string
+	caption string
+}
+
+// flowStages is every stage of the band, in order, each with the beats that
+// start in it. The WebM's description and every keyframe's caption are cut
+// from these, so they number, cite and word a stage the same way.
+func flowStages(steps []FlowStep, lang string) []flowStage {
 	word := "Paso"
 	if lang != "es" {
 		word = "Step"
@@ -172,19 +193,22 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 			stages[first+at[j]].beats = append(stages[first+at[j]].beats, sentence(n))
 		}
 	}
-	var parts []string
+	out := make([]flowStage, len(stages))
 	for i, st := range stages {
 		p := fmt.Sprintf("%s %d %s", word, i+1, strings.TrimSpace(st.label))
 		if len(st.beats) > 0 {
 			p += ": " + strings.Join(st.beats, " ")
 		}
-		parts = append(parts, sentence(p))
+		out[i] = flowStage{label: st.label, caption: sentence(p)}
 	}
-	if v := strings.TrimSpace(verdict); v != "" {
-		parts = append(parts, sentence(v))
-	}
-	s := strings.Join(parts, " ")
-	// Angle brackets read as markup to some forms: the box is spelled out.
+	return out
+}
+
+// captionText makes s a caption an upload form takes: boxes spelled out in
+// the flow's language (angle brackets read as markup to some forms), plain
+// ASCII separators, none of the characters forms refuse (guillemets, the
+// ellipsis, backticks), one line, at most 500 characters cut at a word.
+func captionText(s, lang string) string {
 	box := "[redacted]"
 	if lang == "es" {
 		box = "[redactado]"
@@ -194,8 +218,9 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 		to = " to "
 	}
 	s = redactedTagRe.ReplaceAllString(s, "["+strings.Trim(box, "[]")+"$1]")
-	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ",
-		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to).Replace(s)
+	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ", "\r", " ", "\t", " ",
+		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to,
+		"“", "\"", "”", "\"", "‘", "'", "’", "'", "·", "-").Replace(s)
 	s = strings.Join(strings.Fields(s), " ")
 	const maxRunes = 500
 	if utf8.RuneCountInString(s) > maxRunes {
