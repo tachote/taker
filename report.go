@@ -510,6 +510,15 @@ func (r *reporter) scrubSecrets() {
 		for j := range st.Narration {
 			st.Narration[j] = r.scrub(st.Narration[j])
 		}
+		// A capture's directory or file name can carry the token it holds,
+		// and a mark literal can name a redacted value.
+		st.Path = r.scrub(st.Path)
+		for j := range st.Sources {
+			st.Sources[j].Path = r.scrub(st.Sources[j].Path)
+		}
+		for j := range st.Marks {
+			st.Marks[j].Needle = r.scrub(st.Marks[j].Needle)
+		}
 	}
 	r.rep.Output = r.scrub(r.rep.Output)
 	r.rep.Description = r.scrub(r.rep.Description)

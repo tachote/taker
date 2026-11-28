@@ -178,3 +178,33 @@ func specStepFor(t *testing.T, dir string, spec []byte) *render.StoryStep {
 	}
 	return ss
 }
+
+// Audit t1: the report kept a step's path, its sources' paths and its mark
+// literals as typed, the redacted token in the capture's directory name
+// and in the mark included.
+func TestFlowReportScrubsStepPathsAndMarks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "cap-ZQSECRETAAA111"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{
+		"cap-ZQSECRETAAA111/req.http": "GET /admin HTTP/1.1\nHost: api.example.test\nAuthorization: Bearer ZQSECRETAAA111\n\n",
+		"res.http":                    "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"role\": \"admin\"}\n",
+		"session.txt":                 "$ curl -H 'Authorization: Bearer ZQSECRETAAA111' https://api.example.test/admin\n{\"role\": \"admin\"}\n",
+	})
+	code, rep, stderr, all := auditRun(t, dir, obj{
+		"title": "Cross step",
+		"steps": []any{
+			obj{"kind": "http", "request": "cap-ZQSECRETAAA111/req.http", "response": "res.http", "redact": "ZQSECRETAAA111",
+				"mark": "Authorization: Bearer ZQSECRETAAA111", "say": "The client sends its token."},
+			obj{"kind": "term", "file": "session.txt", "mark": "Bearer ZQSECRETAAA111", "say": "Then it calls admin."},
+		},
+	})
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if len(rep.Steps) != 2 || rep.Steps[0].Path == "" || len(rep.Steps[0].Sources) != 2 || len(rep.Steps[1].Marks) == 0 {
+		t.Fatalf("report lacks the step records: %+v", rep.Steps)
+	}
+	noSecret(t, all, "ZQSECRETAAA111")
+}
