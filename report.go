@@ -66,6 +66,10 @@ type Report struct {
 	FPS         int              `json:"fps,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
+	// Pacing (a dry run), UploadPlan and Notes are flowergo.go's.
+	Pacing     *FlowPacing  `json:"pacing,omitempty"`
+	UploadPlan []UploadSlot `json:"upload_plan,omitempty"`
+	Notes      []string     `json:"notes,omitempty"`
 	// Command is the argv line that produced the image and Generated the UTC
 	// time — provenance a reviewer can check without trusting the caption.
 	Command   string       `json:"command,omitempty"`
@@ -541,6 +545,7 @@ func (r *reporter) scrubSecrets() {
 	for i := range r.rep.Keyframes {
 		r.rep.Keyframes[i].Path = r.scrub(r.rep.Keyframes[i].Path)
 	}
+	r.scrubErgo()
 }
 
 // scrubMeta masks one provenance value. ANSI escapes inside a recorded

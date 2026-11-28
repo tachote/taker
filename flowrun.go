@@ -33,6 +33,7 @@ type flowOpts struct {
 	// intro and outro are the spec's cards, nil when it asks for none.
 	intro, outro *render.StoryCard
 	impactAt     []string // each stage's impact key, for messages
+	targetS      float64  // the spec's target_s, 0 for none
 }
 
 // Narration-era defaults: a step's own animation and beats take the time;
@@ -51,7 +52,7 @@ func storyOptions(cmd *FlowCmd, rep *reporter, sp *flowSpec, argv []string) (*fl
 	hold, lastHold := cmd.Hold, cmd.LastHold
 	holdGiven := sp == nil || specFlagGiven(argv, "--hold")
 	if sp != nil {
-		o.lang = sp.Lang
+		o.lang, o.targetS = sp.Lang, sp.TargetS
 		if sp.Theme != "" && !specFlagGiven(argv, "-T", "--theme") {
 			o.themeName = sp.Theme
 		}
@@ -560,6 +561,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	if st.Anim == "none" || ss.NoMarks == nil || ss.Blank == nil {
 		ss.Animate = render.AnimNone
 	}
+	elapsedNote(rep, st, ss)
 	if st.ElapsedMS >= 0 && !st.elapsedFromHAR && (ss.Animate == render.AnimNone || !ss.StatusChip) {
 		rep.warn("%s.elapsed_ms: no status chip shows it (the step has no response, or plays none)", st.at)
 	}
@@ -751,6 +753,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 			return rep.fail(exitFail, kindOutput, "%v", err)
 		}
 	}
+	flowErgo(cmd, rep, o, cfg, timing, duration, beatAt)
 	if webm {
 		rep.rep.Width, rep.rep.Height = w, h
 		if cmd.DryRun {
