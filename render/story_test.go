@@ -581,3 +581,24 @@ func TestMarkLetters(t *testing.T) {
 		t.Error("MarkIndex takes only capital letters")
 	}
 }
+
+// A mark's text is what it covers as drawn: a run under a box is one
+// RedactRune, a wrapped line joins without a space.
+func TestMarkText(t *testing.T) {
+	row := func(y, line int, text string, cont bool) RowGeom {
+		r := RowGeom{Rect: image.Rect(0, y, 200, y+10), TextX: 0, Text: text, Line: line, Continuation: cont}
+		for i := range text {
+			r.Stops = append(r.Stops, (i+1)*10)
+		}
+		return r
+	}
+	g := &Geometry{
+		Rows:       []RowGeom{row(0, 3, "key=sk_abc", false), row(10, 3, "def;", true), row(20, 4, "other", false)},
+		Marks:      []MarkGeom{{Rect: image.Rect(0, 0, 200, 20)}},
+		Redactions: []image.Rectangle{image.Rect(40, 0, 100, 10), image.Rect(0, 10, 30, 20)},
+	}
+	text, line := g.MarkText(0)
+	if want := "key=;"; text != want || line != 3 {
+		t.Errorf("MarkText = %q line %d, want %q line 3", text, line, want)
+	}
+}

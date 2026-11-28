@@ -246,7 +246,7 @@ type BeatTiming struct {
 	// Cites are the marks the beat points at: its pin, or every mark of
 	// the step for a focus, zoom or callout beat.
 	Cites []string
-	// Style is "card" or "callout", as played; Fallback, a callout said in
+	// Style is "card" or "callout", as asked; Fallback, a callout said in
 	// the card for want of room beside the mark.
 	Style          string
 	Fallback       bool
@@ -589,7 +589,7 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 			if fx := st.fx(b); fx.Pin > 0 && fx.Pin <= len(st.pins) {
 				bt.Pin = st.letter(fx.Pin - 1)
 			}
-			if _, ok := st.callouts[b]; ok {
+			if st.fx(b).Callout {
 				bt.Style = "callout"
 			}
 			for _, ph := range st.phases {

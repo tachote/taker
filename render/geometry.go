@@ -96,6 +96,68 @@ func (g *Geometry) Pinnable() []int {
 	return out
 }
 
+// MarkText is what mark i covers, as drawn: the characters whose cells
+// it spans, rows of one wrapped line joined, other rows by a space, and
+// each character under a redaction box as RedactRune (a run of them is one
+// box). Line is the source line of its first row.
+func (g *Geometry) MarkText(i int) (text string, line int) {
+	if i < 0 || i >= len(g.Marks) {
+		return "", 0
+	}
+	m := g.Marks[i]
+	var b strings.Builder
+	boxed := false
+	for _, r := range g.Rows {
+		mid := (r.Rect.Min.Y + r.Rect.Max.Y) / 2
+		if r.Panel != m.Panel || r.Gap || mid < m.Rect.Min.Y || mid >= m.Rect.Max.Y {
+			continue
+		}
+		if !r.Continuation {
+			boxed = false // a box on another line is another box
+		}
+		var row []rune
+		x0 := r.TextX
+		for k, c := range []rune(r.Text) {
+			if k >= len(r.Stops) {
+				break
+			}
+			cx := (x0 + r.Stops[k]) / 2
+			x0 = r.Stops[k]
+			if cx < m.Rect.Min.X || cx >= m.Rect.Max.X {
+				continue
+			}
+			if g.underBox(image.Pt(cx, mid)) {
+				if !boxed {
+					row = append(row, RedactRune)
+				}
+				boxed = true
+				continue
+			}
+			boxed = false
+			row = append(row, c)
+		}
+		if len(row) == 0 {
+			continue
+		}
+		if b.Len() == 0 {
+			line = r.Line
+		} else if !r.Continuation {
+			b.WriteByte(' ')
+		}
+		b.WriteString(string(row))
+	}
+	return strings.TrimSpace(b.String()), line
+}
+
+func (g *Geometry) underBox(p image.Point) bool {
+	for _, r := range g.Redactions {
+		if p.In(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // MarkLetter names the i-th mark of a flow, from 0: A to Z, then AA, AB...
 func MarkLetter(i int) string {
 	if i < 26 {

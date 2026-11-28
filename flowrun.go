@@ -716,6 +716,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		}
 		return rep.fail(exitFail, kindOutput, "render flow: %v", renderErr)
 	}
+	scrub := narrationScrubber(rep)
 	for i := range reports {
 		t := timing[i]
 		start := t.StartMS
@@ -723,9 +724,23 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		for _, p := range t.Phases {
 			reports[i].Phases = append(reports[i].Phases, PhaseReport{Name: p.Name, StartMS: p.StartMS, EndMS: p.EndMS, Beat: p.Beat, Stage: p.Stage + 1})
 		}
+		res := &StepResolve{Marks: []ResolvedMark{}, Beats: []ResolvedBeat{}}
+		marks := map[string]ResolvedMark{}
+		for _, m := range t.Marks {
+			text, line := steps[i].Geo.MarkText(m.Index)
+			rm := ResolvedMark{Letter: m.Letter, Text: reportNarration(scrub(text)), Line: line}
+			marks[m.Letter] = rm
+			res.Marks = append(res.Marks, rm)
+		}
 		for _, b := range t.Beats {
 			reports[i].cites = append(reports[i].cites, b.Cites)
+			rb := ResolvedBeat{Moment: b.Moment, Marks: b.Cites, Style: b.Style, Fallback: b.Fallback, StartMS: b.StartMS, EndMS: b.EndMS}
+			if m, ok := marks[b.Pin]; ok {
+				rb.Pin = &m
+			}
+			res.Beats = append(res.Beats, rb)
 		}
+		reports[i].Resolve = res
 	}
 	rep.rep.Steps = reports
 	rep.rep.Transition = string(o.transition)

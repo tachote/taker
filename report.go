@@ -135,9 +135,41 @@ type FlowStep struct {
 	StartMS    *int          `json:"start_ms,omitempty"`
 	DurationMS int           `json:"duration_ms,omitempty"`
 	Phases     []PhaseReport `json:"phases,omitempty"`
+	// Resolve says what each beat ended up pointing at, and when it plays.
+	Resolve *StepResolve `json:"resolve,omitempty"`
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
 	cites [][]string
+}
+
+// StepResolve is how a step's spec was resolved against what it renders:
+// the marks found, lettered across the flow, and each beat's moment, pin
+// and time.
+type StepResolve struct {
+	Marks []ResolvedMark `json:"marks"`
+	Beats []ResolvedBeat `json:"beats"`
+}
+
+// ResolvedMark is one lettered mark: the text it covers as drawn (a box is
+// <redacted>) and the source line it starts on.
+type ResolvedMark struct {
+	Letter string `json:"letter"`
+	Text   string `json:"text"`
+	Line   int    `json:"line"`
+}
+
+// ResolvedBeat is one beat as played. Pin is the mark it pins; Marks, every
+// mark it points at (its pin, or the step's marks for a focus, zoom or
+// callout without one). Style is "card" or "callout", as the spec asks;
+// Fallback, a callout said in the card for want of room beside the mark.
+type ResolvedBeat struct {
+	Moment   string        `json:"moment"`
+	Pin      *ResolvedMark `json:"pin,omitempty"`
+	Marks    []string      `json:"marks,omitempty"`
+	Style    string        `json:"style"`
+	Fallback bool          `json:"fallback,omitempty"`
+	StartMS  int           `json:"start_ms"`
+	EndMS    int           `json:"end_ms"`
 }
 
 // StepSource is one input file of a played step.

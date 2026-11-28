@@ -673,4 +673,23 @@ func TestFlowPinLetters(t *testing.T) {
 	if !strings.Contains(rep.Description, "write:admin (marca A).") || !strings.Contains(rep.Description, "admins (marca B).") {
 		t.Errorf("description %q", rep.Description)
 	}
+	// The resolve data names what each beat points at, with the text as
+	// drawn and no secret in it.
+	r0, r2 := rep.Steps[0].Resolve, rep.Steps[2].Resolve
+	if r0 == nil || r2 == nil || len(r0.Marks) != 1 || r0.Marks[0].Letter != "A" || r0.Marks[0].Text != `"scope": "write:admin"` || r0.Marks[0].Line == 0 {
+		t.Fatalf("step 1 resolve %+v", r0)
+	}
+	if b := r0.Beats[1]; b.Pin == nil || b.Pin.Letter != "A" || b.Style != "callout" || b.Moment == "" || b.EndMS <= b.StartMS || b.StartMS < r0.Beats[0].EndMS {
+		t.Errorf("step 1 beat 2 %+v", b)
+	}
+	if b := rep.Steps[1].Resolve; len(b.Marks) != 0 {
+		t.Errorf("a whole-line highlight resolved to marks %+v", b.Marks)
+	}
+	if len(r2.Marks) != 1 || r2.Marks[0].Letter != "B" || r2.Beats[0].Pin == nil || r2.Beats[0].Pin.Letter != "B" {
+		t.Errorf("step 3 resolve %+v", r2)
+	}
+	raw, _ := json.Marshal(rep.Steps)
+	if bytes.Contains(raw, []byte(specSecret)) {
+		t.Error("the resolve data leaks the secret")
+	}
 }
