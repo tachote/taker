@@ -105,8 +105,8 @@ type StoryVideo struct {
 	Keyframes     []Keyframe
 }
 
-// Keyframe is a settled moment of a story: the frame on screen as a beat
-// ends (Beat -1: a step without narration, as it ends).
+// Keyframe is a settled moment of a story, one per stage and per card: a
+// frame of the video itself, at the canvas's size.
 type Keyframe struct {
 	// Name is the file's stem: "paso1-peticion" ("step1-request" in
 	// English), the stage's number in the flow and its label; "intro" or
@@ -114,7 +114,7 @@ type Keyframe struct {
 	Name  string
 	Step  int    // -1 for a card
 	Stage int    // the stage in the flow, from 0; -1 for a card
-	Beats []int  // the beats the card lists, from 0
+	Beats []int  // the beats spoken in the stage, from 0
 	Card  string // "intro" or "outro" for a card
 	AtMS  int
 	Image *image.NRGBA

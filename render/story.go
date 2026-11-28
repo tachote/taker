@@ -177,8 +177,9 @@ type StoryConfig struct {
 	Loop       int
 	// FPS is a video's frame rate (RenderStoryVideo; 30 when unset).
 	FPS int
-	// Keyframes renders, as each beat ends, the step settled and in full
-	// with the beat's whole text in the card: a still that stands alone.
+	// Keyframes keeps one frame of the video per stage, and the cards'
+	// settled frames: each stage's last settled frame, the evidence in full
+	// with no zoom, dimming or bubble, and its narration typed.
 	Keyframes bool
 	// Warn, when set, hears what the story changed to keep the evidence
 	// clear (a callout said in the card for want of room).
@@ -505,8 +506,8 @@ type storyStep struct {
 	// room) is said in the card, noted, its mark pulsing.
 	callouts map[int]calloutPlace
 	noted    map[int]bool
-	// foot is each beat as the narration card wraps it: what a keyframe
-	// shows, a callout included.
+	// foot is each beat as the narration card wraps it: what the card
+	// shows of a callout beat once its bubble has gone.
 	foot [][]string
 	// beatStage is the stage (0 or 1 of a split step) each beat starts in;
 	// switchAt, when a split step's second stage starts (dur if never).
@@ -1404,28 +1405,14 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 	first := true
 	var lastC contentState
 	haveC := false
-	keep := func() {
-		if !s.cfg.Keyframes {
-			return
-		}
-		// One still per stage: a split step's request is kept as it was
-		// before the response arrived, at the moment the response starts.
-		for k := range st.stages() {
-			at := st.dur
-			if st.split && k == 0 {
-				for _, ph := range st.phases {
-					if st.phaseStage(ph) == 1 {
-						at = ph.start
-						break
-					}
-				}
-			}
-			img, beats := s.stageKeyframe(st, k)
-			stage := s.stage[st.idx] + k
-			s.keys = append(s.keys, Keyframe{Name: keyName(st.Lang, stage+1, st.stages()[k]), Step: st.idx, Stage: stage,
-				Beats: beats, AtMS: int(math.Round(clock + at)), Image: img})
-		}
-	}
+	// keys holds each stage's key frame as it plays: the last frame of the
+	// stage that is settled (its phase's motion done, no effect, the
+	// narration typed and its caret off), else its last frame. It is a
+	// frame of the video, pixel for pixel.
+	stages := len(st.stages())
+	keys := make([]*image.NRGBA, stages)
+	keyAt := make([]float64, stages)
+	settledKey := make([]bool, stages)
 	for _, ph := range st.phases {
 		sentKey := false
 		for t := 0.0; t < ph.dur-1e-6; {
@@ -1478,12 +1465,26 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			s.drawRedactBadge(buf, st, 1)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
+			shown := st.shownBeat(n.beat, stage)
+			typed := shown < 0 || (n.chars >= st.chars(shown) && !n.caret)
+			calm := fx.spotK == 0 && fx.zoomK == 0 && fx.pulseK < 0
 			if s.lay.NarrH > 0 {
-				s.drawNarration(buf, st, n, c, false)
+				// A callout's bubble gone, its text settles in the card.
+				s.drawNarration(buf, st, n, c, shown >= 0 && st.fx(shown).Callout && typed && fx.spotK == 0)
 			}
 			if fx.hot >= 0 {
 				// The climax: the band turns red; the evidence is untouched.
 				s.drawClimaxBand(buf, st, float64(fx.hot)/rippleSteps, prog)
+			}
+			if s.cfg.Keyframes {
+				settled := !ph.live && c == ph.motion(ph.anim) && calm && typed
+				if settled || !settledKey[stage] {
+					if keys[stage] == nil {
+						keys[stage] = image.NewNRGBA(buf.Rect)
+					}
+					copy(keys[stage].Pix, buf.Pix)
+					keyAt[stage], settledKey[stage] = stepT, settled || settledKey[stage]
+				}
 			}
 			if s.cfg.observe != nil {
 				s.cfg.observe(buf, mask, frameInfo{step: st.idx, band: float64(s.stage[st.idx]) + float64(c.bandK)/arrowSteps,
@@ -1500,7 +1501,29 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			t += dt
 		}
 	}
-	keep()
+	for k, img := range keys {
+		if img == nil {
+			continue
+		}
+		var beats []int
+		for b := range st.Beats {
+			if st.beatStage[b] == k {
+				beats = append(beats, b)
+			}
+		}
+		stage := s.stage[st.idx] + k
+		s.keys = append(s.keys, Keyframe{Name: keyName(st.Lang, stage+1, st.stages()[k]), Step: st.idx, Stage: stage,
+			Beats: beats, AtMS: int(math.Round(clock + keyAt[k])), Image: img})
+	}
+}
+
+// chars is how many characters beat b's narration types.
+func (st *storyStep) chars(b int) int {
+	n := 0
+	for _, l := range st.narr[b] {
+		n += utf8.RuneCountInString(l)
+	}
+	return n
 }
 
 // firstFrame is a step's opening frame, the end point of the transition
@@ -1518,148 +1541,6 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	}
 	s.drawStamp(buf)
 	return buf
-}
-
-// stageKeyframe is stage k of a step as a still that stands alone as
-// evidence: the step settled and in full (a split step's request as it was
-// before the response came: its pane, its marks, nothing yet on the other
-// side) with no zoom, dimming or bubble, and a card under it listing every
-// beat that speaks in the stage, the card grown to hold them all. It
-// returns the image and the beats it lists.
-func (s *story) stageKeyframe(st *storyStep, k int) (*image.NRGBA, []int) {
-	var beats []int
-	for b := range st.Beats {
-		if st.beatStage[b] == k {
-			beats = append(beats, b)
-		}
-	}
-	c := s.settled(st)
-	c.bandK = 0
-	if st.split && k == 1 {
-		c.bandK = arrowSteps
-	}
-	if st.split && k == 0 {
-		n := 0
-		for n < len(st.order) && st.Geo.Rows[st.order[n]].Panel == 0 {
-			n++
-		}
-		c.done, c.partial, c.marks, c.chip, c.arrowK = n, 0, 1, 0, -1
-		if c.press > 0 {
-			c.press = 1
-		}
-	}
-	card := s.keyCard(st, beats)
-	h := flowBandH + s.lay.ContentH
-	if s.lay.NarrH > 0 {
-		h += max(s.lay.NarrH, card.h)
-	}
-	h += s.lay.FootH
-	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, h))
-	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
-	s.composeStill(area, st, c, nil)
-	band := s.bandImage(s.stage[st.idx], c.bandK)
-	copy(buf.Pix, band.Pix[:flowBandH*band.Stride])
-	s.drawRedactBadge(buf, st, 1)
-	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
-	if s.lay.NarrH > 0 {
-		s.drawKeyCard(buf, st, k, card)
-	}
-	s.drawStamp(buf)
-	return buf, beats
-}
-
-// keyCardLine is one line of a key frame's card: text at x, with a mark's
-// letter before it, or muted (a citation of the marks).
-type keyCardLine struct {
-	text   string
-	x, y   int // y is the line's top, from the card's
-	pin    string
-	muted  bool
-	follow bool // drawn on the line before, after its text
-}
-
-type keyCardLayout struct {
-	lines []keyCardLine
-	h     int
-}
-
-// keyCard lays out the beats of a key frame's card: each beat's lines,
-// its pin's letter before them, the marks it cites after them.
-func (s *story) keyCard(st *storyStep, beats []int) keyCardLayout {
-	f := s.fonts
-	maxW := s.lay.Width - s.lay.NarrX - narrPadR
-	var out keyCardLayout
-	y := 0
-	for i, b := range beats {
-		if i > 0 {
-			y += keyBeatGap
-		}
-		x := s.lay.NarrX
-		pin := ""
-		if fx := st.fx(b); fx.Pin > 0 && fx.Pin <= len(st.pins) {
-			pin = st.letter(fx.Pin - 1)
-		}
-		foot := st.foot[b]
-		for j, l := range foot {
-			kl := keyCardLine{text: l, x: x, y: y}
-			if j == 0 && pin != "" {
-				kl.pin = pin
-			}
-			if pin != "" {
-				kl.x += f.pinW()
-			}
-			out.lines = append(out.lines, kl)
-			y += f.narr.lineH
-		}
-		if cite := CiteMarks(st.Lang, st.cites(b)); cite != "" && len(foot) > 0 {
-			last := out.lines[len(out.lines)-1]
-			w := f.narr.width(last.text, false) + f.narr.runeW(' ', false)
-			if last.x+w+f.narr.width(cite, false) <= s.lay.NarrX+maxW {
-				out.lines = append(out.lines, keyCardLine{text: cite, x: last.x + w, y: last.y, muted: true, follow: true})
-			} else {
-				out.lines = append(out.lines, keyCardLine{text: cite, x: last.x, y: y, muted: true})
-				y += f.narr.lineH
-			}
-		}
-	}
-	out.h = 2*narrPadY + y
-	return out
-}
-
-// keyBeatGap is the space between two beats on a key frame's card.
-const keyBeatGap = 10
-
-// drawKeyCard draws a key frame's card under the evidence: the stage's
-// chip and the laid-out beats.
-func (s *story) drawKeyCard(buf *image.NRGBA, st *storyStep, k int, card keyCardLayout) {
-	top := flowBandH + s.lay.ContentH
-	ui := s.ui
-	bg := ui.TabBarBg
-	fillRect(buf, image.Rect(0, top, s.lay.Width, buf.Rect.Dy()-s.lay.FootH), bg)
-	fillRect(buf, image.Rect(0, top, s.lay.Width, top+1), ui.TabBorder)
-	p := imgPainter{buf}
-	f := s.fonts
-	lineTop := top + narrPadY
-	labels := st.stages()
-	chip := stageChip(st.Lang, s.stage[st.idx]+k+1, labels[min(k, len(labels)-1)])
-	ch := f.chip.ascent + f.chip.descent + 14
-	cy := lineTop + (f.narr.lineH-ch)/2
-	cr := image.Rect(chromeMargin, cy, chromeMargin+f.chip.width(chip, true)+2*chipPadX, cy+ch)
-	pill(p, cr, float64(ch)/2, mix(bg, ui.TabAccent, 0.18), ui.TabAccent, 1, 0.85, 1.5)
-	f.chip.draw(p, chip, -1, cr.Min.X+chipPadX, f.chip.baseline(cr.Min.Y, ch), strongText(bg), 1, true)
-	fg := strongText(bg)
-	for _, l := range card.lines {
-		y := lineTop + l.y
-		if l.pin != "" {
-			d := float64(f.narr.ascent + f.narr.descent)
-			s.drawMarkBadge(p, float64(s.lay.NarrX)+d/2, float64(y)+float64(f.narr.lineH)/2, d/2, l.pin, st.Theme.UI.HighlightBorder, 1)
-		}
-		c := fg
-		if l.muted {
-			c = mix(bg, fg, 0.6)
-		}
-		f.narr.draw(p, l.text, -1, l.x, f.narr.baseline(y, f.narr.lineH), c, 1, false)
-	}
 }
 
 // keyName is a stage key frame's file stem: "paso1-peticion" in Spanish,
@@ -2305,8 +2186,9 @@ func diskOverlay(o overlay, cx, cy, r float64, c color.NRGBA, alpha float64) {
 // chip, then the beat typed up to n.chars behind a caret. A callout beat
 // is drawn by its bubble; the card keeps only the chip.
 //
-// With full, the beat is drawn whole as the card wraps it (st.foot), a
-// callout's included: a keyframe's card.
+// With full, the beat is drawn whole as the card wraps it (st.foot): a
+// callout beat once its bubble has gone, so the settled stage, which its
+// key frame is cut from, still says it.
 func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c contentState, full bool) {
 	top := flowBandH + s.lay.ContentH
 	ui := s.ui
@@ -2347,6 +2229,9 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		return
 	}
 	left := n.chars
+	if full {
+		left = math.MaxInt
+	}
 	y := lineTop
 	caretX, caretY := x0, y
 	for i, line := range lines {

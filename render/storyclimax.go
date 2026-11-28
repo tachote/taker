@@ -9,7 +9,8 @@ import (
 
 // The climax: a flow with an outro verdict ends its last step on its last
 // beat's effect. At its peak the band's last node and the progress bar turn
-// danger red, and stay red to the outro. The verdict itself is never drawn
+// danger red, and stay red to the outro, while the view eases back to the
+// whole step, settled, before the crossfade. The verdict itself is never drawn
 // over the evidence: it is said on the outro card alone, once the recap's
 // rows are in.
 
@@ -49,7 +50,7 @@ func (s *story) planClimax() *climaxPlan {
 	return &climaxPlan{beat: b}
 }
 
-// isClimax says whether beat b of st is the held climax.
+// isClimax says whether beat b of st is the climax.
 func (s *story) isClimax(st *storyStep, b int) bool {
 	return s.climax != nil && st.idx == len(s.steps)-1 && b == s.climax.beat
 }
@@ -58,7 +59,8 @@ func (s *story) isClimax(st *storyStep, b int) bool {
 // way in: the red comes then.
 func (s *story) climaxPeak(st *storyStep, b int) float64 {
 	from, to := st.beatSpan(b)
-	eff := func(ms float64) float64 { return math.Min(ms/s.speed, to-from) }
+	end := to - s.settleMS(st, b)
+	eff := func(ms float64) float64 { return math.Min(ms/s.speed, (end-from)/2) }
 	peak := eff(spotMS)
 	if st.fx(b).Zoom {
 		peak = math.Max(peak, eff(zoomMS))

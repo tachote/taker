@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"image"
 	"image/color"
 	"slices"
@@ -377,8 +378,9 @@ func TestSpotlightKeepsBadges(t *testing.T) {
 	}
 }
 
-// With an outro verdict, the last step's last beat holds its peak to the
-// end; at the peak the band's last node turns red. The verdict is never
+// With an outro verdict, the last step's last beat is the climax: at its
+// peak the band's last node turns red and stays red while the view eases
+// back to the settled step. The verdict is never
 // drawn over the evidence: no step frame changes with the verdict's text,
 // and the outro shows it only once its rows are in, at least as large as
 // they are.
@@ -395,9 +397,12 @@ func TestClimax(t *testing.T) {
 	if s.climax == nil || s.climax.beat != 0 {
 		t.Fatalf("climax %+v", s.climax)
 	}
+	if at := s.fxAt(st, 0, s.climaxPeak(st, 0)+1); int(at.zoomK) != s.zoomSteps() || int(at.spotK) != s.spotSteps() {
+		t.Errorf("at the peak: %+v, want the zoom and the spotlight all the way in", at)
+	}
 	end := s.fxAt(st, 0, st.dur-1)
-	if int(end.zoomK) != s.zoomSteps() || int(end.spotK) != s.spotSteps() || int(end.hot) != rippleSteps {
-		t.Errorf("at the step's end: %+v, want the peak held and the climax in", end)
+	if end.zoomK != 0 || end.spotK != 0 || int(end.hot) != rippleSteps {
+		t.Errorf("at the step's end: %+v, want the view settled and the red still in", end)
 	}
 	if before := s.fxAt(st, 0, s.climaxPeak(st, 0)-1); before.hot != -1 {
 		t.Errorf("the climax starts before the peak: %+v", before)
@@ -824,5 +829,42 @@ func TestZoomStopsAtTheStep(t *testing.T) {
 	_, y, _, h := s.peak(st, 0)
 	if y+h > bottom+0.5 && y > 0 {
 		t.Errorf("the zoom shows %v..%v, past the step's bottom %v", y, y+h, bottom)
+	}
+}
+
+// Every key frame is a frame of the video: the canvas's size, and pixel for
+// pixel one of the frames played, a stage's or a card's. A stage's is its
+// last settled frame: no zoom, dimming or bubble, with its narration.
+func TestKeyframesAreVideoFrames(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	steps[0].BeatFX = []BeatFX{{}, {Pin: 1, Callout: true}}
+	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
+	cards := []CardStage{{Label: "Request"}, {Label: "Response"}, {Label: "Code"}, {Label: "Effect"}}
+	for _, verdict := range []string{"", "Impact: admin takeover"} {
+		cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Speed: 3, HoldMS: 200, LastHoldMS: 600,
+			Keyframes: true, Stamp: "Replay", Intro: &StoryCard{Title: "T", Stages: cards},
+			Outro: &StoryCard{Lang: "en", Stages: cards, Verdict: verdict}}
+		played := map[[32]byte]bool{}
+		var w, h int
+		cfg.observe = func(fr *image.NRGBA, _ *image.Alpha, _ frameInfo) {
+			w, h = fr.Rect.Dx(), fr.Rect.Dy()
+			played[sha256.Sum256(fr.Pix)] = true
+		}
+		g, err := RenderStory(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(g.Keyframes) != len(cards)+2 {
+			t.Fatalf("%d keyframes, want %d", len(g.Keyframes), len(cards)+2)
+		}
+		for _, k := range g.Keyframes {
+			if k.Image.Rect.Dx() != w || k.Image.Rect.Dy() != h {
+				t.Errorf("verdict %q: %s is %v, the video %dx%d", verdict, k.Name, k.Image.Rect.Size(), w, h)
+			}
+			if !played[sha256.Sum256(k.Image.Pix)] {
+				t.Errorf("verdict %q: %s (at %d ms) is no frame of the video", verdict, k.Name, k.AtMS)
+			}
+		}
 	}
 }
