@@ -216,8 +216,8 @@ func sentence(s string) string {
 	return s + "."
 }
 
-// writeKeyframes writes one PNG per settled beat into dir, each with the
-// metadata a taker PNG carries, and reports their paths.
+// writeKeyframes writes one PNG per stage, and per card, into dir, each
+// with the metadata a taker PNG carries, and reports their paths.
 func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []FlowStep, dry bool) ([]KeyframeReport, error) {
 	if !dry {
 		if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
@@ -229,13 +229,11 @@ func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []F
 	}
 	var out []KeyframeReport
 	for _, k := range keys {
-		name := fmt.Sprintf("step%d.png", k.Step+1)
-		if k.Card != "" {
-			name = k.Card + ".png"
-		} else if k.Beat >= 0 {
-			name = fmt.Sprintf("step%d-beat%d.png", k.Step+1, k.Beat+1)
+		path := filepath.Join(dir, k.Name+".png")
+		beats := make([]int, len(k.Beats))
+		for i, b := range k.Beats {
+			beats[i] = b + 1
 		}
-		path := filepath.Join(dir, name)
 		red := 0 // a card shows no evidence
 		if k.Step >= 0 && k.Step < len(steps) && steps[k.Step].Redactions != nil {
 			red = *steps[k.Step].Redactions
@@ -252,7 +250,7 @@ func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []F
 		if k.Card != "" {
 			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("card=%s at_ms=%d", k.Card, k.AtMS)})
 		} else {
-			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("step=%d beat=%d at_ms=%d", k.Step+1, k.Beat+1, k.AtMS)})
+			meta = append(meta, [2]string{"taker:keyframe", fmt.Sprintf("step=%d stage=%d beats=%s at_ms=%d", k.Step+1, k.Stage+1, joinInts(beats), k.AtMS)})
 		}
 		for _, h := range rep.rep.SHA256 {
 			meta = append(meta, [2]string{"taker:sha256:" + h.Name, h.Sum})
@@ -268,7 +266,16 @@ func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []F
 		if err != nil {
 			abs = path
 		}
-		out = append(out, KeyframeReport{Path: abs, Step: k.Step + 1, Beat: k.Beat + 1, Card: k.Card, AtMS: k.AtMS, Redactions: red})
+		out = append(out, KeyframeReport{Path: abs, Step: k.Step + 1, Stage: k.Stage + 1, Beats: beats, Card: k.Card != "", AtMS: k.AtMS, Redactions: red})
 	}
 	return out, nil
+}
+
+// joinInts is "1,2", "" for none.
+func joinInts(ns []int) string {
+	s := make([]string, len(ns))
+	for i, n := range ns {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ",")
 }

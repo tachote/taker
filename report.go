@@ -97,9 +97,10 @@ type Report struct {
 // beat ends (beat 0: a step without narration, as it ends).
 type KeyframeReport struct {
 	Path       string `json:"path"`
-	Step       int    `json:"step"`           // 0 for a card
-	Beat       int    `json:"beat"`           // 0 for none
-	Card       string `json:"card,omitempty"` // intro or outro
+	Step       int    `json:"step"`            // 0 for a card
+	Stage      int    `json:"stage"`           // the "Paso N" it shows, 0 for a card
+	Beats      []int  `json:"beats,omitempty"` // the beats its card lists, from 1
+	Card       bool   `json:"card,omitempty"`
 	AtMS       int    `json:"at_ms"`
 	Redactions int    `json:"redactions"`
 }

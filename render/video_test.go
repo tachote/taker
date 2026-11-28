@@ -67,11 +67,11 @@ func TestStoryVideoTimeline(t *testing.T) {
 	if d := v.DurationMS - last; d < -40 || d > 40 {
 		t.Errorf("video %d ms, story ends at %d ms", v.DurationMS, last)
 	}
-	beats := 0
+	stages := 0
 	for _, st := range cfg.Steps {
-		beats += max(1, len(st.Beats))
+		stages += len(st.stages())
 	}
-	if len(v.Keyframes) != beats || len(g.Keyframes) != beats {
-		t.Errorf("keyframes %d / %d, want %d", len(v.Keyframes), len(g.Keyframes), beats)
+	if len(v.Keyframes) != stages || len(g.Keyframes) != stages {
+		t.Errorf("keyframes %d / %d, want %d", len(v.Keyframes), len(g.Keyframes), stages)
 	}
 }

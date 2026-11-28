@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // A story is a flow whose steps play out instead of popping in: an HTTP
@@ -1342,10 +1345,26 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 	first := true
 	var lastC contentState
 	haveC := false
-	beat := -2 // the beat on screen in buf
-	keep := func(at float64, end bool) {
-		if s.cfg.Keyframes && !first && (beat >= 0 || end && beat == -1) {
-			s.keys = append(s.keys, Keyframe{Step: st.idx, Beat: beat, AtMS: int(math.Round(clock + at)), Image: s.keyframe(st, beat)})
+	keep := func() {
+		if !s.cfg.Keyframes {
+			return
+		}
+		// One still per stage: a split step's request is kept as it was
+		// before the response arrived, at the moment the response starts.
+		for k := range st.stages() {
+			at := st.dur
+			if st.split && k == 0 {
+				for _, ph := range st.phases {
+					if st.phaseStage(ph) == 1 {
+						at = ph.start
+						break
+					}
+				}
+			}
+			img, beats := s.stageKeyframe(st, k)
+			stage := s.stage[st.idx] + k
+			s.keys = append(s.keys, Keyframe{Name: keyName(st.Lang, stage+1, st.stages()[k]), Step: st.idx, Stage: stage,
+				Beats: beats, AtMS: int(math.Round(clock + at)), Image: img})
 		}
 	}
 	for _, ph := range st.phases {
@@ -1375,9 +1394,6 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				sink.extend(dt)
 				t += dt
 				continue
-			}
-			if n.beat != beat && n.beat >= 0 {
-				keep(stepT, false)
 			}
 			if !haveC || c != lastC {
 				if areaMask != nil {
@@ -1422,13 +1438,10 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			}
 			first = false
 			prev = k
-			if n.beat >= 0 || beat == -2 {
-				beat = n.beat
-			}
 			t += dt
 		}
 	}
-	keep(st.dur, true)
+	keep()
 }
 
 // firstFrame is a step's opening frame, the end point of the transition
@@ -1447,35 +1460,174 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	return buf
 }
 
-// keyframe is beat b of a step as a still that stands alone as evidence:
-// the step settled and in full — no zoom, no dimming, no bubble — with its
-// marks and badges, and the beat's whole text in the card, a callout's
-// too, under the chip of the stage the beat speaks in. b < 0 is the step
-// with no beat.
-func (s *story) keyframe(st *storyStep, b int) *image.NRGBA {
-	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
-	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+// stageKeyframe is stage k of a step as a still that stands alone as
+// evidence: the step settled and in full (a split step's request as it was
+// before the response came: its pane, its marks, nothing yet on the other
+// side) with no zoom, dimming or bubble, and a card under it listing every
+// beat that speaks in the stage, the card grown to hold them all. It
+// returns the image and the beats it lists.
+func (s *story) stageKeyframe(st *storyStep, k int) (*image.NRGBA, []int) {
+	var beats []int
+	for b := range st.Beats {
+		if st.beatStage[b] == k {
+			beats = append(beats, b)
+		}
+	}
 	c := s.settled(st)
-	s.composeStill(area, st, c, nil)
 	c.bandK = 0
-	if b >= 0 && st.beatStage[b] == 1 {
-		c.bandK = arrowSteps
-	} else if b < 0 && st.split {
+	if st.split && k == 1 {
 		c.bandK = arrowSteps
 	}
-	copy(buf.Pix, s.bandImage(s.stage[st.idx], c.bandK).Pix)
+	if st.split && k == 0 {
+		n := 0
+		for n < len(st.order) && st.Geo.Rows[st.order[n]].Panel == 0 {
+			n++
+		}
+		c.done, c.partial, c.marks, c.chip, c.arrowK = n, 0, 1, 0, -1
+		if c.press > 0 {
+			c.press = 1
+		}
+	}
+	card := s.keyCard(st, beats)
+	h := flowBandH + s.lay.ContentH
+	if s.lay.NarrH > 0 {
+		h += max(s.lay.NarrH, card.h)
+	}
+	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, h))
+	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+	s.composeStill(area, st, c, nil)
+	band := s.bandImage(s.stage[st.idx], c.bandK)
+	copy(buf.Pix, band.Pix[:flowBandH*band.Stride])
 	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 	if s.lay.NarrH > 0 {
-		n := narrState{beat: b}
-		if b >= 0 {
-			for _, l := range st.foot[b] {
-				n.chars += utf8.RuneCountInString(l)
+		s.drawKeyCard(buf, st, k, card)
+	}
+	return buf, beats
+}
+
+// keyCardLine is one line of a key frame's card: text at x, with a mark's
+// letter before it, or muted (a citation of the marks).
+type keyCardLine struct {
+	text   string
+	x, y   int // y is the line's top, from the card's
+	pin    string
+	muted  bool
+	follow bool // drawn on the line before, after its text
+}
+
+type keyCardLayout struct {
+	lines []keyCardLine
+	h     int
+}
+
+// keyCard lays out the beats of a key frame's card: each beat's lines,
+// its pin's letter before them, the marks it cites after them.
+func (s *story) keyCard(st *storyStep, beats []int) keyCardLayout {
+	f := s.fonts
+	maxW := s.lay.Width - s.lay.NarrX - narrPadR
+	var out keyCardLayout
+	y := 0
+	for i, b := range beats {
+		if i > 0 {
+			y += keyBeatGap
+		}
+		x := s.lay.NarrX
+		pin := ""
+		if fx := st.fx(b); fx.Pin > 0 && fx.Pin <= len(st.pins) {
+			pin = st.letter(fx.Pin - 1)
+		}
+		foot := st.foot[b]
+		for j, l := range foot {
+			kl := keyCardLine{text: l, x: x, y: y}
+			if j == 0 && pin != "" {
+				kl.pin = pin
+			}
+			if pin != "" {
+				kl.x += f.pinW()
+			}
+			out.lines = append(out.lines, kl)
+			y += f.narr.lineH
+		}
+		if cite := CiteMarks(st.Lang, st.cites(b)); cite != "" && len(foot) > 0 {
+			last := out.lines[len(out.lines)-1]
+			w := f.narr.width(last.text, false) + f.narr.runeW(' ', false)
+			if last.x+w+f.narr.width(cite, false) <= s.lay.NarrX+maxW {
+				out.lines = append(out.lines, keyCardLine{text: cite, x: last.x + w, y: last.y, muted: true, follow: true})
+			} else {
+				out.lines = append(out.lines, keyCardLine{text: cite, x: last.x, y: y, muted: true})
+				y += f.narr.lineH
 			}
 		}
-		s.drawNarration(buf, st, n, c, true)
 	}
-	return buf
+	out.h = 2*narrPadY + y
+	return out
+}
+
+// keyBeatGap is the space between two beats on a key frame's card.
+const keyBeatGap = 10
+
+// drawKeyCard draws a key frame's card under the evidence: the stage's
+// chip and the laid-out beats.
+func (s *story) drawKeyCard(buf *image.NRGBA, st *storyStep, k int, card keyCardLayout) {
+	top := flowBandH + s.lay.ContentH
+	ui := s.ui
+	bg := ui.TabBarBg
+	fillRect(buf, image.Rect(0, top, s.lay.Width, buf.Rect.Dy()), bg)
+	fillRect(buf, image.Rect(0, top, s.lay.Width, top+1), ui.TabBorder)
+	p := imgPainter{buf}
+	f := s.fonts
+	lineTop := top + narrPadY
+	labels := st.stages()
+	chip := stageChip(st.Lang, s.stage[st.idx]+k+1, labels[min(k, len(labels)-1)])
+	ch := f.chip.ascent + f.chip.descent + 14
+	cy := lineTop + (f.narr.lineH-ch)/2
+	cr := image.Rect(chromeMargin, cy, chromeMargin+f.chip.width(chip, true)+2*chipPadX, cy+ch)
+	pill(p, cr, float64(ch)/2, mix(bg, ui.TabAccent, 0.18), ui.TabAccent, 1, 0.85, 1.5)
+	f.chip.draw(p, chip, -1, cr.Min.X+chipPadX, f.chip.baseline(cr.Min.Y, ch), strongText(bg), 1, true)
+	fg := strongText(bg)
+	for _, l := range card.lines {
+		y := lineTop + l.y
+		if l.pin != "" {
+			d := float64(f.narr.ascent + f.narr.descent)
+			s.drawMarkBadge(p, float64(s.lay.NarrX)+d/2, float64(y)+float64(f.narr.lineH)/2, d/2, l.pin, st.Theme.UI.HighlightBorder, 1)
+		}
+		c := fg
+		if l.muted {
+			c = mix(bg, fg, 0.6)
+		}
+		f.narr.draw(p, l.text, -1, l.x, f.narr.baseline(y, f.narr.lineH), c, 1, false)
+	}
+}
+
+// keyName is a stage key frame's file stem: "paso1-peticion" in Spanish,
+// "step1-request" in English, the label folded to ASCII letters, digits
+// and hyphens.
+func keyName(lang string, n int, label string) string {
+	word := "step"
+	if lang == "es" {
+		word = "paso"
+	}
+	var b strings.Builder
+	dash := false
+	for _, r := range norm.NFD.String(strings.ToLower(label)) {
+		switch {
+		case unicode.Is(unicode.Mn, r):
+		case r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r)):
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r)
+			dash = false
+		default:
+			dash = true
+		}
+	}
+	name := word + strconv.Itoa(n)
+	if b.Len() > 0 {
+		name += "-" + b.String()
+	}
+	return name
 }
 
 // bandImage is the band at stage i, k/arrowSteps of the way to the next,

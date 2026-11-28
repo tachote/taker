@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,8 +87,18 @@ func TestFlowWebM(t *testing.T) {
 		!strings.Contains(rep.Description, "[redactado]") || strings.ContainsAny(rep.Description, "«»…`<>–→") {
 		t.Errorf("description %q", rep.Description)
 	}
-	if len(rep.Keyframes) != 4 { // two beats, one, one
+	// One per stage, each listing the stage's beats, named after it.
+	if len(rep.Keyframes) != 3 {
 		t.Fatalf("keyframes %+v", rep.Keyframes)
+	}
+	for i, want := range []struct {
+		name  string
+		beats []int
+	}{{"paso1-request.png", []int{1, 2}}, {"paso2-code.png", []int{1}}, {"paso3-effect.png", []int{1}}} {
+		k := rep.Keyframes[i]
+		if filepath.Base(k.Path) != want.name || !slices.Equal(k.Beats, want.beats) || k.Stage != i+1 || k.Card {
+			t.Errorf("keyframe %d: %+v, want %s with beats %v", i, k, want.name, want.beats)
+		}
 	}
 	for _, k := range rep.Keyframes {
 		raw, err := os.ReadFile(k.Path)
@@ -178,12 +189,12 @@ func TestFlowCards(t *testing.T) {
 		if bytes.Contains(raw, []byte(specSecret)) {
 			t.Errorf("%s carries the secret", k.Path)
 		}
-		if k.Card != "" {
+		if k.Card {
 			meta, err := pngText(raw)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if meta["taker:redactions"] != "0" || !strings.HasPrefix(meta["taker:keyframe"], "card="+k.Card) {
+			if meta["taker:redactions"] != "0" || !strings.HasPrefix(meta["taker:keyframe"], "card="+strings.TrimSuffix(filepath.Base(k.Path), ".png")) {
 				t.Errorf("%s: meta %v", k.Path, meta)
 			}
 		}

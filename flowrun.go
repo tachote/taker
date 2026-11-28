@@ -371,9 +371,9 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 		if samePath(cmd.Output, in) {
 			return rep.fail(exitUsage, kindUsage, "-o must differ from the input file — it would overwrite the source")
 		}
-		if cmd.Keyframes != "" && samePath(filepath.Dir(in), cmd.Keyframes) && strings.HasPrefix(filepath.Base(in), "step") &&
-			strings.EqualFold(filepath.Ext(in), ".png") {
-			return rep.fail(exitUsage, kindUsage, "--keyframes %s holds the input %s; key frames named step*.png could overwrite it", cmd.Keyframes, in)
+		if cmd.Keyframes != "" && samePath(filepath.Dir(in), cmd.Keyframes) && strings.EqualFold(filepath.Ext(in), ".png") &&
+			slices.ContainsFunc([]string{"step", "paso", "intro", "outro"}, func(p string) bool { return strings.HasPrefix(strings.ToLower(filepath.Base(in)), p) }) {
+			return rep.fail(exitUsage, kindUsage, "--keyframes %s holds the input %s; key frames named step*.png, paso*.png, intro.png or outro.png could overwrite it", cmd.Keyframes, in)
 		}
 	}
 	return 0

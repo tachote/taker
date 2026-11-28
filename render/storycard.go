@@ -322,7 +322,7 @@ func (s *story) playCard(sink storySink, buf *image.NRGBA, c *StoryCard, outro b
 		if outro {
 			name = "outro"
 		}
-		s.keys = append(s.keys, Keyframe{Step: -1, Beat: -1, Card: name, AtMS: int(math.Round(clock + dur)), Image: cloneNRGBA(buf)})
+		s.keys = append(s.keys, Keyframe{Name: name, Step: -1, Stage: -1, Card: name, AtMS: int(math.Round(clock + dur)), Image: cloneNRGBA(buf)})
 	}
 	return dur
 }

@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -208,7 +209,7 @@ func TestKeyframesStandAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.Keyframes) != 4 {
+	if len(g.Keyframes) != 3 { // one per stage
 		t.Fatalf("%d keyframes", len(g.Keyframes))
 	}
 	for _, k := range g.Keyframes {
@@ -222,7 +223,7 @@ func TestKeyframesStandAlone(t *testing.T) {
 					continue
 				}
 				if got, want := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Final.NRGBAAt(x, y); got != want {
-					t.Fatalf("step %d beat %d: pixel %d,%d = %v, Final %v", k.Step, k.Beat, x, y, got, want)
+					t.Fatalf("%s: pixel %d,%d = %v, Final %v", k.Name, x, y, got, want)
 				}
 			}
 		}
@@ -238,7 +239,7 @@ func TestKeyframesStandAlone(t *testing.T) {
 			}
 		}
 		if ink < 200 {
-			t.Errorf("step %d beat %d: the card is empty (%d px)", k.Step, k.Beat, ink)
+			t.Errorf("%s: the card is empty (%d px)", k.Name, ink)
 		}
 	}
 }
@@ -389,5 +390,81 @@ func TestClimax(t *testing.T) {
 	}
 	if f := s.fxAt(s.steps[2], 0, s.steps[2].dur-1); f.zoomK != 0 || f.hot != -1 {
 		t.Errorf("without an outro the zoom is held: %+v", f)
+	}
+}
+
+// A split step keeps one still per stage, named after it: the request as it
+// was before the response arrived, with no response row drawn, then the
+// whole exchange; each lists the beats of its stage, and none repeats.
+func TestStageKeyframes(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Petición", "Respuesta"}
+	steps[0].Lang = "es"
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 4, HoldMS: 200, LastHoldMS: 200, Keyframes: true}
+	g, err := RenderStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	if !st.split {
+		t.Fatal("step 0 is not split")
+	}
+	if len(g.Keyframes) != 4 {
+		t.Fatalf("%d keyframes", len(g.Keyframes))
+	}
+	req, res := g.Keyframes[0], g.Keyframes[1]
+	if req.Name != "paso1-peticion" || res.Name != "paso2-respuesta" || req.Stage != 0 || res.Stage != 1 {
+		t.Fatalf("names %q %q, stages %d %d", req.Name, res.Name, req.Stage, res.Stage)
+	}
+	if req.AtMS >= res.AtMS {
+		t.Errorf("the request still is kept at %d ms, after the response's %d ms", req.AtMS, res.AtMS)
+	}
+	var all []int
+	for _, k := range g.Keyframes[:2] {
+		all = append(all, k.Beats...)
+	}
+	if !slices.Equal(all, []int{0, 1}) {
+		t.Errorf("beats of the two stages = %v", all)
+	}
+	seen := map[string]bool{}
+	for _, k := range g.Keyframes {
+		if seen[k.Name] {
+			t.Errorf("%s twice", k.Name)
+		}
+		seen[k.Name] = true
+	}
+	// Response rows: blank in the request's still, the render's in the
+	// response's.
+	drawn := func(k Keyframe) (blank, final int) {
+		for _, r := range st.Geo.Rows {
+			if r.Panel == 0 { // the request's pane
+				continue
+			}
+			for y := r.Rect.Min.Y; y < r.Rect.Max.Y; y++ {
+				for x := r.Rect.Min.X; x < r.Rect.Max.X; x++ {
+					got, b, f := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Blank.NRGBAAt(x, y), st.Final.NRGBAAt(x, y)
+					if b == f {
+						continue
+					}
+					if got == b {
+						blank++
+					}
+					if got == f {
+						final++
+					}
+				}
+			}
+		}
+		return
+	}
+	if b, f := drawn(req); f != 0 || b == 0 {
+		t.Errorf("request still: %d response px drawn, %d blank", f, b)
+	}
+	if b, f := drawn(res); f == 0 || b > f/10 {
+		t.Errorf("response still: %d response px drawn, %d blank", f, b)
 	}
 }
