@@ -2008,7 +2008,7 @@ func (s *story) sendButton(st *storyStep) (image.Rectangle, string) {
 	f := s.fonts.chip
 	h := f.ascent + f.descent + 12
 	w := f.width(label, true) + 2*chipPadX + 14
-	x := req.Rect.Min.X + burpTitleX + textWidth(s.m.face, req.Name) + 26
+	x := req.Rect.Min.X + burpTitleX + textWidth(s.m.face, req.Title) + 26
 	y := (req.TitleBand.Min.Y+req.TitleBand.Max.Y)/2 - h/2
 	return image.Rect(x, y, x+w, y+h), label
 }
@@ -2202,7 +2202,7 @@ func chipRect(m *metrics, st *storyStep, text string) image.Rectangle {
 	band := p.TitleBand
 	h := m.ascent + m.descent + 14
 	w := textWidth(m.face, text) + chipPad(m)*2 + chipDot(m)
-	x := p.Rect.Min.X + burpTitleX + textWidth(m.face, p.Name) + 24
+	x := p.Rect.Min.X + burpTitleX + textWidth(m.face, p.Title) + 24
 	x = max(p.Rect.Min.X, min(x, band.Max.X-14-w))
 	y := band.Min.Y + (band.Dy()-h)/2
 	return image.Rect(x, y, x+w, y+h)

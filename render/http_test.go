@@ -197,6 +197,9 @@ var httpConfigFields = []string{
 	// Animation inputs, not colour knobs: Variant leaves layers out of the
 	// same Burp pane (marks, rows) and Geometry is another out-parameter.
 	"Variant", "Geometry",
+	// The words of the chrome, for a narrated Spanish flow only: the palette
+	// and the layout stay Burp's.
+	"Lang",
 }
 
 // --mark and --context have to compose: the literal is what you have, and the
@@ -960,7 +963,7 @@ func TestRenderTabFollowsContentType(t *testing.T) {
 		"HTTP/1.1 100 Continue\n\nHTTP/1.1 200 OK\nContent-Type: text/html\n\n<p>x</p>":                  true,
 		"HTTP/1.1 200 OK\nX-Note: <html>\n\n{}":                                                          false,
 	} {
-		tabs := burpTabs("Response", msg)
+		tabs := burpTabs("Response", msg, paneWordsFor(""))
 		if got := !tabs[len(tabs)-1].disabled; got != want {
 			t.Errorf("Render enabled = %v, want %v for %q", got, want, msg)
 		}
@@ -1043,5 +1046,31 @@ func TestHTTPLineCountMatchesTheTokenizer(t *testing.T) {
 		if got, want := HTTPLineCount(msg), lines[len(lines)-1].LineNum; got != want {
 			t.Errorf("HTTPLineCount(%q) = %d, the renderer numbers %d", msg, got, want)
 		}
+	}
+}
+
+// Lang "es" translates the pane chrome and nothing else: the default stays
+// Burp's English, the Geometry keeps the pane's role as its Name.
+func TestHTTPSpanishChrome(t *testing.T) {
+	en, es := paneWordsFor(""), paneWordsFor("es")
+	if en.request != "Request" || en.pretty != "Pretty" || es.request != "Petición" || es.response != "Respuesta" ||
+		es.pretty != "Legible" || es.raw != "Crudo" || es.hex != "Hex" || es.render != "Vista" {
+		t.Fatalf("words: en %+v, es %+v", en, es)
+	}
+	req, res := "GET / HTTP/1.1\nHost: example.com\n", "HTTP/1.1 200 OK\nContent-Type: text/plain\n\nok\n"
+	var gEn, gEs Geometry
+	a, err := RenderHTTP(&HTTPConfig{Request: req, Response: res, Geometry: &gEn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := RenderHTTP(&HTTPConfig{Request: req, Response: res, Geometry: &gEs, Lang: "es"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(a.Pix, b.Pix) {
+		t.Error("the Spanish panes look the same as the English ones")
+	}
+	if gEs.Panels[0].Name != "Request" || gEs.Panels[0].Title != "Petición" || gEs.Panels[1].Title != "Respuesta" || gEn.Panels[1].Title != "Response" {
+		t.Errorf("panels: en %+v, es %+v", gEn.Panels, gEs.Panels)
 	}
 }

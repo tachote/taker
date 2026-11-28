@@ -245,8 +245,8 @@ func TestGeometryDiffersByMode(t *testing.T) {
 }
 
 func TestBurpTabs(t *testing.T) {
-	req := burpTabs("Request", "GET / HTTP/1.1\nHost: x\n")
-	res := burpTabs("Response", "HTTP/1.1 200 OK\n")
+	req := burpTabs("Request", "GET / HTTP/1.1\nHost: x\n", paneWordsFor(""))
+	res := burpTabs("Response", "HTTP/1.1 200 OK\n", paneWordsFor(""))
 	if req[0].label != "Pretty" || res[0].label != "Pretty" {
 		t.Error("Pretty must be first; the header underlines index 0 as active")
 	}
@@ -262,17 +262,17 @@ func TestBurpTabs(t *testing.T) {
 
 	// Burp adds an editor tab per detected payload type.
 	withJWT := burpTabs("Request",
-		"GET / HTTP/1.1\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig\n")
+		"GET / HTTP/1.1\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig\n", paneWordsFor(""))
 	if len(withJWT) != len(req)+1 || withJWT[len(withJWT)-1].label != "JSON Web Token" {
 		t.Errorf("a request bearing a JWT should gain the JWT tab, got %+v", withJWT)
 	}
 	// Not every base64 blob is a JWT: both segments must decode to an object.
-	if got := burpTabs("Request", "Authorization: Basic Zm9vOmJhcg==\n"); len(got) != len(req) {
+	if got := burpTabs("Request", "Authorization: Basic Zm9vOmJhcg==\n", paneWordsFor("")); len(got) != len(req) {
 		t.Errorf("Basic auth must not add a JWT tab, got %+v", got)
 	}
 
 	// Burp only enables Render for markup.
-	html := burpTabs("Response", "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html></html>")
+	html := burpTabs("Response", "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html></html>", paneWordsFor(""))
 	if html[len(html)-1].disabled {
 		t.Error("Render should be enabled for an HTML body")
 	}

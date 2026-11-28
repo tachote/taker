@@ -465,7 +465,8 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if b == nil {
 			return fail()
 		}
-		b.cfg.Geometry, b.cfg.NoRedactNote = geo, true
+		// The panes' chrome speaks the flow's language, as the band does.
+		b.cfg.Geometry, b.cfg.NoRedactNote, b.cfg.Lang = geo, true, o.lang
 		if final, _ = renderHTTP(b, sub); final == nil {
 			return fail()
 		}

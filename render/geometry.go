@@ -74,6 +74,7 @@ func (r RowGeom) Cells() int { return len(r.Stops) }
 // PanelGeom is one editor pane: the snap's tab, or an HTTP side.
 type PanelGeom struct {
 	Name      string
+	Title     string          // the title as drawn: Name, or its translation
 	Rect      image.Rectangle // the whole pane, header included
 	TitleBand image.Rectangle // HTTP: the band holding the pane title
 	Body      image.Rectangle // below the header

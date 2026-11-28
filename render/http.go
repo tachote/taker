@@ -98,6 +98,21 @@ type HTTPConfig struct {
 	// request as panel 0.
 	Variant  Variant
 	Geometry *Geometry
+
+	// Lang "es" names the pane chrome in Spanish (Petición, Legible...), for
+	// a narrated flow whose every other word is Spanish. Empty keeps Burp's
+	// own English, which is what a reader recognises in a screenshot.
+	Lang string
+}
+
+// paneWords are the HTTP pane chrome's words: the titles and the view tabs.
+type paneWords struct{ request, response, pretty, raw, hex, render string }
+
+func paneWordsFor(lang string) paneWords {
+	if lang == "es" {
+		return paneWords{"Petición", "Respuesta", "Legible", "Crudo", "Hex", "Vista"}
+	}
+	return paneWords{"Request", "Response", "Pretty", "Raw", "Hex", "Render"}
 }
 
 // RedactKeepError refuses a render in which RedactKeep would leave whole
@@ -806,11 +821,18 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 
 	// Tabs read the whole capture, not the trimmed view: in Burp an editor tab
 	// reflects the message it holds, not how far you scrolled.
+	// The title names the pane in warnings and Geometry; the words drawn
+	// follow Lang.
+	words := paneWordsFor(cfg.Lang)
 	panel := func(title string, lines []highlight.LineTokens, hl, red highlight.Marks, raw string) *Config {
+		shown := words.request
+		if title == "Response" {
+			shown = words.response
+		}
 		return &Config{
 			Lines: lines, Title: title, HighlightLines: hl, RedactRegions: red,
 			Theme: theme, Wrap: true, WrapWidth: wrapCols, HTTPMode: true,
-			httpTabs: burpTabs(title, raw), Warn: cfg.Warn,
+			httpTabs: burpTabs(title, raw, words), httpTitle: shown, Warn: cfg.Warn,
 			Variant: cfg.Variant, Geometry: cfg.Geometry,
 		}
 	}
@@ -1004,11 +1026,11 @@ func isHTML(message string) bool {
 
 // burpTabs is the view strip Burp shows above a message editor. Burp adds an
 // editor tab per detected payload type, so a request bearing a JWT gets one.
-func burpTabs(panel, message string) []burpTab {
-	tabs := []burpTab{{label: "Pretty"}, {label: "Raw"}, {label: "Hex"}}
+func burpTabs(panel, message string, w paneWords) []burpTab {
+	tabs := []burpTab{{label: w.pretty}, {label: w.raw}, {label: w.hex}}
 	if panel == "Response" {
 		// Render only works on markup, so Burp greys it out for anything else.
-		return append(tabs, burpTab{label: "Render", disabled: !isHTML(message)})
+		return append(tabs, burpTab{label: w.render, disabled: !isHTML(message)})
 	}
 	if jwtRe.MatchString(message) {
 		tabs = append(tabs, burpTab{label: "JSON Web Token"})
@@ -1024,7 +1046,11 @@ func drawHTTPPanelHeader(img *image.NRGBA, l *layout, cfg *Config, ui UIColors) 
 	fillRect(img, image.Rect(0, 0, l.totalWidth, burpTitleH+burpTabRowH), ui.TabBarBg)
 
 	// Title, in the larger face and bold: in Burp it outranks the tab labels.
-	drawStringBold(img, l.face, cfg.Title, burpTitleX,
+	title := cfg.Title
+	if cfg.httpTitle != "" {
+		title = cfg.httpTitle
+	}
+	drawStringBold(img, l.face, title, burpTitleX,
 		l.baselineIn(0, burpTitleH-1), ui.TabText)
 
 	// Tab row. Same colour as the title band, so no divider is drawn between

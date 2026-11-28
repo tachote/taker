@@ -161,7 +161,8 @@ type Config struct {
 	// Geometry, when non-nil, receives the layout this render drew.
 	Geometry *Geometry
 
-	httpTabs []burpTab // view strip for an HTTP panel
+	httpTabs  []burpTab // view strip for an HTTP panel
+	httpTitle string    // the HTTP panel's title as drawn, when not Title
 
 	noWarn bool // tests silence warnings with it; nothing in the CLI sets it
 }
@@ -628,12 +629,15 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 
 	if geo != nil {
 		pg := PanelGeom{
-			Name: cfg.Title,
+			Name: cfg.Title, Title: cfg.Title,
 			Rect: image.Rect(0, 0, l.totalWidth, l.totalHeight),
 			Body: image.Rect(0, l.codeAreaY, l.totalWidth, l.totalHeight),
 		}
 		if cfg.HTTPMode {
 			pg.TitleBand = image.Rect(0, 0, l.totalWidth, burpTitleH-1)
+		}
+		if cfg.httpTitle != "" {
+			pg.Title = cfg.httpTitle
 		}
 		geo.Panels = append(geo.Panels, pg)
 		if l.gutterW > 0 && geo.Gutter.Empty() {
