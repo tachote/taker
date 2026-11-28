@@ -76,23 +76,44 @@ type specStep struct {
 	Shadow                         bool
 	HR, HS, NR, NS                 string
 	ElapsedMS                      int // -1: not given
+
+	// Har, HarEntry and HarMatch take the exchange from a HAR file (see
+	// har.go); harReq and harRes are the entry's text, read by checkFiles.
+	Har            string
+	HarEntry       int // -1: not given
+	HarMatch       *harMatch
+	harReq, harRes string
+	harIndex       int
+	elapsedFromHAR bool
 }
 
 // specErr is a spec that cannot be used. Code says which: a usage error
 // for a wrong spec, an input error for a file it names that is not there.
+// At and text are the path and the message apart, and help the fix for
+// that key, when the error knows them (see flowissues.go).
 type specErr struct {
-	code int
-	msg  string
+	code           int
+	msg            string
+	at, text, help string
 }
 
-func (e *specErr) Error() string { return e.msg }
+func (e *specErr) Error() string {
+	if e.msg == "" {
+		if e.at == "" {
+			return e.text
+		}
+		return e.at + ": " + e.text
+	}
+	return e.msg
+}
 
 func usageAt(at, format string, args ...any) error {
-	msg := fmt.Sprintf(format, args...)
+	text := fmt.Sprintf(format, args...)
+	msg := text
 	if at != "" {
-		msg = at + ": " + msg
+		msg = at + ": " + text
 	}
-	return &specErr{code: exitUsage, msg: msg}
+	return &specErr{code: exitUsage, msg: msg, at: at, text: text}
 }
 
 var (
@@ -104,7 +125,7 @@ var (
 		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
 		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line"},
-		"http":  {"request", "response", "file", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
+		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
 		"term":  {"file", "title", "chrome", "shadow", "wrap_width"},
 		"image": {"file"},
 	}
@@ -228,8 +249,11 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			return specStep{}, &specErr{code: exitUsage, msg: at + "." + w + ": " + specNoExec}
 		}
 	}
+	if err := harMisplaced(at, obj); err != nil {
+		return specStep{at: at}, err
+	}
 	g := getter{obj: obj, at: at}
-	st := specStep{at: at, ElapsedMS: -1}
+	st := specStep{at: at, ElapsedMS: -1, HarEntry: -1}
 	rawKind := g.str("kind")
 	st.Kind = strings.ToLower(rawKind)
 	if g.err != nil {
@@ -315,6 +339,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	}
 	st.Shadow = g.bool("shadow")
 	st.HR, st.HS, st.NR, st.NS = g.str("hr"), g.str("hs"), g.str("nr"), g.str("ns")
+	harErrs := parseHARKeys(&g, obj, &st)
 	if _, ok := obj["elapsed_ms"]; ok {
 		st.ElapsedMS = g.int("elapsed_ms")
 		if g.err == nil && st.ElapsedMS < 0 {
@@ -324,6 +349,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	if g.err != nil {
 		return st, g.err
 	}
+	if len(harErrs) > 0 {
+		return st, harErrs[0]
+	}
 	if st.Anim == "" {
 		st.Anim = "auto"
 	}
@@ -332,7 +360,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			strings.Join(specAnimations[st.Kind], ", "), rawAnim)
 	}
 	if len(st.Labels) == 2 {
-		both := st.File != "" || (st.Request != "" && st.Response != "")
+		both := st.File != "" || (st.Request != "" && st.Response != "") || st.Har != ""
 		if st.Kind != "http" || !both || (st.Anim != "auto" && st.Anim != "send") {
 			return st, usageAt(at+".labels", "two labels name a sent request and its response: an http step with both panes that plays \"send\"")
 		}
@@ -359,10 +387,10 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 		if st.File != "" && (st.Request != "" || st.Response != "") {
 			return st, usageAt(at, "give \"file\" (a combined capture) or \"request\"/\"response\", not both")
 		}
-		if st.File == "" && st.Request == "" && st.Response == "" {
-			return st, usageAt(at, "an http step needs \"request\", \"response\" or \"file\"")
+		if st.File == "" && st.Request == "" && st.Response == "" && st.Har == "" {
+			return st, usageAt(at, "an http step needs \"request\", \"response\", \"file\" or \"har\"")
 		}
-		if st.Anim == "send" && st.File == "" && (st.Request == "" || st.Response == "") {
+		if st.Anim == "send" && st.File == "" && st.Har == "" && (st.Request == "" || st.Response == "") {
 			return st, usageAt(at+".animate", "\"send\" needs a request and a response")
 		}
 	default:
@@ -377,7 +405,8 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 func inferKind(obj map[string]any) string {
 	_, req := obj["request"]
 	_, res := obj["response"]
-	if req || res {
+	_, har := obj["har"]
+	if req || res || har {
 		return "http"
 	}
 	if f, ok := obj["file"].(string); ok && strings.EqualFold(filepath.Ext(f), ".png") {
@@ -750,7 +779,7 @@ func (sp *flowSpec) resolve(p string) string {
 // sources lists a step's input files by role, resolved.
 func (sp *flowSpec) sources(st *specStep) [][2]string {
 	var out [][2]string
-	for _, s := range [][2]string{{"file", st.File}, {"request", st.Request}, {"response", st.Response}} {
+	for _, s := range [][2]string{{"file", st.File}, {"request", st.Request}, {"response", st.Response}, {"har", st.Har}} {
 		if s[1] != "" {
 			out = append(out, [2]string{s[0], sp.resolve(s[1])})
 		}
@@ -770,6 +799,11 @@ func (sp *flowSpec) checkFiles() error {
 			}
 			if err != nil {
 				return &specErr{code: exitInput, msg: fmt.Sprintf("%s.%s: %v", st.at, s[0], err)}
+			}
+			if s[0] == "har" {
+				if err := sp.loadHAR(st); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -912,6 +946,11 @@ http
   request     path              none           the raw request
   response    path              none           the raw response
   file        path              none           a combined capture (Burp "Save item") instead of the two
+  har         path              none           a HAR file (DevTools, a proxy) instead of the three; give one of:
+  entry       integer           none             the entry's index in log.entries, from 0
+  match       object            none             {"method": "GET", "url": "a substring of its URL"}; must
+                                                 find exactly one entry. The entry's time is elapsed_ms
+                                                 unless elapsed_ms is given
   hr, hs      string            none           lines to highlight in the request / response ("7", "3-5")
   nr, ns      string            none           line ranges to keep in the request / response
   context     integer           0              lines of context around marks

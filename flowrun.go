@@ -189,7 +189,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 				rep.helpf("taker flow --example-spec prints a complete spec to start from")
 			}
 			kind := map[int]string{exitUsage: kindUsage, exitInput: kindInput, exitRefused: kindRefused}[se.code]
-			return rep.fail(se.code, kind, "%s", se.msg)
+			return rep.fail(se.code, kind, "%s", se.Error())
 		}
 		return rep.fail(exitUsage, kindUsage, "%v", err)
 	}
@@ -449,6 +449,16 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if c.File != "" {
 			paths["request"], paths["response"] = c.File, c.File
 		}
+		if st.Har != "" {
+			req, res, cleanup, err := harTempFiles(st)
+			if err != nil {
+				return nil, fs, rep.fail(exitFail, kindOutput, "%s.har: %v", st.at, err)
+			}
+			defer cleanup()
+			c.Request, c.Response = req, res
+			ref := harRef(sp.resolve(st.Har), st.harIndex)
+			paths["request"], paths["response"] = ref, ref
+		}
 		b, _ := buildHTTP(c, sub, nil)
 		if b == nil {
 			return fail()
@@ -558,7 +568,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	if st.Anim == "none" || ss.NoMarks == nil || ss.Blank == nil {
 		ss.Animate = render.AnimNone
 	}
-	if st.ElapsedMS >= 0 && (ss.Animate == render.AnimNone || !ss.StatusChip) {
+	if st.ElapsedMS >= 0 && !st.elapsedFromHAR && (ss.Animate == render.AnimNone || !ss.StatusChip) {
 		rep.warn("%s.elapsed_ms: no status chip shows it (the step has no response, or plays none)", st.at)
 	}
 	if ss.Animate != render.AnimNone {

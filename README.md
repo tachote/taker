@@ -402,7 +402,7 @@ And the keys of their own command:
 
 | Kind | Keys | Same as |
 |------|------|---------|
-| `http` | `request`, `response` or `file` (a combined capture); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; it must be the measured value, such as the time the proxy recorded for the exchange, never a guess; left out, the chip shows only the status and the sending chip no count; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
+| `http` | `request`, `response` or `file` (a combined capture), or `har` (a HAR export) with `entry` (its index, from 0) or `match` (`{"method": "GET", "url": "<substring>"}`, exactly one entry; a selector that finds none or several lists the entries); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; it must be the measured value, such as the time the proxy recorded for the exchange, never a guess; left out, the chip shows only the status and the sending chip no count; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
 | `term` | `file` (a saved transcript), `title`, `chrome`, `shadow`, `wrap_width` | `taker term` |
 | `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line` | `taker <file> -n -c -H --lang ...` |
 | `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
