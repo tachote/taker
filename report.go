@@ -231,6 +231,8 @@ type ThemeReport struct {
 type ReportError struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
+	// Issues lists every problem of a refused flow spec (flowissues.go).
+	Issues []SpecIssue `json:"issues,omitempty"`
 }
 
 // reporter owns the two output channels of one run: the human lines on stderr,
@@ -269,6 +271,8 @@ type reporter struct {
 	// uses it for the "matched nothing" of a needle that applies to every
 	// step, which is news only if it matched nowhere.
 	drop func(msg string) bool
+	// issues, when set, go into the error fail reports (already scrubbed).
+	issues []SpecIssue
 }
 
 func newReporter(format, mode string) *reporter {
@@ -705,7 +709,7 @@ func (r *reporter) fail(code int, kind, format string, args ...any) int {
 	r.note("%s", msg)
 	r.rep.OK = false
 	r.rep.Exit = code
-	r.rep.Error = &ReportError{Kind: kind, Message: msg}
+	r.rep.Error = &ReportError{Kind: kind, Message: msg, Issues: r.issues}
 	return r.emit(code)
 }
 

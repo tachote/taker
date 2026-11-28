@@ -183,15 +183,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		err = sp.checkFiles()
 	}
 	if err != nil {
-		var se *specErr
-		if errors.As(err, &se) {
-			if se.code == exitUsage {
-				rep.helpf("taker flow --example-spec prints a complete spec to start from")
-			}
-			kind := map[int]string{exitUsage: kindUsage, exitInput: kindInput, exitRefused: kindRefused}[se.code]
-			return rep.fail(se.code, kind, "%s", se.Error())
-		}
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return failSpec(rep, err)
 	}
 	if code := flowOutputOK(cmd, rep, sp); code != 0 {
 		return code

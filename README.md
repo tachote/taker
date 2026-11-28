@@ -353,7 +353,7 @@ A finding often takes more than one picture: the request that sends the stolen t
 
 1. `taker flow --example-spec > flow.json` prints a complete spec to start from; `taker flow --spec-help` lists every key with its type and default.
 2. Point each step at its evidence (a capture, a transcript, a source file), say what the step proves, and put every secret in `redact` or `redact_re`.
-3. `taker flow --spec flow.json -o poc.gif --dry-run --json` builds the GIF without writing it. A wrong spec is refused before anything renders, with the JSON path of the problem (`steps[0].reponse: unknown key (did you mean "response"?)`, exit 2; `steps[1].request: stat req.http: no such file or directory`, exit 3).
+3. `taker flow --spec flow.json -o poc.gif --dry-run --json` builds the GIF without writing it. A wrong spec is refused before anything renders, with every problem found in one pass: each has its JSON path, what is wrong, and the fix for that key — its valid values or a snippet (`steps[0].reponse: unknown key (did you mean "response"?)`, exit 2; `steps[1].request: stat req.http: no such file or directory`, exit 3). The text output lists them all; `--json` carries them as `error.issues[]` (`{path, message, help}`). Words people reach for are suggested too: `narration` → `say`, `type` → `kind`, `stpes` → `steps`. A problem that hides the next one (a step with no kind has no keys to check) still stops that part of the check.
 4. Read the report: each step's `phases` say when every beat of narration plays, `sources` give the hash of each input, `description` is a caption for the evidence slot (at most 500 characters, one numbered part per stage, built from the scrubbed narration and the verdict), each phase names its `stage`, and `warnings` say when a needle matched nothing or one pass runs past 60 s.
 5. Drop `--dry-run` to write the GIF. Add `--keyframes DIR` for one PNG per settled beat (and `intro.png`, `outro.png`) to look at, or to use as still evidence.
 
@@ -383,6 +383,7 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
 | `outro` | | `true` or `{"verdict": "..."}`: a card after the last step, one row per stage with its `impact` line, and the verdict in a red chip |
 | `provenance` | `true` | The outro card's muted footnote `Generated with taker <version> · <UTC>` (`Generado con taker` in Spanish), the same version and time the file's metadata records; `false` leaves it out. The GIF comment, the WebM tags and each key frame's PNG text keep the version, the UTC time and the sha256 of every input either way |
+| `target_s` | | Seconds one pass should stay under (1 to 600): taker warns when the video runs longer. It warns past 45 s either way |
 
 Every step takes these keys:
 

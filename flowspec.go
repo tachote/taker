@@ -42,6 +42,7 @@ type flowSpec struct {
 	Redact     []string
 	RedactRe   []string
 	Steps      []specStep
+	TargetS    float64 // seconds the video should fit in; 0 = not given
 	dir        string
 	// Intro and Outro are the optional title and recap cards.
 	Intro   bool
@@ -118,7 +119,7 @@ func usageAt(at, format string, args ...any) error {
 
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
-		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance"}
+		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance", "target_s"}
 	specIntroKeys  = []string{"summary"}
 	specOutroKeys  = []string{"verdict"}
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
@@ -154,9 +155,9 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 	if !ok {
 		return nil, usageAt("spec", "must be a JSON object with a \"steps\" list, got %s", jsonKind(root))
 	}
-	if err := checkKeys("", top, specTopKeys); err != nil {
-		return nil, err
-	}
+	// Every independent problem is collected (flowissues.go); errs ends
+	// the parse only once the checks that need a valid value have run.
+	errs := []error{checkKeys("", top, specTopKeys)}
 	sp := &flowSpec{dir: dir, Speed: 1}
 	g := getter{obj: top}
 	sp.Title = g.str("title")
@@ -178,48 +179,43 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 	}
 	sp.Redact = g.strs("redact")
 	sp.RedactRe = g.strs("redact_re")
-	if g.err != nil {
-		return nil, g.err
-	}
 	var err2 error
-	if sp.Intro, err2 = g.card("intro", specIntroKeys, map[string]*string{"summary": &sp.Summary}); err2 != nil {
-		return nil, err2
-	}
-	if sp.Outro, err2 = g.card("outro", specOutroKeys, map[string]*string{"verdict": &sp.Verdict}); err2 != nil {
-		return nil, err2
-	}
+	sp.Intro, err2 = g.card("intro", specIntroKeys, map[string]*string{"summary": &sp.Summary})
+	errs = append(errs, err2)
+	sp.Outro, err2 = g.card("outro", specOutroKeys, map[string]*string{"verdict": &sp.Verdict})
+	errs = append(errs, err2)
 	if _, ok := top["provenance"]; ok {
 		sp.NoProvenance = !g.bool("provenance")
-		if g.err != nil {
-			return nil, g.err
-		}
 	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
-		return nil, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang)
+		errs = append(errs, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang))
 	}
-	if !(sp.Speed >= 0.25 && sp.Speed <= 4) {
-		return nil, usageAt("speed", "must be 0.25 to 4, got %g", sp.Speed)
+	if !g.bad["speed"] && !(sp.Speed >= 0.25 && sp.Speed <= 4) {
+		errs = append(errs, usageAt("speed", "must be 0.25 to 4, got %g", sp.Speed))
 	}
 	if sp.Lang == "" {
 		sp.Lang = "en"
 	}
 	raw, ok := top["steps"]
-	if !ok {
-		return nil, usageAt("spec", "has no \"steps\" list")
-	}
-	list, ok := raw.([]any)
-	if !ok {
-		return nil, usageAt("steps", "must be a list of step objects, got %s", jsonKind(raw))
-	}
-	if len(list) < 1 || len(list) > render.MaxFlowSteps {
-		return nil, usageAt("steps", "a flow takes 1 to %d steps, got %d", render.MaxFlowSteps, len(list))
-	}
-	for i, item := range list {
-		st, err := parseSpecStep(fmt.Sprintf("steps[%d]", i), item, i)
-		if err != nil {
-			return nil, err
+	list, isList := raw.([]any)
+	switch {
+	case !ok:
+		errs = append(errs, usageAt("spec", "has no \"steps\" list"))
+	case !isList:
+		errs = append(errs, usageAt("steps", "must be a list of step objects, got %s", jsonKind(raw)))
+	case len(list) < 1 || len(list) > render.MaxFlowSteps:
+		errs = append(errs, usageAt("steps", "a flow takes 1 to %d steps, got %d", render.MaxFlowSteps, len(list)))
+	default:
+		// Each step on its own: a problem in one does not hide another's.
+		for i, item := range list {
+			st, err := parseSpecStep(fmt.Sprintf("steps[%d]", i), item, i)
+			errs = append(errs, err)
+			sp.Steps = append(sp.Steps, st)
 		}
-		sp.Steps = append(sp.Steps, st)
+	}
+	errs = append(errs, sp.topErgo(&g, top)...)
+	if err := joinSpecErrs(append(g.errs, errs...)...); err != nil {
+		return nil, err
 	}
 	// A step without a label takes the stage number it starts at, in the
 	// spec's language.
@@ -265,6 +261,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	if st.Kind == "" {
 		st.Kind = inferKind(obj)
 		if st.Kind == "" {
+			if err := kindTypo(at, obj); err != nil {
+				return st, err
+			}
 			if _, ok := obj["file"]; ok {
 				return st, usageAt(at, "give \"kind\": http, term, snap or image; a combined HTTP capture (Burp \"Save item\") in \"file\" takes \"kind\": \"http\"")
 			}
@@ -273,35 +272,34 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	}
 	keys, ok := specKindKeys[st.Kind]
 	if !ok {
-		return st, usageAt(at+".kind", "must be http, term, snap or image, got %q", rawKind)
+		return st, usageAt(at+".kind", "must be http, term, snap or image, got %q%s", rawKind, kindHint(rawKind))
 	}
 	allowed := slices.Concat(specCommonKeys, keys)
 	if st.Kind == "image" {
 		allowed = []string{"kind", "label", "labels", "say", "animate", "file"}
 	}
-	if err := checkKeys(at, obj, allowed); err != nil {
-		var se *specErr
+	var errs []error
+	if st.Kind == "image" {
 		// An image step with redaction keys gets the reason, not just a
 		// list of what it takes.
-		if st.Kind == "image" && errors.As(err, &se) {
-			for _, k := range []string{"redact", "redact_re", "mark", "mark_re", "caption"} {
-				if _, bad := obj[k]; bad {
-					return st, usageAt(at+"."+k, "an image step shows the PNG as it is; render it with %s first (taker snap/http/term), or use that kind here", k)
-				}
+		for _, k := range []string{"redact", "redact_re", "mark", "mark_re", "caption"} {
+			if _, bad := obj[k]; bad {
+				allowed = append(allowed, k)
+				errs = append(errs, usageAt(at+"."+k, "an image step shows the PNG as it is; render it with %s first (taker snap/http/term), or use that kind here", k))
 			}
 		}
-		return st, err
 	}
+	errs = append(errs, checkKeys(at, obj, allowed))
 	_, hasLabel := obj["label"]
 	_, hasLabels := obj["labels"]
 	if hasLabel && hasLabels {
-		return st, usageAt(at, "give \"label\" or \"labels\", not both")
+		errs = append(errs, usageAt(at, "give \"label\" or \"labels\", not both"))
 	}
 	if hasLabels {
 		st.labelsKey = true
 		st.Labels = g.strs("labels")
-		if g.err == nil && len(st.Labels) > 2 {
-			return st, usageAt(at+".labels", "takes one label per stage, at most 2 (the request and its response), got %d", len(st.Labels))
+		if len(st.Labels) > 2 {
+			errs = append(errs, usageAt(at+".labels", "takes one label per stage, at most 2 (the request and its response), got %d", len(st.Labels)))
 		}
 	} else if l := g.str("label"); l != "" {
 		st.Labels = []string{l}
@@ -312,7 +310,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			where = fmt.Sprintf("%s.labels[%d]", at, j)
 		}
 		if strings.ContainsFunc(l, func(r rune) bool { return unicode.IsControl(r) || r == render.RedactRune }) {
-			return st, usageAt(where, "holds a control or private-use character; the band draws one line")
+			errs = append(errs, usageAt(where, "holds a control or private-use character; the band draws one line"))
 		}
 	}
 	st.Impact = g.strs("impact")
@@ -321,7 +319,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	st.sayList = len(st.Say) > 0 && !sayStr
 	for j, a := range st.SayAt {
 		if a != "" && slices.Index(st.SayAt, a) < j {
-			return st, usageAt(fmt.Sprintf("%s.say[%d].at", at, j), "say[%d] already starts at this moment; one beat per moment", slices.Index(st.SayAt, a))
+			errs = append(errs, usageAt(fmt.Sprintf("%s.say[%d].at", at, j), "say[%d] already starts at this moment; one beat per moment", slices.Index(st.SayAt, a)))
 		}
 	}
 	rawAnim := g.str("animate")
@@ -342,27 +340,25 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	harErrs := parseHARKeys(&g, obj, &st)
 	if _, ok := obj["elapsed_ms"]; ok {
 		st.ElapsedMS = g.int("elapsed_ms")
-		if g.err == nil && st.ElapsedMS < 0 {
-			return st, usageAt(at+".elapsed_ms", "must be >= 0, got %d", st.ElapsedMS)
+		if !g.bad["elapsed_ms"] && st.ElapsedMS < 0 {
+			errs = append(errs, usageAt(at+".elapsed_ms", "must be >= 0, got %d", st.ElapsedMS))
 		}
 	}
-	if g.err != nil {
-		return st, g.err
-	}
-	if len(harErrs) > 0 {
-		return st, harErrs[0]
-	}
+	// The checks below read the values above; one whose key failed is
+	// skipped rather than reported twice.
+	errs = slices.Concat(errs, g.errs, harErrs)
+	inputsBad := g.bad["file"] || g.bad["request"] || g.bad["response"] || g.bad["har"] || len(harErrs) > 0
 	if st.Anim == "" {
 		st.Anim = "auto"
 	}
-	if !slices.Contains(specAnimations[st.Kind], st.Anim) {
-		return st, usageAt(at+".animate", "a %s step plays %s, got %q", st.Kind,
-			strings.Join(specAnimations[st.Kind], ", "), rawAnim)
+	if !g.bad["animate"] && !slices.Contains(specAnimations[st.Kind], st.Anim) {
+		errs = append(errs, usageAt(at+".animate", "a %s step plays %s, got %q", st.Kind,
+			strings.Join(specAnimations[st.Kind], ", "), rawAnim))
 	}
-	if len(st.Labels) == 2 {
+	if len(st.Labels) == 2 && !inputsBad && !g.bad["animate"] {
 		both := st.File != "" || (st.Request != "" && st.Response != "") || st.Har != ""
 		if st.Kind != "http" || !both || (st.Anim != "auto" && st.Anim != "send") {
-			return st, usageAt(at+".labels", "two labels name a sent request and its response: an http step with both panes that plays \"send\"")
+			errs = append(errs, usageAt(at+".labels", "two labels name a sent request and its response: an http step with both panes that plays \"send\""))
 		}
 	}
 	for j, b := range st.Say {
@@ -376,29 +372,27 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 			where = fmt.Sprintf("%s.say[%d]", at, j)
 		}
 		if strings.TrimSpace(b) == "" {
-			return st, usageAt(where, "is empty")
-		}
-		if strings.ContainsFunc(b, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r == render.RedactRune) }) {
-			return st, usageAt(where, "holds a control or private-use character")
+			errs = append(errs, usageAt(where, "is empty"))
+		} else if strings.ContainsFunc(b, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r == render.RedactRune) }) {
+			errs = append(errs, usageAt(where, "holds a control or private-use character"))
 		}
 	}
-	switch st.Kind {
-	case "http":
+	switch {
+	case inputsBad:
+	case st.Kind == "http":
 		if st.File != "" && (st.Request != "" || st.Response != "") {
-			return st, usageAt(at, "give \"file\" (a combined capture) or \"request\"/\"response\", not both")
-		}
-		if st.File == "" && st.Request == "" && st.Response == "" && st.Har == "" {
-			return st, usageAt(at, "an http step needs \"request\", \"response\", \"file\" or \"har\"")
-		}
-		if st.Anim == "send" && st.File == "" && st.Har == "" && (st.Request == "" || st.Response == "") {
-			return st, usageAt(at+".animate", "\"send\" needs a request and a response")
+			errs = append(errs, usageAt(at, "give \"file\" (a combined capture) or \"request\"/\"response\", not both"))
+		} else if st.File == "" && st.Request == "" && st.Response == "" && st.Har == "" {
+			errs = append(errs, usageAt(at, "an http step needs \"request\", \"response\", \"file\" or \"har\""))
+		} else if st.Anim == "send" && st.File == "" && st.Har == "" && (st.Request == "" || st.Response == "") {
+			errs = append(errs, usageAt(at+".animate", "\"send\" needs a request and a response"))
 		}
 	default:
 		if st.File == "" {
-			return st, usageAt(at, "a %s step needs \"file\"", st.Kind)
+			errs = append(errs, usageAt(at, "a %s step needs \"file\"", st.Kind))
 		}
 	}
-	return st, nil
+	return st, joinSpecErrs(errs...)
 }
 
 // inferKind names the kind a step without one can only be.
@@ -478,20 +472,14 @@ func checkKeys(at string, obj map[string]any, allowed []string) error {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	var errs []error
 	for _, k := range keys {
 		if slices.Contains(allowed, k) {
 			continue
 		}
-		where := k
-		if at != "" {
-			where = at + "." + k
-		}
-		if near := closest(k, allowed); near != "" {
-			return usageAt(where, "unknown key (did you mean %q?)", near)
-		}
-		return usageAt(where, "unknown key; this object takes %s", strings.Join(allowed, ", "))
+		errs = append(errs, unknownKey(at, k, allowed))
 	}
-	return nil
+	return joinSpecErrs(errs...)
 }
 
 // closest is the allowed key within two edits of k, if any.
@@ -529,9 +517,30 @@ func editDistance(a, b string) int {
 // getter reads typed values out of a JSON object, keeping the first error
 // with the key's path.
 type getter struct {
-	obj map[string]any
-	at  string
-	err error
+	obj  map[string]any
+	at   string
+	err  error   // the first error
+	errs []error // every error
+	bad  map[string]bool
+}
+
+// add records an error of key k and marks k's root key bad: a later check
+// that reads it is skipped.
+func (g *getter) add(k string, err error) {
+	if err == nil {
+		return
+	}
+	if g.err == nil {
+		g.err = err
+	}
+	g.errs = append(g.errs, flattenSpecErrs(err)...)
+	if g.bad == nil {
+		g.bad = map[string]bool{}
+	}
+	if i := strings.IndexAny(k, "[."); i >= 0 {
+		k = k[:i]
+	}
+	g.bad[k] = true
 }
 
 func (g *getter) path(k string) string {
@@ -542,9 +551,7 @@ func (g *getter) path(k string) string {
 }
 
 func (g *getter) fail(k, format string, args ...any) {
-	if g.err == nil {
-		g.err = usageAt(g.path(k), format, args...)
-	}
+	g.add(k, usageAt(g.path(k), format, args...))
 }
 
 func (g *getter) str(k string) string {
@@ -619,8 +626,8 @@ func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX) {
 		case string:
 			texts, ats, fxs = append(texts, t), append(ats, ""), append(fxs, render.BeatFX{})
 		case map[string]any:
-			if err := checkKeys(g.path(item), t, specSayKeys); err != nil && g.err == nil {
-				g.err = err
+			if err := checkKeys(g.path(item), t, specSayKeys); err != nil {
+				g.add(k, err)
 				return nil, nil, nil
 			}
 			text, _ := t["text"].(string)
@@ -637,8 +644,9 @@ func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX) {
 				g.fail(item+".at", "must be request, send, response, reveal, marks, show, hold or cmd:N (the Nth \"$ \" command)")
 				return nil, nil, nil
 			}
+			before := len(g.errs)
 			fx := g.beatFX(item, t)
-			if g.err != nil {
+			if len(g.errs) > before {
 				return nil, nil, nil
 			}
 			texts, ats, fxs = append(texts, text), append(ats, at), append(fxs, fx)
@@ -669,8 +677,8 @@ func (g *getter) beatFX(item string, t map[string]any) render.BeatFX {
 	if _, given := t["pin"]; given && sub.err == nil && fx.Pin < 1 {
 		sub.fail("pin", "must be a mark number, 1 or more, got %d", fx.Pin)
 	}
-	if sub.err != nil && g.err == nil {
-		g.err = sub.err
+	for _, e := range sub.errs {
+		g.add(item, e)
 	}
 	return fx
 }
@@ -790,6 +798,7 @@ func (sp *flowSpec) sources(st *specStep) [][2]string {
 // checkFiles fails on the first file a step names that cannot be read,
 // with the key that names it.
 func (sp *flowSpec) checkFiles() error {
+	var errs []error
 	for i := range sp.Steps {
 		st := &sp.Steps[i]
 		for _, s := range sp.sources(st) {
@@ -798,16 +807,15 @@ func (sp *flowSpec) checkFiles() error {
 				err = fmt.Errorf("%s is a directory", s[1])
 			}
 			if err != nil {
-				return &specErr{code: exitInput, msg: fmt.Sprintf("%s.%s: %v", st.at, s[0], err)}
+				errs = append(errs, &specErr{code: exitInput, msg: fmt.Sprintf("%s.%s: %v", st.at, s[0], err)})
+				continue
 			}
 			if s[0] == "har" {
-				if err := sp.loadHAR(st); err != nil {
-					return err
-				}
+				errs = append(errs, sp.loadHAR(st))
 			}
 		}
 	}
-	return nil
+	return joinSpecErrs(errs...)
 }
 
 // withDefaults fills a command struct with its flags' kong defaults, so a
@@ -921,6 +929,8 @@ Top level
                                                line. Object: {"verdict": "a red chip under the recap"}
   provenance  boolean           true           the outro's muted footnote "Generated with taker <version> ·
                                                <UTC>"; false leaves it out (the file metadata keeps it)
+  target_s    number            none           seconds one pass should stay under (1 to 600): taker warns
+                                               when the video runs longer; it always warns past 45 s
 
 Every step
   kind        string            inferred       http, term, snap or image (http when request/response is given,
@@ -1109,7 +1119,7 @@ func (g *getter) card(k string, keys []string, out map[string]*string) (bool, er
 				sub.fail(name, "holds a control or private-use character; the card draws one line")
 			}
 		}
-		return true, sub.err
+		return true, joinSpecErrs(sub.errs...)
 	}
 	return false, usageAt(k, "must be true, false or an object, got %s", jsonKind(v))
 }
