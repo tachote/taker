@@ -193,6 +193,16 @@ func flowStages(steps []FlowStep, lang string) []flowStage {
 		default:
 			req.what, res.what = st.target, st.status
 		}
+		if st.from > 0 {
+			src := "value from step "
+			if lang == "es" {
+				src = "valor del paso "
+			}
+			if req.what != "" {
+				req.what += ", "
+			}
+			req.what += src + strconv.Itoa(st.from)
+		}
 		// The stage each beat starts in, from the phase that starts it;
 		// a beat no phase names stays with the step's first stage.
 		at := make([]int, len(st.Narration))

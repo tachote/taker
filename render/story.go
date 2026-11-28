@@ -151,6 +151,9 @@ type StoryStep struct {
 	// the value of its RedactRune by the TagRune after it. None leaves the
 	// render's black boxes as they are.
 	Tags []BoxTag
+	// Links are the values this step shares with another: underlined,
+	// and on the later step labelled with where they came from.
+	Links []ValueLink
 	// Card sets a render with no window of its own (an HTTP exchange's
 	// panes) as an inset card: cardMargin of surface around it, rounded
 	// corners and a soft shadow, as a code or terminal window already is.
@@ -1741,6 +1744,7 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 		blit(area, st.Final, st.Final.Rect, st.off())
 		s.drawCard(ov, st)
 		s.drawTags(ov, st, c)
+		s.drawLinks(ov, st, c)
 		return
 	}
 	blit(area, st.Blank, st.Blank.Rect, st.off())
@@ -1765,6 +1769,7 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 	}
 	s.drawCard(ov, st)
 	s.drawTags(ov, st, c)
+	s.drawLinks(ov, st, c)
 	if c.cursor {
 		s.drawCursor(ov, st, c)
 	}

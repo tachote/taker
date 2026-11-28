@@ -150,6 +150,9 @@ type FlowStep struct {
 	// ("200 OK") are an HTTP step's endpoint and answer, for the
 	// description; "" when a redaction touches them.
 	target, status string
+	// from is the stage (from 1) a value this step sends first showed
+	// in, 0 for none: the description says where it came from.
+	from int
 	// boxGeo is the step's layout and boxVals the value each of its
 	// redaction boxes hides, to name them; neither leaves the process.
 	boxGeo  *render.Geometry

@@ -318,6 +318,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		}
 	}
 	rep.rep.Redactions = total
+	linkValues(rep, steps, reports)
 	return playStory(cmd, rep, opts, steps, reports, func(i, j int) string {
 		at := sp.Steps[i].at + ".say"
 		if sp.Steps[i].sayList {
