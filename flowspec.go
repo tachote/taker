@@ -947,7 +947,7 @@ Moments (the "at" of a beat)
   hold                      the settled moment at the end of the step
   A plain string beat starts at the next moment that opens a step's part and has no beat yet: the
   request, the response, the first command, the reveal. Beats left over follow, each with its own
-  pause. Every beat stays up at least 1.5 s, or 290 ms per word, plus the time to type it.
+  pause. A beat is typed, then held 290 ms per word less 0.6 of its typing time, at least 1.2 s.
 
 Beats (a say item as an object)
   text        string            (required)     what the narration says

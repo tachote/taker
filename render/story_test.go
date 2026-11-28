@@ -8,6 +8,7 @@ import (
 	"image/gif"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -467,5 +468,58 @@ func TestStageChipDropsDefaultLabel(t *testing.T) {
 		if got := stageChip(c.lang, c.n, c.label); got != c.want {
 			t.Errorf("stageChip(%q, %d, %q) = %q, want %q", c.lang, c.n, c.label, got, c.want)
 		}
+	}
+}
+
+// A beat is typed, then held for what is left of its reading time: the
+// reading overlaps the typing, and the hold is never under 1.2 s. The intro
+// card stays 2.5 to 4.5 s by its words; the outro at most 5 s.
+func TestStoryPacing(t *testing.T) {
+	short := "Two words."
+	typ := float64(utf8.RuneCountInString(short)) * 1000 / narrCPS
+	if got, want := beatMS(short, 1), typ+1200; math.Abs(got-want) > 1e-6 {
+		t.Errorf("short beat = %.0f ms, want %.0f (typed, then the 1.2 s floor)", got, want)
+	}
+	long := strings.Repeat("palabra ", 30)
+	typ = float64(utf8.RuneCountInString(long)) * 1000 / narrCPS
+	if got, want := beatMS(long, 1), typ+290*30-0.6*typ; math.Abs(got-want) > 1e-6 {
+		t.Errorf("long beat = %.0f ms, want %.0f", got, want)
+	}
+	if got := beatMS(long, 2); math.Abs(got-beatMS(long, 1)/2) > 1e-6 {
+		t.Errorf("speed 2 does not halve the beat: %.0f", got)
+	}
+	steps := storySteps(t)
+	cards := []CardStage{{Label: "Request", Impact: "write:admin"}, {Label: "Code"}, {Label: "Effect"}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1,
+		Intro: &StoryCard{Title: "T", Stages: cards}, Outro: &StoryCard{Stages: cards, Verdict: "V"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		card StoryCard
+		want float64
+	}{
+		{StoryCard{Title: "Token"}, 2500},
+		{StoryCard{Title: "A title", Summary: "eight more words in a summary of it"}, 900 + 220*10},
+		{StoryCard{Title: strings.Repeat("w ", 40)}, 4500},
+	} {
+		if got := s.cardMS(&c.card, false); got != c.want {
+			t.Errorf("intro %q stays %.0f ms, want %.0f", c.card.Title+" "+c.card.Summary, got, c.want)
+		}
+	}
+	long3 := []CardStage{{Impact: strings.Repeat("x", 200)}, {Impact: strings.Repeat("y", 200)}}
+	if got := s.cardMS(&StoryCard{Stages: long3, Verdict: "V"}, true); got > 5000 {
+		t.Errorf("outro stays %.0f ms, past 5 s", got)
+	}
+	// The verdict pulses once: a frame at its pulse differs from the
+	// settled card, which a frame long after equals.
+	outro := &StoryCard{Stages: cards[1:], Verdict: "Admin", Lang: "en"}
+	in := float64(len(outro.Stages)+1) * cardStagger
+	settled := s.cardFrame(outro, true, 1e6)
+	if !bytes.Equal(s.cardFrame(outro, true, in+cardFadeMS+50).Pix, settled.Pix) {
+		t.Error("the card moves before the pulse")
+	}
+	if bytes.Equal(s.cardFrame(outro, true, in+cardPulseAtMS+rippleMS/3).Pix, settled.Pix) {
+		t.Error("the verdict does not pulse")
 	}
 }

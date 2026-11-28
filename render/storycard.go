@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -44,10 +45,19 @@ const (
 	cardRowPt     = 15.0
 	cardKickerPt  = 11.0
 	cardMaxW      = 1240
-	cardIntroMS   = 1800.0
-	cardOutroMS   = 3200.0
-	cardStagger   = 110.0 // between the elements' entrances
+	cardStagger   = 120.0 // between the elements' entrances
 	cardFadeMS    = 300.0
+	// The intro is read like a title slide: a base and a time per word,
+	// within bounds. The outro gets a base and a time per character of
+	// its rows, up to cardOutroMaxMS.
+	cardIntroBaseMS = 900.0
+	cardIntroWordMS = 220.0
+	cardIntroMinMS  = 2500.0
+	cardIntroMaxMS  = 4500.0
+	cardOutroMS     = 3200.0
+	cardOutroMaxMS  = 5000.0
+	// The verdict pulses once, this long after it is in.
+	cardPulseAtMS = 600.0
 )
 
 type cardFonts struct{ title, summary, row, kicker, chip *uiFont }
@@ -117,13 +127,14 @@ func (s *story) cardLabelW(c *StoryCard) int {
 // enough to read.
 func (s *story) cardMS(c *StoryCard, outro bool) float64 {
 	if !outro {
-		return cardIntroMS / s.speed
+		words := len(strings.Fields(c.Title)) + len(strings.Fields(c.Summary))
+		return math.Max(cardIntroMinMS, math.Min(cardIntroMaxMS, cardIntroBaseMS+cardIntroWordMS*float64(words))) / s.speed
 	}
 	chars := utf8.RuneCountInString(c.Verdict)
 	for _, st := range c.Stages {
 		chars += utf8.RuneCountInString(st.Impact)
 	}
-	return math.Min(9000, cardOutroMS+28*float64(chars)) / s.speed
+	return math.Min(cardOutroMaxMS, cardOutroMS+28*float64(chars)) / s.speed
 }
 
 // cardFrame draws the card t ms after it starts.
@@ -239,6 +250,7 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 		}
 	}
 	if c.Verdict != "" {
+		in := float64(el) * cardStagger
 		a, dy = alpha()
 		y += gap
 		ch := f.chip.lineH + 16
@@ -246,6 +258,11 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 		r := image.Rect(x0, y+dy, x0+cw, y+dy+ch)
 		pill(p, r, float64(ch)/2, mix(ui.ChromeBg, red, 0.2), red, a, a, 1.5)
 		f.chip.draw(p, c.Verdict, -1, x0+20, f.chip.baseline(r.Min.Y, ch), fg, a, true)
+		// One pulse once it is in, to say: this is the finding.
+		if k := (t*s.speed - in - cardPulseAtMS) / rippleMS; k >= 0 && k < 1 {
+			grow := 2 + 10*easeOut(k)
+			ringRect(overlay{img: img}, r, grow, 2.2, float64(ch)/2+grow, red, 0.9*math.Pow(1-k, 1.4))
+		}
 		y = r.Max.Y
 	}
 	// The footnote sits at the foot of the canvas, clear of the recap; a
@@ -267,6 +284,10 @@ func (s *story) playCard(sink storySink, buf *image.NRGBA, c *StoryCard, outro b
 	dur := s.cardMS(c, outro)
 	n := len(c.Stages) + 4
 	settle := (float64(n)*cardStagger + cardFadeMS) / s.speed
+	if outro && c.Verdict != "" {
+		// The verdict's pulse moves after the entrances.
+		settle = math.Max(settle, (float64(len(c.Stages)+1)*cardStagger+cardPulseAtMS+rippleMS)/s.speed)
+	}
 	t := 0.0
 	first := true
 	for t < dur-1e-6 {

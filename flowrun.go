@@ -38,7 +38,7 @@ type flowOpts struct {
 // Narration-era defaults: a step's own animation and beats take the time;
 // the hold is the still moment after them.
 const (
-	storyHold     = 1.2
+	storyHold     = 0.5
 	storyLastHold = 2.5
 	// Past a minute a GIF is a video nobody watches to the end.
 	storyWarnMS = 60_000

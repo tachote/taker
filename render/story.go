@@ -66,11 +66,14 @@ const (
 	storyFadeFrames = 6
 	calloutPad      = 18
 
-	// Narration pace: typed at narrCPS, then held long enough to read.
-	narrCPS        = 45.0
-	narrReadMinMS  = 1500.0
-	narrReadWordMS = 290.0
-	caretBlinkMS   = 530.0
+	// Narration pace: typed at narrCPS, then held long enough to read. The
+	// eye reads while the words come in, so the hold after the typing is
+	// the reading time less part of the typing (narrReadOverlap of it).
+	narrCPS         = 45.0
+	narrReadMinMS   = 1200.0
+	narrReadWordMS  = 290.0
+	narrReadOverlap = 0.6
+	caretBlinkMS    = 530.0
 
 	storyTickMS = 40.0  // 25fps while anything moves
 	storyProgMS = 120.0 // progress bar step during a still moment
@@ -303,11 +306,15 @@ func stageChip(lang string, n int, label string) string {
 	return head + " · " + label
 }
 
-// beatMS is how long a beat needs: typed, then read.
+// beatMS is how long a beat needs: typed, then held to finish reading.
+// Reading starts with the first word typed, so the hold is the reading
+// time (narrReadWordMS a word) less narrReadOverlap of the typing, and at
+// least narrReadMinMS.
 func beatMS(text string, speed float64) float64 {
 	runes := utf8.RuneCountInString(strings.ReplaceAll(text, "\n", ""))
 	words := len(strings.Fields(text))
-	return float64(runes)*1000/(narrCPS*speed) + math.Max(narrReadMinMS, narrReadWordMS*float64(words))/speed
+	typeMS := float64(runes) * 1000 / narrCPS
+	return (typeMS + math.Max(narrReadMinMS, narrReadWordMS*float64(words)-narrReadOverlap*typeMS)) / speed
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────────

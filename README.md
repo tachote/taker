@@ -378,7 +378,7 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `speed` | `1` | Playback speed, 0.25 to 4: `2` plays everything twice as fast |
 | `lang` | `en` | `en` or `es`: language of the send chip (`Sending…` / `Enviando…`) and of default labels (`Step N` / `Paso N`) |
 | `redact`, `redact_re` | | Literals and patterns hidden in every rendered step (`http`, `term`, `snap`) and in the narration, together with every step's own. They do not reach an `image` step's pixels: taker warns for each one (`spec redact does not apply to image step N; render it with --redact first`) |
-| `hold`, `last_hold` | `1.2`, `2.5` | Seconds a settled step stays on screen after its animation and narration, and on the last step (twice `hold` when only `hold` is given) |
+| `hold`, `last_hold` | `0.5`, `2.5` | Seconds a settled step stays on screen after its animation and narration, and on the last step (twice `hold` when only `hold` is given) |
 | `loop` | `0` | Times the GIF plays; `0` loops forever |
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
 | `outro` | | `true` or `{"verdict": "..."}`: a card after the last step, one row per stage with its `impact` line, and the verdict in a red chip |
@@ -448,7 +448,7 @@ A plain string beat starts at the next moment that opens a part of the step and 
 | `snap` | `reveal`: rows appear top to bottom | |
 | `image` | `none` | |
 
-Narration is set in a proportional sans (Go Regular) on a card under the evidence, with a chip naming the stage (`Paso 2 · Respuesta`), typed at about 45 characters per second behind a caret, then held about 290 ms per word (at least 1.5 s); a step lasts as long as its animation or its narration, whichever is longer. Frames are written only when something changes, as transparent deltas on the previous frame. The intro card stays 1.8 s; the outro long enough to read its rows, up to 9 s.
+Narration is set in a proportional sans (Go Regular) on a card under the evidence, with a chip naming the stage (`Paso 2 · Respuesta`), typed at about 45 characters per second behind a caret, then held for the rest of its reading time: 290 ms per word less 0.6 of the typing (the eye reads while it types), at least 1.2 s; a step lasts as long as its animation or its narration, whichever is longer. Frames are written only when something changes, as transparent deltas on the previous frame. The intro card stays 0.9 s plus 220 ms per word of its title and summary, 2.5 to 4.5 s; the outro long enough to read its rows, up to 5 s, and its verdict pulses once.
 
 #### PNG mode
 
@@ -478,7 +478,7 @@ A GIF frame holds at most 256 colours, so each frame gets its own palette, built
 | `--webm-lossless` | | | WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it. Without it: yuv420p at constant quality (CRF 20), which every browser plays |
 | `--keyframes` | | | A directory: one PNG per settled beat (`step2-beat1.png`, `step3.png` for a step without narration, `intro.png`, `outro.png`), each with a taker PNG's metadata and a `taker:keyframe` entry (`step=2 beat=1 at_ms=6880`) |
 | `--transition` | | `fade` | `fade` (280ms crossfade), `slide` (440ms; the next step pushes in from the right) or `none` (a cut). The band animates with the content |
-| `--hold` | | 2.5 | PNG mode: seconds each step stays on screen. With `--spec`: seconds a step stays settled after its animation and narration (default 1.2; the last step 2.5). 0.2 to 60 |
+| `--hold` | | 2.5 | PNG mode: seconds each step stays on screen. With `--spec`: seconds a step stays settled after its animation and narration (default 0.5; the last step 2.5). 0.2 to 60 |
 | `--last-hold` | | 2× `--hold` | Seconds on the last step, where the effect is |
 | `--loop` | | 0 | Times the GIF plays; `0` loops forever. Looping forever, the last step hands back to the first with the same transition; a finite loop ends on the last step |
 | `--theme` | `-T` | `vscode-dark` | Colours of the step band (circles, connector, accent). Any theme, `burp` included: its orange matches a flow of HTTP captures |
