@@ -60,6 +60,8 @@ const (
 	chipSizePt      = 10.5 // the stage chip
 	calloutSizePt   = 13.5
 	badgeSizePt     = 9.0
+	stampSizePt     = 10.0 // the honesty stamp at the canvas foot
+	stampPadY       = 7
 	narrPadY        = 20
 	narrPadR        = chromeMargin
 	narrChipGap     = 24
@@ -171,6 +173,9 @@ type StoryConfig struct {
 	Warn func(msg string)
 	// Intro and Outro are the optional title and recap cards.
 	Intro, Outro *StoryCard
+	// Stamp is a small muted line at the foot of every frame and key frame
+	// ("Replay of a captured exchange"); "" leaves the foot out.
+	Stamp string
 
 	// observe, in tests, sees every frame before it is quantized, with the
 	// mask of pixels drawn by an overlay.
@@ -202,6 +207,7 @@ type StoryLayout struct {
 	NarrH         int // 0 when no step narrates
 	NarrLines     int
 	NarrX         int // where the narration's text starts, right of the stage chip
+	FootH         int // the stamp's strip at the canvas foot, 0 without one
 }
 
 // NarrationError is a beat that does not fit: the card takes
@@ -286,7 +292,7 @@ func wrapNarration(text string, cols int) []string { return wrapBy(text, cols, n
 
 // storyFonts are the sans sizes a story draws with.
 type storyFonts struct {
-	narr, chip, callout, badge *uiFont
+	narr, chip, callout, badge, stamp *uiFont
 }
 
 var storyFontsFor = sync.OnceValues(func() (*storyFonts, error) {
@@ -295,7 +301,7 @@ var storyFontsFor = sync.OnceValues(func() (*storyFonts, error) {
 	for _, x := range []struct {
 		dst  **uiFont
 		size float64
-	}{{&f.narr, narrSizePt}, {&f.chip, chipSizePt}, {&f.callout, calloutSizePt}, {&f.badge, badgeSizePt}} {
+	}{{&f.narr, narrSizePt}, {&f.chip, chipSizePt}, {&f.callout, calloutSizePt}, {&f.badge, badgeSizePt}, {&f.stamp, stampSizePt}} {
 		if *x.dst, err = uiFontFor(x.size); err != nil {
 			return nil, fmt.Errorf("load the story font: %w", err)
 		}
@@ -578,6 +584,7 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 // run plays every step into sink and returns the timeline and its length.
 func (s *story) run(sink storySink) ([]StepTiming, float64) {
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
+	s.drawStamp(buf) // the foot is never drawn over: it stays
 	var timing []StepTiming
 	clock := 0.0
 	n := len(s.steps)
@@ -698,6 +705,10 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	lay, err := LayoutStory(cfg.Steps)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Stamp != "" {
+		lay.FootH = StampH()
+		lay.Height += lay.FootH
 	}
 	if lay.Width > MaxImageSide || lay.Height > MaxImageSide {
 		return nil, fmt.Errorf("the story canvas would be %dx%d, past the %dpx browsers can decode",
@@ -1412,7 +1423,7 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				band = s.bandImage(s.stage[st.idx], c.bandK)
 				bands[c.bandK] = band
 			}
-			copy(buf.Pix, band.Pix)
+			copy(buf.Pix, band.Pix[:flowBandH*band.Stride]) // the foot stays
 			s.drawRedactBadge(buf, st, 1)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
@@ -1457,6 +1468,7 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	if s.lay.NarrH > 0 {
 		s.drawNarration(buf, st, st.narrAt(0, s.speed), ph.motion(0), false)
 	}
+	s.drawStamp(buf)
 	return buf
 }
 
@@ -1493,6 +1505,7 @@ func (s *story) stageKeyframe(st *storyStep, k int) (*image.NRGBA, []int) {
 	if s.lay.NarrH > 0 {
 		h += max(s.lay.NarrH, card.h)
 	}
+	h += s.lay.FootH
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, h))
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	s.composeStill(area, st, c, nil)
@@ -1503,6 +1516,7 @@ func (s *story) stageKeyframe(st *storyStep, k int) (*image.NRGBA, []int) {
 	if s.lay.NarrH > 0 {
 		s.drawKeyCard(buf, st, k, card)
 	}
+	s.drawStamp(buf)
 	return buf, beats
 }
 
@@ -1573,7 +1587,7 @@ func (s *story) drawKeyCard(buf *image.NRGBA, st *storyStep, k int, card keyCard
 	top := flowBandH + s.lay.ContentH
 	ui := s.ui
 	bg := ui.TabBarBg
-	fillRect(buf, image.Rect(0, top, s.lay.Width, buf.Rect.Dy()), bg)
+	fillRect(buf, image.Rect(0, top, s.lay.Width, buf.Rect.Dy()-s.lay.FootH), bg)
 	fillRect(buf, image.Rect(0, top, s.lay.Width, top+1), ui.TabBorder)
 	p := imgPainter{buf}
 	f := s.fonts
@@ -1688,6 +1702,7 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 			fr = s.f.frame(float64(ia)+(float64(ib)-float64(ia))*e, content)
 		}
 		s.drawTitle(fr)
+		s.drawStamp(fr)
 		if sa != nil {
 			s.drawRedactBadge(fr, sa, 1-e)
 		}
@@ -2171,7 +2186,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	top := flowBandH + s.lay.ContentH
 	ui := s.ui
 	bg := ui.TabBarBg
-	fillRect(buf, image.Rect(0, top, s.lay.Width, s.lay.Height), bg)
+	fillRect(buf, image.Rect(0, top, s.lay.Width, s.lay.Height-s.lay.FootH), bg)
 	fillRect(buf, image.Rect(0, top, s.lay.Width, top+1), ui.TabBorder)
 	p := imgPainter{buf}
 	f := s.fonts
@@ -2273,3 +2288,29 @@ func (s *story) drawMarkBadge(p painter, cx, cy, half float64, label string, col
 
 // markBadgeR is a mark badge's corner radius.
 const markBadgeR = 4.0
+
+// StampH is the height of the stamp's strip at a story's foot.
+func StampH() int {
+	f, err := storyFontsFor()
+	if err != nil {
+		return 0
+	}
+	return f.stamp.lineH + 2*stampPadY
+}
+
+// drawStamp paints the stamp's strip along the foot of img: the muted line,
+// right-aligned, on the narration card's colour.
+func (s *story) drawStamp(img *image.NRGBA) {
+	if s.lay.FootH == 0 {
+		return
+	}
+	y1 := img.Rect.Max.Y
+	y0 := y1 - s.lay.FootH
+	bg := s.ui.TabBarBg
+	fillRect(img, image.Rect(0, y0, s.lay.Width, y1), bg)
+	fillRect(img, image.Rect(0, y0, s.lay.Width, y0+1), s.ui.TabBorder)
+	f := s.fonts.stamp
+	fg := mix(strongText(bg), bg, 0.45)
+	x := s.lay.Width - chromeMargin - f.width(s.cfg.Stamp, false)
+	f.draw(imgPainter{img}, s.cfg.Stamp, -1, x, f.baseline(y0, s.lay.FootH), fg, 1, false)
+}

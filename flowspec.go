@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/tachote/taker/render"
@@ -51,6 +52,9 @@ type flowSpec struct {
 	Verdict string
 	// NoProvenance drops the outro's "Generated with taker" footnote.
 	NoProvenance bool
+	// CapturedAt is when the exchange was captured (UTC), zero when not
+	// given: the stamp on every frame and the outro's provenance say it.
+	CapturedAt time.Time
 }
 
 type specStep struct {
@@ -99,7 +103,7 @@ func usageAt(at, format string, args ...any) error {
 
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
-		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance"}
+		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance", "captured_at"}
 	specIntroKeys  = []string{"summary"}
 	specOutroKeys  = []string{"verdict"}
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
@@ -174,6 +178,17 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 		if g.err != nil {
 			return nil, g.err
 		}
+	}
+	if _, ok := top["captured_at"]; ok {
+		raw := g.str("captured_at")
+		if g.err != nil {
+			return nil, g.err
+		}
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil || !strings.HasSuffix(raw, "Z") {
+			return nil, usageAt("captured_at", "must be an RFC 3339 UTC time like \"2026-11-27T14:03:00Z\", got %q", raw)
+		}
+		sp.CapturedAt = t.UTC()
 	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
 		return nil, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang)
@@ -899,6 +914,10 @@ Top level
                                                line. Object: {"verdict": "a red chip under the recap"}
   provenance  boolean           true           the outro's muted footnote "Generated with taker <version> ·
                                                <UTC>"; false leaves it out (the file metadata keeps it)
+  captured_at string            none           when the exchange was captured, RFC 3339 UTC
+                                               ("2026-11-27T14:03:00Z"): the stamp on every frame ("Replay of
+                                               a captured exchange · captured 2026-11-27 14:03 UTC") and the
+                                               outro's footnote say it
 
 Every step
   kind        string            inferred       http, term, snap or image (http when request/response is given,

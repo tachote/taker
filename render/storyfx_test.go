@@ -468,3 +468,72 @@ func TestStageKeyframes(t *testing.T) {
 		t.Errorf("response still: %d response px drawn, %d blank", f, b)
 	}
 }
+
+// With a stamp every frame, card and key frame ends in the same strip; the
+// canvas grows by it, and without one nothing is added.
+func TestStamp(t *testing.T) {
+	steps := storySteps(t)
+	cards := []CardStage{{Label: "Request"}, {Label: "Code"}, {Label: "Effect"}}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionSlide, Speed: 4, HoldMS: 200, LastHoldMS: 200,
+		Keyframes: true, Stamp: "Replay of a captured exchange", Intro: &StoryCard{Title: "T", Stages: cards}, Outro: &StoryCard{Stages: cards}}
+	plain, err := LayoutStory(steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foot *image.NRGBA
+	frames := 0
+	strip := func(img *image.NRGBA) *image.NRGBA {
+		r := image.Rect(0, img.Rect.Dy()-StampH(), img.Rect.Dx(), img.Rect.Dy())
+		return img.SubImage(r).(*image.NRGBA)
+	}
+	same := func(a, b *image.NRGBA) bool {
+		for y := 0; y < a.Rect.Dy(); y++ {
+			for x := 0; x < a.Rect.Dx(); x++ {
+				if a.NRGBAAt(a.Rect.Min.X+x, a.Rect.Min.Y+y) != b.NRGBAAt(b.Rect.Min.X+x, b.Rect.Min.Y+y) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	cfg.observe = func(fr *image.NRGBA, _ *image.Alpha, info frameInfo) {
+		frames++
+		if fr.Rect.Dy() != plain.Height+StampH() {
+			t.Fatalf("frame height %d, want %d", fr.Rect.Dy(), plain.Height+StampH())
+		}
+		s := strip(fr)
+		if foot == nil {
+			foot = cloneNRGBA(s)
+			return
+		}
+		if !same(foot, s) {
+			for y := 0; y < s.Rect.Dy(); y++ {
+				for x := 0; x < s.Rect.Dx(); x++ {
+					if foot.NRGBAAt(x, foot.Rect.Min.Y+y) != s.NRGBAAt(x, s.Rect.Min.Y+y) {
+						t.Fatalf("frame %d (%+v): the stamp's strip changed at %d,%d", frames, info, x, y)
+					}
+				}
+			}
+		}
+	}
+	g, err := RenderStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ink := 0
+	for y := foot.Rect.Min.Y; y < foot.Rect.Max.Y; y++ {
+		for x := foot.Rect.Dx() / 2; x < foot.Rect.Dx(); x++ {
+			if foot.NRGBAAt(x, y) != foot.NRGBAAt(foot.Rect.Dx()-1, y) {
+				ink++
+			}
+		}
+	}
+	if ink < 100 {
+		t.Errorf("the stamp draws %d px", ink)
+	}
+	for _, k := range g.Keyframes {
+		if !same(foot, strip(k.Image)) {
+			t.Errorf("%s: no stamp at its foot", k.Name)
+		}
+	}
+}

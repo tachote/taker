@@ -383,6 +383,7 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
 | `outro` | | `true` or `{"verdict": "..."}`: a card after the last step, one row per stage with its `impact` line, and the verdict in a red chip |
 | `provenance` | `true` | The outro card's muted footnote `Generated with taker <version> · <UTC>` (`Generado con taker` in Spanish), the same version and time the file's metadata records; `false` leaves it out. The GIF comment, the WebM tags and each key frame's PNG text keep the version, the UTC time and the sha256 of every input either way |
+| `captured_at` | none | When the exchange was captured, in RFC 3339 UTC (`2026-11-27T14:03:00Z`). Every frame and key frame carries a small muted stamp at its foot, `Replay of a captured exchange` (`Recreación de un intercambio capturado` in Spanish); with `captured_at` it ends ` · captured 2026-11-27 14:03 UTC` (` · captura ...`), and the outro's footnote ends the same way |
 
 Every step takes these keys:
 

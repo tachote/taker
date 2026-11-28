@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tachote/taker/render"
 )
@@ -628,6 +629,37 @@ func TestFlowSpecProvenance(t *testing.T) {
 	data, _ := json.Marshal(s)
 	if _, err := parseFlowSpec(data, t.TempDir()); err == nil || !strings.Contains(err.Error(), "provenance: must be true or false") {
 		t.Errorf("a string provenance: %v", err)
+	}
+}
+
+// "captured_at" takes an RFC 3339 UTC time; the stamp and the outro's
+// footnote end with it, to the minute.
+func TestFlowSpecCapturedAt(t *testing.T) {
+	for _, tc := range []struct {
+		val any
+		err bool
+	}{{"2026-11-27T14:03:09Z", false}, {"2026-11-27T14:03:09-05:00", true}, {"2026-11-27 14:03", true}, {12, true}} {
+		s := goodSpec()
+		s["captured_at"] = tc.val
+		data, _ := json.Marshal(s)
+		sp, err := parseFlowSpec(data, t.TempDir())
+		if (err != nil) != tc.err {
+			t.Errorf("captured_at %v: err %v", tc.val, err)
+			continue
+		}
+		if err == nil && sp.CapturedAt.Format(time.RFC3339) != "2026-11-27T14:03:09Z" {
+			t.Errorf("captured_at %v: %v", tc.val, sp.CapturedAt)
+		}
+	}
+	at := time.Date(2026, 11, 27, 14, 3, 9, 0, time.UTC)
+	if got := capturedNote("es", at); got != " · captura 2026-11-27 14:03 UTC" {
+		t.Errorf("es note %q", got)
+	}
+	if got := capturedNote("en", at); got != " · captured 2026-11-27 14:03 UTC" {
+		t.Errorf("en note %q", got)
+	}
+	if capturedNote("en", time.Time{}) != "" {
+		t.Errorf("a note without a time")
 	}
 }
 

@@ -147,6 +147,7 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 	s.f.drawBand(img, pos)
 	s.drawTitle(img)
 	fillRect(img, image.Rect(0, flowBandH, s.lay.Width, s.lay.Height), s.ui.ChromeBg)
+	s.drawStamp(img)
 	p := imgPainter{img}
 	// Element i fades and rises in, cardStagger after the one before.
 	el := 0
@@ -164,7 +165,7 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 	red := s.danger()
 	w := s.cardW()
 	x0 := (s.lay.Width - w) / 2
-	top, bottom := flowBandH, s.lay.Height
+	top, bottom := flowBandH, s.lay.Height-s.lay.FootH
 	kicker := map[bool]string{false: "Recorrido", true: "Resumen"}
 	if c.Lang != "es" {
 		kicker = map[bool]string{false: "Walkthrough", true: "Recap"}

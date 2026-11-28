@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/tachote/taker/render"
@@ -33,6 +34,9 @@ type flowOpts struct {
 	// intro and outro are the spec's cards, nil when it asks for none.
 	intro, outro *render.StoryCard
 	impactAt     []string // each stage's impact key, for messages
+	// stamp is the muted line on every frame of a spec's story: a replay,
+	// and when it was captured.
+	stamp string
 }
 
 // Narration-era defaults: a step's own animation and beats take the time;
@@ -642,6 +646,9 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	if err != nil {
 		return rep.fail(exitFail, kindOutput, "%v", err)
 	}
+	if o.stamp != "" {
+		lay.Height += render.StampH()
+	}
 	if lay.Width > render.MaxImageSide || lay.Height > render.MaxImageSide {
 		rep.helpf("render the tallest step with fewer lines, or split the flow")
 		return rep.fail(exitRefused, kindRefused, "the flow needs a %dx%d canvas, past the %dpx browsers can decode",
@@ -654,7 +661,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
 		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "",
-		Intro: o.intro, Outro: o.outro,
+		Intro: o.intro, Outro: o.outro, Stamp: narrationScrubber(rep)(o.stamp),
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
 	webm := isWebM(cmd.Output)
@@ -857,8 +864,13 @@ func markRange(letter0, n int) string {
 
 // specCards checks the intro's and outro's words — drawn as typed, where no
 // box can go, so one that holds a needle is refused like a title — and
-// builds the cards.
+// builds the cards and the stamp.
 func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) string, hides func(string) bool) int {
+	o.stamp = "Replay of a captured exchange"
+	if o.lang == "es" {
+		o.stamp = "Recreación de un intercambio capturado"
+	}
+	o.stamp += capturedNote(o.lang, sp.CapturedAt)
 	refuse := func(at string) int {
 		return rep.fail(exitUsage, kindUsage, "%s: holds a value that redact or redact_re hides; a card cannot box it, so reword it", at)
 	}
@@ -923,10 +935,23 @@ func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) strin
 			if o.lang == "es" {
 				f = "Generado con taker %s · %s"
 			}
-			o.outro.Footnote = fmt.Sprintf(f, version, rep.rep.Generated)
+			o.outro.Footnote = fmt.Sprintf(f, version, rep.rep.Generated) + capturedNote(o.lang, sp.CapturedAt)
 		}
 	} else if impacts {
 		rep.warn("impact shows on the outro card; add \"outro\": true to show it")
 	}
 	return 0
+}
+
+// capturedNote is " · captura 2026-11-27 14:03 UTC" (" · captured ..." in
+// English), "" when the spec gives no capture time.
+func capturedNote(lang string, at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	word := "captured"
+	if lang == "es" {
+		word = "captura"
+	}
+	return " · " + word + " " + at.UTC().Format("2006-01-02 15:04") + " UTC"
 }
