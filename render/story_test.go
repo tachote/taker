@@ -478,7 +478,8 @@ func TestStageChipDropsDefaultLabel(t *testing.T) {
 
 // A beat is typed, then held for what is left of its reading time: the
 // reading overlaps the typing, and the hold is never under 1.2 s. The intro
-// card stays 2.5 to 4.5 s by its words; the outro at most 5 s.
+// card stays 1.8 to 2.5 s by its words; the outro holds 3 s once its
+// verdict has landed.
 func TestStoryPacing(t *testing.T) {
 	short := "Two words."
 	typ := float64(utf8.RuneCountInString(short)) * 1000 / narrCPS
@@ -504,9 +505,9 @@ func TestStoryPacing(t *testing.T) {
 		card StoryCard
 		want float64
 	}{
-		{StoryCard{Title: "Token"}, 2500},
-		{StoryCard{Title: "A title", Summary: "eight more words in a summary of it"}, 900 + 220*10},
-		{StoryCard{Title: strings.Repeat("w ", 40)}, 4500},
+		{StoryCard{Title: "Token"}, 1800},
+		{StoryCard{Title: "A title", Summary: "eleven more words in a summary of it, then four more"}, 700 + 110*13},
+		{StoryCard{Title: strings.Repeat("w ", 40)}, 2500},
 	} {
 		if got := s.cardMS(&c.card, false); got != c.want {
 			t.Errorf("intro %q stays %.0f ms, want %.0f", c.card.Title+" "+c.card.Summary, got, c.want)
@@ -515,6 +516,20 @@ func TestStoryPacing(t *testing.T) {
 	long3 := []CardStage{{Impact: strings.Repeat("x", 200)}, {Impact: strings.Repeat("y", 200)}}
 	if got := s.cardMS(&StoryCard{Stages: long3, Verdict: "V"}, true); got > 5000 {
 		t.Errorf("outro stays %.0f ms, past 5 s", got)
+	}
+	for _, c := range []*StoryCard{{Stages: cards, Verdict: "V"}, {Stages: cards}} {
+		if got, want := s.cardMS(c, true), s.cardLandedMS(c)+3000; got != want {
+			t.Errorf("outro (verdict %q) stays %.0f ms, want %.0f: 3 s after it lands", c.Verdict, got, want)
+		}
+	}
+	// The intro's chips come in 150 ms apart, after its text, and the card
+	// is still for its last 800 ms at least.
+	intro := &StoryCard{Title: "T", Summary: "S", Stages: cards}
+	if d := s.introChipMS(intro, 1) - s.introChipMS(intro, 0); d != 150 {
+		t.Errorf("chips %.0f ms apart, want 150", d)
+	}
+	if s.cardMS(intro, false)-s.cardSettleMS(intro, false) < 800 {
+		t.Error("the intro has no still look before it goes")
 	}
 	// The verdict pulses once: a frame at its pulse differs from the
 	// settled card, which a frame long after equals.
