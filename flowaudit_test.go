@@ -3,8 +3,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/tachote/taker/render"
 )
 
 // auditRun runs a flow spec with --json and keyframes and returns the exit
@@ -103,4 +108,73 @@ func deref(p *int) int {
 		return -1
 	}
 	return *p
+}
+
+// Audit t2/spec3: the pane boxes "HTTP/1.1 302 ZQSTATUSSECRET" whole, so
+// the chip must not print "302 ZQSTATUSSECRET". The status alone does not
+// match the pattern, which is how it got through.
+func TestChipStatusChecksTheWholeStartLine(t *testing.T) {
+	re := func(p string) []*regexp.Regexp { return []*regexp.Regexp{regexp.MustCompile(p)} }
+	for _, tc := range []struct {
+		res  string
+		lits []string
+		re   []*regexp.Regexp
+		want string
+	}{
+		{"HTTP/1.1 302 ZQSTATUSSECRET\nLocation: /next\n", nil, re(`HTTP/1\.1 \d+ \S+`), ""},
+		{"HTTP/1.1 302 ZQSTATUSSECRET\n", []string{"1.1 302"}, nil, ""},
+		{"HTTP/1.1 302 ZQSTATUSSECRET\n", []string{"SECRET\n"}, nil, ""},
+		{"\r\nHTTP/1.1 200 OK\r\nX: OKAY\r\n", nil, re(`OK\r\nX`), ""},
+		{"HTTP/1.1 200 OK\nX-Token: abc\n", nil, re(`abc`), "200 OK"},
+		{"HTTP/1.1 200 OK\n", []string{"HTTP/1.1"}, nil, "200 OK"},
+		{"HTTP/1.1 200 OK\n", nil, nil, "200 OK"},
+	} {
+		if got := chipStatus(tc.res, tc.lits, tc.re); got != tc.want {
+			t.Errorf("chipStatus(%q, %q, %v) = %q, want %q", tc.res, tc.lits, tc.re, got, tc.want)
+		}
+	}
+}
+
+func TestFlowSpecChipHidesARedactedStatus(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"req.http":  "GET /go HTTP/1.1\nHost: api.example.test\n\n",
+		"res3.http": "HTTP/1.1 302 ZQSTATUSSECRET\nLocation: /next\n\n",
+	})
+	for _, tc := range []struct {
+		redactRe string
+		want     string
+	}{
+		{`HTTP/1\.1 \d+ \S+`, ""},
+		{`Location: \S+`, "302 ZQSTATUSSECRET"},
+	} {
+		spec := []byte(`{"title": "Chip", "redact_re": [` + strconv.Quote(tc.redactRe) + `], "steps": [{"kind": "http", "request": "req.http", "response": "res3.http", "say": "Sent."}]}`)
+		ss := specStepFor(t, dir, spec)
+		if ss.Status != tc.want {
+			t.Errorf("redact_re %q: chip status = %q, want %q", tc.redactRe, ss.Status, tc.want)
+		}
+	}
+}
+
+// specStepFor builds a spec's first step the way runFlowSpec does, needles
+// first, and returns what the story plays.
+func specStepFor(t *testing.T, dir string, spec []byte) *render.StoryStep {
+	t.Helper()
+	sp, err := parseFlowSpec(spec, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := newReporter("", "flow")
+	rep.quiet = true
+	lits, pats := specNeedles(spec)
+	rep.setSecretsAll(slices.Concat(lits, pats), lits)
+	for _, p := range pats {
+		rep.secretRes = append(rep.secretRes, regexp.MustCompile(p))
+	}
+	o := &flowOpts{lang: "en", themeName: "github-dark"}
+	ss, _, code := buildSpecStep(sp, &sp.Steps[0], 0, o, filepath.Join(dir, "o.gif"), rep, func(string) bool { return false }, map[string]bool{})
+	if ss == nil {
+		t.Fatalf("step did not build: exit %d", code)
+	}
+	return ss
 }

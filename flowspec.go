@@ -991,12 +991,54 @@ func reportNarration(s string) string {
 var statusLineRe = regexp.MustCompile(`^HTTP/[0-9.]+\s+([1-5][0-9][0-9](?:\s+.*)?)$`)
 
 func statusOf(response string) string {
-	first, _, _ := strings.Cut(strings.TrimLeft(response, "\r\n"), "\n")
-	m := statusLineRe.FindStringSubmatch(strings.TrimSpace(first))
+	s, _ := statusSpan(response)
+	return s
+}
+
+// statusSpan is statusOf with the byte offset of the status in response.
+func statusSpan(response string) (string, int) {
+	off := len(response) - len(strings.TrimLeft(response, "\r\n"))
+	first, _, _ := strings.Cut(response[off:], "\n")
+	line := strings.TrimSpace(first)
+	off += strings.Index(first, line)
+	m := statusLineRe.FindStringSubmatchIndex(line)
 	if m == nil {
+		return "", -1
+	}
+	raw := line[m[2]:m[3]]
+	status := strings.TrimSpace(raw)
+	return status, off + m[2] + strings.Index(raw, status)
+}
+
+// chipStatus is the status the chip may print: none when a redaction
+// touches it. The pane boxes what a needle or a pattern matches in the
+// whole response, and a pattern can match the start line without matching
+// the status alone ("HTTP/1\.1 \d+ \S+"); the chip must not print what the
+// pane hides. Every start is tried, so a match the pane's left-to-right
+// scan would cut short still counts: the chip errs on the side of saying
+// less.
+func chipStatus(response string, lits []string, res []*regexp.Regexp) string {
+	status, at := statusSpan(response)
+	if status == "" {
 		return ""
 	}
-	return strings.TrimSpace(m[1])
+	end := at + len(status)
+	hit := func(a, b int) bool { return a < end && b > at }
+	for _, l := range lits {
+		for i := max(0, at-len(l)+1); l != "" && i < end && i+len(l) <= len(response); i++ {
+			if strings.HasPrefix(response[i:], l) && hit(i, i+len(l)) {
+				return ""
+			}
+		}
+	}
+	for _, re := range res {
+		for i := 0; i < end; i++ {
+			if m := re.FindStringIndex(response[i:]); m != nil && hit(i+m[0], i+m[1]) {
+				return ""
+			}
+		}
+	}
+	return status
 }
 
 // card reads an optional card key: true, false, or an object with the

@@ -463,7 +463,9 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		ss.StatusChip = b.cfg.Response != ""
 		// The chip says what the image says: nothing, if the status line
 		// is redacted there.
-		if s := statusOf(b.cfg.Response); s != "" && rep.scrub(s) == s && sub.scrub(s) == s {
+		lits := slices.Concat(rep.secrets, sub.secrets, sub.fragOnly)
+		res := slices.Concat(rep.secretRes, sub.secretRes)
+		if s := chipStatus(b.cfg.Response, lits, res); s != "" && rep.scrub(s) == s && sub.scrub(s) == s {
 			ss.Status = s
 		}
 	case "term":
