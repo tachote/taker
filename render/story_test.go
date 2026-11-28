@@ -108,13 +108,8 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 		}
 		seen[info.step] = true
 	}
-	imgs := make([]image.Image, len(steps))
-	beats := make([][]string, len(steps))
-	for i, s := range steps {
-		imgs[i], beats[i] = s.Final, s.Beats
-	}
 	var err error
-	if lay, err = LayoutStory(imgs, beats); err != nil {
+	if lay, err = LayoutStory(steps); err != nil {
 		t.Fatal(err)
 	}
 	// The GIF, and the video, which samples every frame.

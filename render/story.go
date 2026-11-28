@@ -10,9 +10,6 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
-
-	customfont "github.com/tachote/taker/font"
-	"golang.org/x/image/font"
 )
 
 // A story is a flow whose steps play out instead of popping in: an HTTP
@@ -47,27 +44,51 @@ const (
 // drawn as a glyph, and the icon test reads escapes as font codepoints.
 const RedactRune = rune(0xE000)
 
-// NarrationMaxLines bounds one beat: a fourth line is a paragraph nobody
-// reads while the evidence moves.
-const NarrationMaxLines = 3
+// NarrationMaxLines bounds one beat in the narration card: a third line
+// is a paragraph nobody reads while the evidence moves. A callout bubble
+// takes CalloutMaxLines.
+const (
+	NarrationMaxLines = 2
+	CalloutMaxLines   = 3
+)
 
 const (
-	narrSizePt  = fontSizePt // the evidence's own size: narration is read, not glanced at
-	narrLineMul = 1.42
-	narrPadY    = 16
-	narrBarW    = 4
-	narrTextX   = chromeMargin + narrBarW + 16
-	narrPadR    = chromeMargin
-	narrBoxRune = 6 // cells a redaction box takes in narration
+	narrSizePt    = 17.0 // the narrator's sans, ~17px at 1x
+	chipSizePt    = 10.5 // the stage chip
+	calloutSizePt = 13.5
+	badgeSizePt   = 9.0
+	narrPadY      = 20
+	narrPadR      = chromeMargin
+	narrChipGap   = 24
+	chipPadX      = 16
+	narrBoxRune   = 6 // cells a redaction box takes in wrapNarration
+	calloutMaxW   = 640
+	calloutPad    = 18
 
 	// Narration pace: typed at narrCPS, then held long enough to read.
 	narrCPS        = 45.0
 	narrReadMinMS  = 1500.0
 	narrReadWordMS = 290.0
+	caretBlinkMS   = 530.0
 
 	storyTickMS = 40.0  // 25fps while anything moves
 	storyProgMS = 120.0 // progress bar step during a still moment
 )
+
+// BeatFX is how a beat points at the evidence.
+type BeatFX struct {
+	// Pin is the mark the beat speaks of, 1 for the step's first: its
+	// number leads the line and the mark pulses as the beat starts.
+	Pin int
+	// Callout puts the beat in a bubble beside the mark (the pinned one,
+	// or all the step's marks) instead of the narration card.
+	Callout bool
+	// Focus dims everything but the marks while the beat plays; a pin or
+	// a callout focuses too.
+	Focus bool
+	// Zoom eases in on the marks, holds, and eases back out.
+	Zoom bool
+}
 
 // StoryStep is one step of a story.
 type StoryStep struct {
@@ -105,6 +126,19 @@ type StoryStep struct {
 	StatusChip bool
 	// Lang picks the chip's words: "es" or "en".
 	Lang string
+	// BeatFX, one per beat (a short slice leaves the rest plain).
+	BeatFX []BeatFX
+	// Redactions is how many boxes the step's evidence carries, shown
+	// in the band while it plays.
+	Redactions int
+}
+
+// fx is beat b's effects.
+func (st *StoryStep) fx(b int) BeatFX {
+	if b >= 0 && b < len(st.BeatFX) {
+		return st.BeatFX[b]
+	}
+	return BeatFX{}
 }
 
 // StoryConfig is one animated story.
@@ -151,6 +185,22 @@ type StoryLayout struct {
 	ContentH      int
 	NarrH         int // 0 when no step narrates
 	NarrLines     int
+	NarrX         int // where the narration's text starts, right of the stage chip
+}
+
+// NarrationError is a beat that does not fit: the card takes
+// NarrationMaxLines, a callout CalloutMaxLines.
+type NarrationError struct {
+	Step, Beat, Lines, Max int
+	Callout                bool
+}
+
+func (e *NarrationError) Error() string {
+	where := "the narration card"
+	if e.Callout {
+		where = "a callout"
+	}
+	return fmt.Sprintf("step %d beat %d wraps to %d lines in %s, past %d", e.Step+1, e.Beat+1, e.Lines, where, e.Max)
 }
 
 // StoryGIF is an encoded story and its timeline.
@@ -175,30 +225,7 @@ type PhaseTiming struct {
 
 // ── Narration ────────────────────────────────────────────────────────────────
 
-type narrMetrics struct {
-	face            font.Face
-	ascent, descent int
-	lineH, charW    int
-}
-
-var narrFor = sync.OnceValues(func() (*narrMetrics, error) {
-	face, err := customfont.LoadFace(narrSizePt, fontDPI)
-	if err != nil {
-		return nil, fmt.Errorf("load narration font: %w", err)
-	}
-	fm := face.Metrics()
-	adv, ok := face.GlyphAdvance('M')
-	if !ok {
-		return nil, fmt.Errorf("narration font has no advance for M")
-	}
-	a, d := int(fm.Ascent>>6), int(fm.Descent>>6)
-	return &narrMetrics{
-		face: newCachedFace(face), ascent: a, descent: d,
-		lineH: int(float64(a+d) * narrLineMul), charW: int(adv >> 6),
-	}, nil
-})
-
-// cells is how many character cells s takes in narration.
+// cells is how many character cells s takes in wrapNarration.
 func narrCells(s string) int {
 	n := 0
 	for _, r := range s {
@@ -211,63 +238,51 @@ func narrCells(s string) int {
 	return n
 }
 
-// NarrationLines wraps one beat for a canvas width wide, the way the band
-// will draw it. The CLI refuses a beat past NarrationMaxLines with it.
-func NarrationLines(width int, text string) ([]string, error) {
-	nm, err := narrFor()
-	if err != nil {
-		return nil, err
-	}
-	return wrapNarration(text, max(10, (width-narrTextX-narrPadR)/nm.charW)), nil
+// wrapNarration is wrapBy in character cells.
+func wrapNarration(text string, cols int) []string { return wrapBy(text, cols, narrCells, 1) }
+
+// storyFonts are the sans sizes a story draws with.
+type storyFonts struct {
+	narr, chip, callout, badge *uiFont
 }
 
-// wrapNarration fills lines of at most cols cells, breaking at spaces; a
-// word longer than a line is cut. "\n" forces a break.
-func wrapNarration(text string, cols int) []string {
-	var out []string
-	for _, para := range strings.Split(text, "\n") {
-		line, n := "", 0
-		for _, w := range strings.Fields(para) {
-			wc := narrCells(w)
-			for wc > cols {
-				// Cut the word where it stops fitting.
-				if n > 0 {
-					out = append(out, line)
-					line, n = "", 0
-				}
-				head, cells := "", 0
-				for _, r := range w {
-					c := narrCells(string(r))
-					if cells+c > cols {
-						break
-					}
-					head += string(r)
-					cells += c
-				}
-				if head == "" { // a box wider than the line: keep it whole
-					head = string([]rune(w)[0])
-				}
-				out = append(out, head)
-				w = w[len(head):]
-				wc = narrCells(w)
-			}
-			if w == "" {
-				continue
-			}
-			switch {
-			case n == 0:
-				line, n = w, wc
-			case n+1+wc <= cols:
-				line += " " + w
-				n += 1 + wc
-			default:
-				out = append(out, line)
-				line, n = w, wc
-			}
+var storyFontsFor = sync.OnceValues(func() (*storyFonts, error) {
+	var f storyFonts
+	var err error
+	for _, x := range []struct {
+		dst  **uiFont
+		size float64
+	}{{&f.narr, narrSizePt}, {&f.chip, chipSizePt}, {&f.callout, calloutSizePt}, {&f.badge, badgeSizePt}} {
+		if *x.dst, err = uiFontFor(x.size); err != nil {
+			return nil, fmt.Errorf("load the story font: %w", err)
 		}
-		out = append(out, line)
 	}
-	return out
+	return &f, nil
+})
+
+// pinW is the room the pin badge takes at the start of a narration line.
+func (f *storyFonts) pinW() int { return f.narr.ascent + f.narr.descent + 10 }
+
+// lines wraps beat text for the card (maxW wide) or for a callout.
+func (f *storyFonts) lines(text string, maxW int, fx BeatFX) []string {
+	if fx.Callout {
+		c := f.callout
+		return wrapBy(text, calloutMaxW-2*calloutPad, func(s string) int { return c.width(s, false) }, c.runeW(' ', false))
+	}
+	if fx.Pin > 0 {
+		maxW -= f.pinW()
+	}
+	n := f.narr
+	return wrapBy(text, maxW, func(s string) int { return n.width(s, false) }, n.runeW(' ', false))
+}
+
+// stageChip is what the chip left of the narration says: "Paso 2 · Respuesta".
+func stageChip(lang string, n int, label string) string {
+	word := "Step"
+	if lang == "es" {
+		word = "Paso"
+	}
+	return word + " " + strconv.Itoa(n) + " · " + label
 }
 
 // beatMS is how long a beat needs: typed, then read.
@@ -280,32 +295,55 @@ func beatMS(text string, speed float64) float64 {
 // ── Layout ───────────────────────────────────────────────────────────────────
 
 // LayoutStory sizes the canvas: the band, the largest step, and a narration
-// band tall enough for the longest beat.
-func LayoutStory(steps []image.Image, beats [][]string) (StoryLayout, error) {
+// card tall enough for the longest beat. A beat that does not fit is a
+// *NarrationError.
+func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 	lay := StoryLayout{BandH: flowBandH}
+	narrates := false
 	for _, s := range steps {
-		b := s.Bounds()
+		if s.Final == nil {
+			return lay, fmt.Errorf("a step has no image")
+		}
+		b := s.Final.Bounds()
 		lay.Width, lay.ContentH = max(lay.Width, b.Dx()), max(lay.ContentH, b.Dy())
+		narrates = narrates || len(s.Beats) > 0
 	}
-	lines := 0
-	for _, bs := range beats {
-		for _, b := range bs {
-			ls, err := NarrationLines(lay.Width, b)
-			if err != nil {
-				return lay, err
+	if !narrates {
+		lay.Height = lay.BandH + lay.ContentH
+		return lay, nil
+	}
+	f, err := storyFontsFor()
+	if err != nil {
+		return lay, err
+	}
+	chipW, stage := 0, 0
+	for _, s := range steps {
+		for _, l := range s.stages() {
+			stage++
+			chipW = max(chipW, f.chip.width(stageChip(s.Lang, stage, l), true)+2*chipPadX)
+		}
+	}
+	lay.NarrX = chromeMargin + chipW + narrChipGap
+	maxW := lay.Width - lay.NarrX - narrPadR
+	lines := 1
+	for i, s := range steps {
+		for j, b := range s.Beats {
+			fx := s.fx(j)
+			ls := f.lines(b, maxW, fx)
+			limit := NarrationMaxLines
+			if fx.Callout {
+				limit = CalloutMaxLines
 			}
-			lines = max(lines, len(ls))
+			if len(ls) > limit {
+				return lay, &NarrationError{Step: i, Beat: j, Lines: len(ls), Max: limit, Callout: fx.Callout}
+			}
+			if !fx.Callout {
+				lines = max(lines, len(ls))
+			}
 		}
 	}
-	if lines > 0 {
-		nm, err := narrFor()
-		if err != nil {
-			return lay, err
-		}
-		lines = min(lines, NarrationMaxLines)
-		lay.NarrLines = lines
-		lay.NarrH = 2*narrPadY + lines*nm.lineH
-	}
+	lay.NarrLines = lines
+	lay.NarrH = 2*narrPadY + lines*f.narr.lineH
 	lay.Height = lay.BandH + lay.ContentH + lay.NarrH
 	return lay, nil
 }
@@ -379,7 +417,7 @@ type story struct {
 	lay    StoryLayout
 	f      *flow
 	m      *metrics
-	nm     *narrMetrics
+	fonts  *storyFonts
 	ui     UIColors
 	steps  []*storyStep
 	stage  []int // the band position each step starts at
@@ -457,7 +495,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	if err != nil {
 		return nil, err
 	}
-	nm, err := narrFor()
+	fonts, err := storyFontsFor()
 	if err != nil {
 		return nil, err
 	}
@@ -469,22 +507,19 @@ func newStory(cfg *StoryConfig) (*story, error) {
 	if speed <= 0 {
 		speed = 1
 	}
-	imgs := make([]image.Image, n)
-	beats := make([][]string, n)
 	var labels []string
 	var stage []int
 	for i, st := range cfg.Steps {
 		if st.Final == nil {
 			return nil, fmt.Errorf("step %d has no image", i+1)
 		}
-		imgs[i], beats[i] = st.Final, st.Beats
 		stage = append(stage, len(labels))
 		labels = append(labels, st.stages()...)
 	}
 	if len(labels) > MaxFlowSteps {
 		return nil, fmt.Errorf("a story takes 1 to %d stages, got %d", MaxFlowSteps, len(labels))
 	}
-	lay, err := LayoutStory(imgs, beats)
+	lay, err := LayoutStory(cfg.Steps)
 	if err != nil {
 		return nil, err
 	}
@@ -492,7 +527,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		return nil, fmt.Errorf("the story canvas would be %dx%d, past the %dpx browsers can decode",
 			lay.Width, lay.Height, MaxImageSide)
 	}
-	s := &story{cfg: cfg, lay: lay, m: m, nm: nm, ui: theme.UI, speed: speed, stage: stage,
+	s := &story{cfg: cfg, lay: lay, m: m, fonts: fonts, ui: theme.UI, speed: speed, stage: stage,
 		tick: storyTickMS, progMS: storyProgMS}
 	s.f = &flow{cfg: &FlowConfig{Transition: cfg.Transition}, lay: FlowLayout{Width: lay.Width, Height: lay.Height, BandH: flowBandH},
 		ui: theme.UI, m: m, pal: newStepperPalette(theme.UI)}
@@ -513,19 +548,15 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		band.conn[j][1] += off
 	}
 	s.f.band = band
-	cols := max(10, (lay.Width-narrTextX-narrPadR)/nm.charW)
+	maxW := lay.Width - lay.NarrX - narrPadR
 	for i, cs := range cfg.Steps {
 		st := &storyStep{StoryStep: cs, idx: i, split: len(cs.Labels) == 2}
 		if st.Theme == nil {
 			st.Theme = theme
 		}
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
-		for _, b := range st.Beats {
-			ls := wrapNarration(b, cols)
-			if len(ls) > NarrationMaxLines {
-				return nil, fmt.Errorf("step %d: a beat wraps to %d lines, past %d", i+1, len(ls), NarrationMaxLines)
-			}
-			st.narr = append(st.narr, ls)
+		for j, b := range st.Beats {
+			st.narr = append(st.narr, fonts.lines(b, maxW, st.fx(j)))
 		}
 		if st.Geo == nil || st.NoMarks == nil || st.Blank == nil || !sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.Animate = AnimNone
@@ -984,8 +1015,14 @@ func (st *storyStep) narrAt(t, speed float64) narrState {
 	for _, l := range st.narr[ns.beat] {
 		total += utf8.RuneCountInString(l)
 	}
-	ns.chars = min(total, int((t-st.beatAt[ns.beat])*narrCPS*speed/1000))
+	typed := t - st.beatAt[ns.beat]
+	ns.chars = min(total, int(typed*narrCPS*speed/1000))
 	ns.caret = ns.chars < total
+	if !ns.caret {
+		// Typed: the caret blinks while the beat is read.
+		since := typed - float64(total)*1000/(narrCPS*speed)
+		ns.caret = int(since/caretBlinkMS)%2 == 1
+	}
 	return ns
 }
 
@@ -1056,7 +1093,7 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 			if s.lay.NarrH > 0 {
-				s.drawNarration(buf, st, n)
+				s.drawNarration(buf, st, n, c)
 			}
 			if s.cfg.observe != nil {
 				s.cfg.observe(buf, mask, frameInfo{step: st.idx})
@@ -1088,7 +1125,7 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	copy(buf.Pix, s.bandImage(s.stage[st.idx], 0).Pix)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 	if s.lay.NarrH > 0 {
-		s.drawNarration(buf, st, st.narrAt(0, s.speed))
+		s.drawNarration(buf, st, st.narrAt(0, s.speed), ph.motion(0))
 	}
 	return buf
 }
@@ -1500,52 +1537,82 @@ func diskOverlay(o overlay, cx, cy, r float64, c color.NRGBA, alpha float64) {
 
 // ── Narration band ───────────────────────────────────────────────────────────
 
-// drawNarration paints the narration band at the bottom of buf: the beat
-// typed up to n.chars, a caret while it types.
-func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState) {
+// drawNarration paints the narration card at the bottom of buf: the stage
+// chip, then the beat typed up to n.chars behind a caret. A callout beat
+// is drawn by its bubble; the card keeps only the chip.
+func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c contentState) {
 	top := flowBandH + s.lay.ContentH
 	ui := s.ui
 	bg := ui.TabBarBg
 	fillRect(buf, image.Rect(0, top, s.lay.Width, s.lay.Height), bg)
 	fillRect(buf, image.Rect(0, top, s.lay.Width, top+1), ui.TabBorder)
-	nm := s.nm
-	barTop, barBot := top+narrPadY, s.lay.Height-narrPadY
+	p := imgPainter{buf}
+	f := s.fonts
+	lineTop := top + narrPadY
+	// The stage chip, centred on the first line.
+	stage := s.stage[st.idx]
+	labels := st.stages()
+	k := 0
+	if st.split && c.bandK >= arrowSteps/2 {
+		k = 1
+	}
+	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
+	ch := f.chip.ascent + f.chip.descent + 14
+	cy := lineTop + (f.narr.lineH-ch)/2
+	cr := image.Rect(chromeMargin, cy, chromeMargin+f.chip.width(chip, true)+2*chipPadX, cy+ch)
+	pill(p, cr, float64(ch)/2, mix(bg, ui.TabAccent, 0.18), ui.TabAccent, 1, 0.85, 1.5)
+	f.chip.draw(p, chip, -1, cr.Min.X+chipPadX, f.chip.baseline(cr.Min.Y, ch), strongText(bg), 1, true)
 	if n.beat < 0 {
 		return
 	}
-	fillRect(buf, image.Rect(chromeMargin, barTop, chromeMargin+narrBarW, barBot), ui.TabAccent)
-	fg := readable(ui.TabText, ui.TabText, bg)
+	fx := st.fx(n.beat)
+	if fx.Callout {
+		return
+	}
+	fg := strongText(bg)
+	x0 := s.lay.NarrX
+	if fx.Pin > 0 {
+		d := float64(f.narr.ascent + f.narr.descent)
+		s.drawBadge(p, float64(x0)+d/2, float64(lineTop)+float64(f.narr.lineH)/2, d/2, fx.Pin, st.Theme.UI.HighlightBorder, 1)
+		x0 += f.pinW()
+	}
 	left := n.chars
-	y := top + narrPadY
-	caretX, caretY := narrTextX, y
-	for _, line := range st.narr[n.beat] {
-		if left <= 0 && caretY != y {
+	y := lineTop
+	caretX, caretY := x0, y
+	for i, line := range st.narr[n.beat] {
+		if left <= 0 && i > 0 {
 			break
 		}
-		base := y + (nm.lineH-(nm.ascent+nm.descent))/2 + nm.ascent
-		x := narrTextX
-		for _, r := range line {
-			if left <= 0 {
-				break
-			}
-			left--
-			if r == RedactRune {
-				w := narrBoxRune * nm.charW
-				fillRect(buf, image.Rect(x, base-nm.ascent+2, x+w-2, base+nm.descent-1), color.NRGBA{0, 0, 0, 0xff})
-				x += w
-				continue
-			}
-			drawString(buf, nm.face, string(r), x, base, fg)
-			x += nm.charW
-		}
-		caretX, caretY = x, y
-		y += nm.lineH
+		cnt := min(left, utf8.RuneCountInString(line))
+		caretX = f.narr.draw(p, line, cnt, x0, f.narr.baseline(y, f.narr.lineH), fg, 1, false)
+		caretY = y
+		left -= cnt
+		y += f.narr.lineH
 		if left <= 0 {
 			break
 		}
 	}
 	if n.caret {
-		base := caretY + (nm.lineH-(nm.ascent+nm.descent))/2 + nm.ascent
-		fillRect(buf, image.Rect(caretX+1, base-nm.ascent+1, caretX+3, base+nm.descent), ui.TabAccent)
+		base := f.narr.baseline(caretY, f.narr.lineH)
+		r := image.Rect(caretX+3, base-f.narr.ascent+2, caretX+6, base+f.narr.descent)
+		for yy := r.Min.Y; yy < r.Max.Y; yy++ {
+			for xx := r.Min.X; xx < r.Max.X; xx++ {
+				p.blend(xx, yy, ui.TabAccent, 0.9)
+			}
+		}
 	}
+}
+
+// drawBadge is a mark's number: a filled disk in the mark's colour with
+// the digit knocked out in white.
+func (s *story) drawBadge(p painter, cx, cy, r float64, n int, col color.NRGBA, alpha float64) {
+	disk(p, cx, cy, r+1.5, s.ui.TabBarBg, 0.9*alpha)
+	disk(p, cx, cy, r, col, alpha)
+	f := s.fonts.badge
+	if r > 16 {
+		f = s.fonts.chip
+	}
+	t := strconv.Itoa(n)
+	w := f.width(t, true)
+	f.draw(p, t, -1, int(math.Round(cx))-w/2, f.baseline(int(math.Round(cy-r)), int(math.Round(2*r))), rgb(0xff, 0xff, 0xff), alpha, true)
 }

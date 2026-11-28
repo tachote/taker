@@ -592,30 +592,16 @@ func toNRGBA(img image.Image) *image.NRGBA {
 // beatAt names a beat for an error: "steps[1].say[0]".
 func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StoryStep, reports []FlowStep,
 	beatAt func(i, j int) string) int {
-	imgs := make([]image.Image, len(steps))
-	width := 0
-	for i, s := range steps {
-		imgs[i] = s.Final
-		width = max(width, s.Final.Rect.Dx())
-	}
-	for i, s := range steps {
-		for j, b := range s.Beats {
-			lines, err := render.NarrationLines(width, b)
-			if err != nil {
-				return rep.fail(exitFail, kindOutput, "narration: %v", err)
-			}
-			if len(lines) > render.NarrationMaxLines {
-				rep.helpf("give \"say\" a list: one short beat per moment of the step")
-				return rep.fail(exitUsage, kindUsage, "%s: wraps to %d lines at this width, past %d; split it into beats",
-					beatAt(i, j), len(lines), render.NarrationMaxLines)
-			}
+	lay, err := render.LayoutStory(steps)
+	if ne := (*render.NarrationError)(nil); errors.As(err, &ne) {
+		rep.helpf("give \"say\" a list: one short beat per moment of the step")
+		where := "the narration card"
+		if ne.Callout {
+			where = "a callout"
 		}
+		return rep.fail(exitUsage, kindUsage, "%s: wraps to %d lines in %s, past %d; split it into beats",
+			beatAt(ne.Step, ne.Beat), ne.Lines, where, ne.Max)
 	}
-	beats := make([][]string, len(steps))
-	for i, s := range steps {
-		beats[i] = s.Beats
-	}
-	lay, err := render.LayoutStory(imgs, beats)
 	if err != nil {
 		return rep.fail(exitFail, kindOutput, "%v", err)
 	}
