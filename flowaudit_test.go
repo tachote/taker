@@ -62,3 +62,45 @@ func TestFlowSpecRedactReKeepsPatternsApart(t *testing.T) {
 	}
 	noSecret(t, all, "PWSECRET42", "TOKSECRETXYZ")
 }
+
+// Audit t1: a value one step redacts is hidden in every step. The term
+// step below names no redact of its own and showed the token in clear.
+func TestFlowSpecStepRedactAppliesToEveryStep(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"req.http":    "GET /admin HTTP/1.1\nHost: api.example.test\nAuthorization: Bearer ZQSECRETAAA111\n\n",
+		"res.http":    "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"role\": \"admin\"}\n",
+		"session.txt": "$ curl -H 'Authorization: Bearer ZQSECRETAAA111' https://api.example.test/admin\n{\"role\": \"admin\"}\n",
+		"app.py":      "TOKEN = \"ZQSECRETAAA111\"\nOTHER = \"ZQPATTERN999\"\n",
+	})
+	code, rep, stderr, all := auditRun(t, dir, obj{
+		"title": "Cross step",
+		"steps": []any{
+			obj{"kind": "http", "request": "req.http", "response": "res.http", "redact": "ZQSECRETAAA111",
+				"caption": "Sent with ZQPATTERN999", "say": "The client sends its token."},
+			obj{"kind": "term", "file": "session.txt", "title": "uses ZQSECRETAAA111", "say": "Then it calls admin."},
+			obj{"kind": "snap", "file": "app.py", "redact_re": "ZQPATTERN[0-9]+", "say": "The code holds both."},
+		},
+	})
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	// http: the header; term: the command; snap: both lines. A caption
+	// or a title shows <redacted> in place of the value.
+	for i, want := range []int{1, 1, 2} {
+		if r := rep.Steps[i].Redactions; r == nil || *r < want {
+			t.Errorf("step %d redactions = %d, want >= %d", i+1, deref(r), want)
+		}
+	}
+	if len(rep.Warnings) != 0 {
+		t.Errorf("warnings = %q", rep.Warnings)
+	}
+	noSecret(t, all, "ZQSECRETAAA111", "ZQPATTERN999")
+}
+
+func deref(p *int) int {
+	if p == nil {
+		return -1
+	}
+	return *p
+}

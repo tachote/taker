@@ -712,6 +712,25 @@ func specNeedles(data []byte) (lits, res []string) {
 	return lits, res
 }
 
+// needles is the spec's redaction set: the spec-wide redact and redact_re
+// plus every step's own, once each. Every step is rendered with all of
+// it: a value one step names as secret is just as secret in the others.
+func (sp *flowSpec) needles() (lits, res []string) {
+	add := func(out []string, vs []string) []string {
+		for _, v := range vs {
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	lits, res = add(nil, sp.Redact), add(nil, sp.RedactRe)
+	for i := range sp.Steps {
+		lits, res = add(lits, sp.Steps[i].Redact), add(res, sp.Steps[i].RedactRe)
+	}
+	return lits, res
+}
+
 // resolve makes a spec path absolute from the spec's directory.
 func (sp *flowSpec) resolve(p string) string {
 	if p == "" || filepath.IsAbs(p) {
@@ -872,10 +891,10 @@ Every step
   mark        list of strings   none           literals to mark (not on image steps)
   mark_re     list of strings   none           regular expressions to mark
   max_marks   integer           0 (all)        most matches kept per mark literal
-  redact      list of strings   none           this step's own literals, added to the spec's
-  redact_re   list of strings   none           this step's own patterns
-  redact_keep integer           0              characters of each redacted value left readable in the image;
-                                               narration boxes the whole value
+  redact      list of strings   none           literals to hide; like the spec's, they apply to every step
+  redact_re   list of strings   none           patterns to hide; like the spec's, they apply to every step
+  redact_keep integer           0              characters of each redacted value left readable in this
+                                               step's image; narration boxes the whole value
   impact      string or list    none           what the stage showed, one line for the outro card; one per
                                                stage on a two-label step (a single line goes with the second)
 

@@ -235,15 +235,16 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 
 	// A needle of the spec applies to every step; that one step does not
 	// hold it is no news. It is news if no step does.
+	allLits, allRes := sp.needles()
 	misses := map[string]int{}
 	drop := func(msg string) bool {
-		for _, g := range sp.Redact {
+		for _, g := range allLits {
 			if msg == fmt.Sprintf("--redact %q matched nothing", g) {
 				misses["lit:"+g]++
 				return true
 			}
 		}
-		for _, g := range sp.RedactRe {
+		for _, g := range allRes {
 			if msg == fmt.Sprintf("--redact-re %q matched nothing", g) {
 				misses["re:"+g]++
 				return true
@@ -281,12 +282,12 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		}
 		steps[i], reports[i] = *ss, fs
 	}
-	for _, g := range sp.Redact {
+	for _, g := range allLits {
 		if rendered > 0 && misses["lit:"+g] == rendered {
 			rep.warn("redact %q matched nothing in any step", g)
 		}
 	}
-	for _, g := range sp.RedactRe {
+	for _, g := range allRes {
 		if rendered > 0 && misses["re:"+g] == rendered {
 			rep.warn("redact_re %q matched nothing in any step", g)
 		}
@@ -364,8 +365,8 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	sub := newReporter("", st.Kind)
 	sub.quiet = true
 	sub.drop = drop
-	redact := slices.Concat(sp.Redact, st.Redact)
-	redactRe := slices.Concat(sp.RedactRe, st.RedactRe)
+	// The whole spec's needles, not the step's: see needles.
+	redact, redactRe := sp.needles()
 	ss := &render.StoryStep{Label: st.Label, ElapsedMS: st.ElapsedMS, Lang: o.lang}
 	fs := FlowStep{Label: st.Label, Kind: st.Kind}
 	if len(st.Labels) > 1 {
@@ -517,7 +518,7 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		}
 		// A PNG is shown as it is: the spec's needles never reach its
 		// pixels. Say so, and say what the PNG records of its own.
-		if len(sp.Redact)+len(sp.RedactRe) > 0 {
+		if len(redact)+len(redactRe) > 0 {
 			rec := "it records no redactions of its own"
 			if r, err := strconv.Atoi(in.meta["taker:redactions"]); err == nil && r > 0 {
 				rec = fmt.Sprintf("it records %d redaction(s) of its own", r)

@@ -377,7 +377,7 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `transition` | `fade` | `fade`, `slide` or `none` between steps |
 | `speed` | `1` | Playback speed, 0.25 to 4: `2` plays everything twice as fast |
 | `lang` | `en` | `en` or `es`: language of the send chip (`Sending…` / `Enviando…`) and of default labels (`Step N` / `Paso N`) |
-| `redact`, `redact_re` | | Literals and patterns hidden in every rendered step (`http`, `term`, `snap`) and in the narration, on top of each step's own. They do not reach an `image` step's pixels: taker warns for each one (`spec redact does not apply to image step N; render it with --redact first`) |
+| `redact`, `redact_re` | | Literals and patterns hidden in every rendered step (`http`, `term`, `snap`) and in the narration, together with every step's own. They do not reach an `image` step's pixels: taker warns for each one (`spec redact does not apply to image step N; render it with --redact first`) |
 | `hold`, `last_hold` | `1.2`, `2.5` | Seconds a settled step stays on screen after its animation and narration, and on the last step (twice `hold` when only `hold` is given) |
 | `loop` | `0` | Times the GIF plays; `0` loops forever |
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
@@ -394,7 +394,7 @@ Every step takes these keys:
 | `impact` | What the stage showed, one line on the outro card; a list of two on a two-label step (a single line goes with the second stage) |
 | `animate` | `auto` (default) or one of: `send`, `reveal`, `none` for `http`; `type`, `reveal`, `none` for `term`; `reveal`, `none` for `snap`; `none` for `image` |
 | `mark`, `mark_re`, `max_marks` | As `-m`, `--mark-re` and `--max-marks` |
-| `redact`, `redact_re`, `redact_keep` | As `--redact`, `--redact-re` and `--redact-keep`, for this step |
+| `redact`, `redact_re`, `redact_keep` | As `--redact`, `--redact-re` and `--redact-keep`. A step's `redact` and `redact_re` join the spec's and hide the value in every step, its pixels, captions, titles, marks and the report; `redact_keep` applies to this step only |
 | `caption` | As `-L`: the strip under the step that states what it proves |
 
 And the keys of their own command:
