@@ -1,0 +1,378 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tachote/taker/render"
+)
+
+const (
+	specSecret = "sk_live_4xT9mK2pQrN8vW1"
+	specReq    = "POST /oauth2/token HTTP/1.1\nHost: auth.example.test\nContent-Type: application/x-www-form-urlencoded\n\ngrant_type=client_credentials&client_secret=" + specSecret + "\n"
+	specRes    = "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"access_token\": \"tok_A1B2C3D4E5F6G7H8\", \"scope\": \"write:admin\"}\n"
+	specTerm   = "$ curl -s https://api.example.test/admin/users -H 'Authorization: Bearer tok_A1B2C3D4E5F6G7H8'\n[{\"id\": 1, \"role\": \"admin\"}]\n"
+	specCode   = "def token():\n    scope = request.form[\"scope\"]\n    return issue(scope)\n"
+)
+
+// specDir writes the fixtures a spec names and returns the directory.
+func specDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"req.http": specReq, "res.http": specRes, "session.txt": specTerm, "token.py": specCode,
+	})
+	return dir
+}
+
+func writeSpec(t *testing.T, dir, name string, spec any) {
+	t.Helper()
+	var data []byte
+	switch s := spec.(type) {
+	case string:
+		data = []byte(s)
+	default:
+		var err error
+		if data, err = json.MarshalIndent(s, "", "  "); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type obj = map[string]any
+
+func goodSpec() obj {
+	return obj{
+		"title":     "Token → admin",
+		"lang":      "es",
+		"redact":    []any{specSecret},
+		"redact_re": []any{`tok_[A-Z0-9]{16}`},
+		"steps": []any{
+			obj{"label": "Request", "kind": "http", "request": "req.http", "response": "res.http",
+				"mark": `"scope": "write:admin"`, "elapsed_ms": 143,
+				"say": []any{"The client sends its secret " + specSecret + ".", "The server answers with write:admin."}},
+			obj{"label": "Code", "kind": "snap", "file": "token.py", "hl": "2", "say": "The scope is copied as asked."},
+			obj{"label": "Effect", "kind": "term", "file": "session.txt", "mark": `"role": "admin"`,
+				"say": "With tok_A1B2C3D4E5F6G7H8 anyone lists the admins."},
+		},
+	}
+}
+
+// A spec that cannot be used is refused before anything renders, with the
+// JSON path of what is wrong and the exit code of its class.
+func TestFlowSpecRefusals(t *testing.T) {
+	dir := specDir(t)
+	step := func(kv obj) obj {
+		s := goodSpec()
+		s["steps"] = []any{kv}
+		return s
+	}
+	long := strings.Repeat("A beat that goes on and on about the request. ", 12)
+	for _, tc := range []struct {
+		name string
+		spec any
+		code int
+		want string
+	}{
+		{"typo in a key", step(obj{"kind": "http", "request": "req.http", "reponse": "res.http"}), exitUsage,
+			`steps[0].reponse: unknown key (did you mean "response"?)`},
+		{"unknown top key", obj{"steps": []any{obj{"kind": "term", "file": "session.txt"}}, "colour": "x"}, exitUsage,
+			`colour: unknown key`},
+		{"bad kind", step(obj{"kind": "video", "file": "a.mp4"}), exitUsage, `steps[0].kind: must be http, term, snap or image, got "video"`},
+		{"exec key", step(obj{"kind": "term", "file": "session.txt", "exec": "id"}), exitUsage, "steps[0].exec: a flow spec never runs commands"},
+		{"exec kind", step(obj{"kind": "exec", "command": "id"}), exitUsage, "never runs commands"},
+		{"missing file", step(obj{"kind": "http", "request": "nope.http"}), exitInput, "steps[0].request: stat "},
+		{"key of another kind", step(obj{"kind": "term", "file": "session.txt", "hr": "1"}), exitUsage, "steps[0].hr: unknown key"},
+		{"wrong type", step(obj{"kind": "snap", "file": "token.py", "context": "3"}), exitUsage, "steps[0].context: must be a whole number, got a string"},
+		{"empty mark", step(obj{"kind": "snap", "file": "token.py", "mark": []any{""}}), exitUsage, "steps[0].mark[0]: is empty"},
+		{"send with one pane", step(obj{"kind": "http", "request": "req.http", "animate": "send"}), exitUsage, `steps[0].animate: "send" needs a request and a response`},
+		{"animation of another kind", step(obj{"kind": "snap", "file": "token.py", "animate": "type"}), exitUsage, `steps[0].animate: a snap step plays auto, reveal, none`},
+		{"redaction on an image", step(obj{"kind": "image", "file": "x.png", "redact": "zz-needle-zz"}), exitUsage, "steps[0].redact: an image step shows the PNG as it is"},
+		{"beat too long", step(obj{"kind": "term", "file": "session.txt", "say": long}), exitUsage, "steps[0].say: wraps to"},
+		{"no steps", obj{"steps": []any{}}, exitUsage, "steps: a flow takes 1 to 8 steps, got 0"},
+		{"bad lang", obj{"lang": "fr", "steps": []any{obj{"kind": "term", "file": "session.txt"}}}, exitUsage, `lang: must be "en" or "es"`},
+		{"bad json", "{\n  \"steps\": [\n    {\"kind\": \"term\",}\n  ]\n}", exitUsage, "spec: invalid JSON at line 3"},
+		{"kind left out", step(obj{"file": "session.txt"}), exitUsage, `steps[0]: give "kind"`},
+		{"bad redact pattern", step(obj{"kind": "term", "file": "session.txt", "redact_re": "("}), exitUsage, "steps[0]: parse --redact-re"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeSpec(t, dir, "bad.json", tc.spec)
+			code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "bad.json", "-o", "x.gif", "--json")
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s%s", code, tc.code, stdout, stderr)
+			}
+			rep := decodeReport(t, stdout)
+			if rep.Error == nil || !strings.Contains(rep.Error.Message, tc.want) {
+				t.Fatalf("error = %+v, want it to contain %q", rep.Error, tc.want)
+			}
+			if strings.Contains(stdout+stderr, specSecret) {
+				t.Error("the refusal carries the spec's secret")
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x.gif")); err == nil {
+		t.Error("a refused spec wrote the GIF")
+	}
+}
+
+// A good spec writes the GIF; the report says what each step read, played
+// and said, and no channel carries a needle.
+func TestFlowSpecWritesTheGIFAndReportsIt(t *testing.T) {
+	dir := specDir(t)
+	writeSpec(t, dir, "flow.json", goodSpec())
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	data, err := os.ReadFile(filepath.Join(dir, "poc.gif"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{specSecret, "tok_A1B2C3D4E5F6G7H8"} {
+		if strings.Contains(stdout, s) || strings.Contains(stderr, s) || bytes.Contains(data, []byte(s)) {
+			t.Errorf("%s leaks into the report, stderr or the GIF", s)
+		}
+	}
+	if len(rep.Steps) != 3 || rep.Frames < 20 || rep.DurationMS < 5000 || rep.OutputSHA256 != sha256Hex(data) {
+		t.Fatalf("report: %d steps, %d frames, %d ms", len(rep.Steps), rep.Frames, rep.DurationMS)
+	}
+	kinds := []string{rep.Steps[0].Kind, rep.Steps[1].Kind, rep.Steps[2].Kind}
+	anims := []string{rep.Steps[0].Animate, rep.Steps[1].Animate, rep.Steps[2].Animate}
+	if !slices.Equal(kinds, []string{"http", "snap", "term"}) || !slices.Equal(anims, []string{"send", "reveal", "type"}) {
+		t.Errorf("kinds %v, animations %v", kinds, anims)
+	}
+	h := rep.Steps[0]
+	if len(h.Sources) != 2 || h.Sources[1].Name != "response" || h.Sources[1].SHA256 != sha256Hex([]byte(strings.ReplaceAll(specRes, "tok_A1B2C3D4E5F6G7H8", "<redacted>"))) {
+		t.Errorf("http sources = %+v", h.Sources)
+	}
+	if h.Sources[0].SHA256 == sha256Hex([]byte(specReq)) {
+		t.Error("the request is hashed with its secret in clear")
+	}
+	if want := "The client sends its secret <redacted>."; len(h.Narration) != 2 || h.Narration[0] != want {
+		t.Errorf("narration = %q", h.Narration)
+	}
+	if rep.Steps[2].Narration[0] != "With <redacted> anyone lists the admins." {
+		t.Errorf("a pattern match stays in the narration: %q", rep.Steps[2].Narration)
+	}
+	if *h.Redactions != 2 || rep.Redactions < 3 || len(h.Marks) != 1 || h.Marks[0].Matches != 1 {
+		t.Errorf("redactions %d / %d, marks %+v", *h.Redactions, rep.Redactions, h.Marks)
+	}
+	var names []string
+	for _, p := range h.Phases {
+		names = append(names, p.Name)
+	}
+	if strings.Join(names, ",") != "request,send,response,hold" || h.Phases[2].Beat != 1 {
+		t.Errorf("phases %+v", h.Phases)
+	}
+	if rep.Steps[1].StartMS <= rep.Steps[0].StartMS+rep.Steps[0].DurationMS-1 {
+		t.Errorf("step 2 starts at %d, before step 1 ends", rep.Steps[1].StartMS)
+	}
+	comment := strings.Join(gifComments(t, data), "\n")
+	for _, k := range []string{"taker:sha256:spec=", "taker:sha256:step1:request=", "taker:sha256:step3:transcript="} {
+		if !strings.Contains(comment, k) {
+			t.Errorf("GIF comment has no %s:\n%s", k, comment)
+		}
+	}
+	// A pattern of the spec that no step holds is said once, not per step.
+	s := goodSpec()
+	s["redact"] = []any{specSecret, "never-there-123"}
+	writeSpec(t, dir, "flow2.json", s)
+	_, stdout, _ = runTaker(t, dir, "flow", "--spec", "flow2.json", "-o", "poc2.gif", "--json", "--dry-run")
+	rep = decodeReport(t, stdout)
+	n := 0
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "matched nothing") {
+			n++
+			if !strings.Contains(w, "in any step") {
+				t.Errorf("per-step warning for a spec needle: %q", w)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d matched-nothing warnings, want 1: %q", n, rep.Warnings)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "poc2.gif")); err == nil || !rep.DryRun {
+		t.Error("--dry-run wrote the GIF")
+	}
+}
+
+// Relative paths start at the spec's directory, wherever taker runs; a
+// spec on stdin starts at the working directory.
+func TestFlowSpecPaths(t *testing.T) {
+	dir := specDir(t)
+	sub := filepath.Join(dir, "case")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"req.http", "res.http", "session.txt"} {
+		if err := os.Rename(filepath.Join(dir, f), filepath.Join(sub, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec := obj{"steps": []any{
+		obj{"kind": "http", "request": "req.http", "response": "res.http", "redact": specSecret},
+		obj{"kind": "term", "file": "session.txt"},
+	}}
+	writeSpec(t, sub, "flow.json", spec)
+	if code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "case/flow.json", "-o", "a.gif", "--dry-run", "--json"); code != 0 {
+		t.Fatalf("spec in a subdirectory: exit %d\n%s%s", code, stdout, stderr)
+	}
+	data, _ := os.ReadFile(filepath.Join(sub, "flow.json"))
+	self, _ := os.Executable()
+	cmd := exec.Command(self, "flow", "--spec", "-", "-o", "b.gif", "--dry-run", "--json")
+	cmd.Dir, cmd.Stdin = sub, bytes.NewReader(data)
+	cmd.Env = append(os.Environ(), takerMainEnv+"=1")
+	if out, err := cmd.Output(); err != nil {
+		t.Fatalf("spec on stdin: %v\n%s", err, out)
+	}
+	cmd = exec.Command(self, "flow", "--spec", "-", "-o", "b.gif", "--dry-run", "--json")
+	cmd.Dir, cmd.Stdin = dir, bytes.NewReader(data)
+	cmd.Env = append(os.Environ(), takerMainEnv+"=1")
+	if err := cmd.Run(); err == nil {
+		t.Fatal("spec on stdin resolved paths somewhere other than the working directory")
+	}
+}
+
+// A step's settled image is the PNG its own command writes: same code,
+// same flags, same pixels. The layers it plays from have the same size.
+func TestFlowSpecStepIsItsCommandsImage(t *testing.T) {
+	dir := specDir(t)
+	cases := []struct {
+		step obj
+		args []string
+	}{
+		{obj{"kind": "http", "request": "req.http", "response": "res.http", "mark": `"scope": "write:admin"`, "caption": "admin scope"},
+			[]string{"http", "-r", "req.http", "-s", "res.http", "-m", `"scope": "write:admin"`, "--redact", specSecret, "-L", "admin scope"}},
+		{obj{"kind": "snap", "file": "token.py", "hl": "2", "chrome": "window"},
+			[]string{"token.py", "-H", "2", "--chrome", "window", "--redact", specSecret}},
+		{obj{"kind": "term", "file": "session.txt", "mark": `"role": "admin"`},
+			[]string{"term", "session.txt", "-m", `"role": "admin"`, "--redact", specSecret}},
+	}
+	for i, tc := range cases {
+		code, _, stderr := runTaker(t, dir, append(tc.args, "-o", "cmd.png")...)
+		if code != 0 {
+			t.Fatalf("case %d: %v: exit %d: %s", i, tc.args, code, stderr)
+		}
+		f, err := os.Open(filepath.Join(dir, "cmd.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := png.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSpec(t, dir, "one.json", obj{"redact": specSecret, "steps": []any{tc.step}})
+		data, _ := os.ReadFile(filepath.Join(dir, "one.json"))
+		sp, err := parseFlowSpec(data, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := newReporter("", "flow")
+		rep.quiet = true
+		theme := render.Themes["vscode-dark"]
+		ss, _, code := buildSpecStep(sp, &sp.Steps[0], 0, &flowOpts{theme: theme, themeName: "vscode-dark", lang: "en"},
+			filepath.Join(dir, "x.gif"), rep, nil, map[string]bool{})
+		if ss == nil {
+			t.Fatalf("case %d: build failed with %d: %+v", i, code, rep.rep.Error)
+		}
+		if !samePixels(ss.Final, want) {
+			t.Errorf("case %d (%s): the step's image differs from `taker %s`", i, sp.Steps[0].Kind, strings.Join(tc.args, " "))
+		}
+		if ss.NoMarks == nil || ss.Blank == nil || ss.NoMarks.Rect != ss.Final.Rect || ss.Blank.Rect != ss.Final.Rect || ss.Geo == nil {
+			t.Errorf("case %d: layers missing or of another size", i)
+		}
+	}
+}
+
+func samePixels(a *image.NRGBA, b image.Image) bool {
+	if a.Rect != b.Bounds() {
+		return false
+	}
+	for y := a.Rect.Min.Y; y < a.Rect.Max.Y; y++ {
+		for x := a.Rect.Min.X; x < a.Rect.Max.X; x++ {
+			r, g, bb, al := b.At(x, y).RGBA()
+			c := a.NRGBAAt(x, y)
+			cr, cg, cb, ca := c.RGBA()
+			if r != cr || g != cg || bb != cb || al != ca {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// --example-spec prints a spec the parser takes as it is.
+func TestFlowExampleSpecParses(t *testing.T) {
+	code, stdout, _ := runTaker(t, t.TempDir(), "flow", "--example-spec")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	sp, err := parseFlowSpec([]byte(stdout), ".")
+	if err != nil {
+		t.Fatalf("the example spec does not parse: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, s := range sp.Steps {
+		kinds[s.Kind] = true
+	}
+	if len(kinds) != 3 || sp.Lang != "en" || len(sp.Redact) == 0 {
+		t.Errorf("the example covers kinds %v", kinds)
+	}
+}
+
+// PNG mode takes --say, one per image; --spec takes no images.
+func TestFlowSay(t *testing.T) {
+	dir := t.TempDir()
+	imgs := flowSteps(t, dir)
+	code, stdout, stderr := runTaker(t, dir, "flow", imgs[0], imgs[1], imgs[2], "--say", "First the token.", "--say", "Then the admin call.",
+		"-o", "say.gif", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	if len(rep.Steps) != 3 || len(rep.Steps[0].Narration) != 1 || rep.Steps[2].Narration != nil || rep.Steps[0].DurationMS == 0 {
+		t.Errorf("steps = %+v", rep.Steps)
+	}
+	for _, tc := range [][]string{
+		{"flow", imgs[0], imgs[1], "--say", "a", "--say", "b", "--say", "c", "-o", "x.gif", "--json"},
+		{"flow", imgs[0], imgs[1], "--say", "", "-o", "x.gif", "--json"},
+		{"flow", "--spec", "s.json", imgs[0], "-o", "x.gif", "--json"},
+	} {
+		if code, stdout, _ := runTaker(t, dir, tc...); code != exitUsage {
+			t.Errorf("%v: exit %d, want %d\n%s", tc, code, exitUsage, stdout)
+		}
+	}
+}
+
+// An image step plays a PNG as it is; the TOON report lists the steps as
+// items, each with its sources.
+func TestFlowSpecImageStepAndTOON(t *testing.T) {
+	dir := specDir(t)
+	imgs := flowSteps(t, dir)
+	writeSpec(t, dir, "flow.json", obj{"steps": []any{
+		obj{"kind": "image", "file": imgs[1], "say": "A PNG taker wrote before."},
+		obj{"kind": "term", "file": "session.txt", "say": "Then the call."},
+	}})
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "i.gif", "--toon", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	for _, want := range []string{"steps[2]:", "kind: image", "animate: none", "kind: term", "animate: type", "sha256:", "image,2.png,"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("toon report has no %q\n%s", want, stdout)
+		}
+	}
+}
