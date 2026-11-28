@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # regen.sh rewrites the README screenshots from the frozen fixtures in this
 # directory (auth.py, upload.go, settings.py, request.http, response.http,
-# session.txt).
+# session.txt, flow.json).
 #
 # Why fixtures and not the repo's own source: an image of render/render.go
 # goes stale with the next commit, and then the README shows a command that
@@ -38,7 +38,7 @@ cd "$assets"
 # taker warns before it overwrites a file, and shot treats any warning as a
 # failure, so clear the old images first. git still has them if a shot fails.
 rm -f example-highlight-context.png example-dracula.png example-catppuccin.png example-http.png \
-	example-flow.gif flow-request.png flow-response.png flow-effect.png
+	example-flow.gif
 
 # shot runs one README command and refuses an image that came with a
 # warning: a caveat on a README example means the picture does not show what
@@ -70,14 +70,9 @@ shot upload.go -m "io.ReadAll" -m "filepath.Join" -c 3 -T dracula -o example-dra
 shot settings.py -n "1-14" -m "DEBUG = True" -T catppuccin-mocha -o example-catppuccin.png
 shot http -r request.http -s response.http --hr 7 --hs 7 -o example-http.png
 
-# The flow example is built the way the README tells an analyst to build
-# one: render each step (redacting there, where redaction happens), then
-# stitch the PNGs. The step PNGs are intermediates — .gitignore would let
-# them in under assets/, so they are removed once the GIF holds them.
-shot http -r request.http --hr 7 --redact sk_live_4xT9mK2pQrN8vW1 --redact-keep 8 -o flow-request.png
-shot http -s response.http --hs 7 -o flow-response.png
-shot term session.txt -m '"role": "admin"' -o flow-effect.png
-shot flow flow-request.png flow-response.png flow-effect.png -s Request -s Response -s Effect -o example-flow.gif
-rm -f flow-request.png flow-response.png flow-effect.png
+# The flow example plays the spec in flow.json, the way the README tells an
+# agent to build one: every step is rendered from its fixture with the
+# spec's redaction, and every frame is cut from those renders.
+shot flow --spec flow.json -o example-flow.gif
 
 echo "regen.sh: wrote 4 PNGs and 1 GIF with taker $version"
