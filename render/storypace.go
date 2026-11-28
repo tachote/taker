@@ -53,6 +53,9 @@ func PaceStory(cfg *StoryConfig) ([]StepPace, error) {
 				end = q.start + q.dur
 				padded += q.dur - math.Max(q.anim, s.tick)
 			}
+			// A beat leaves the card when its stage ends.
+			_, stageEnd := st.stageSpan(st.beatStage[b])
+			end = math.Min(end, stageEnd)
 			typed := st.typedMS(b, s.speed)
 			need := beatMS(st.Beats[b], s.speed)
 			bp := BeatPace{Beat: b, TypedMS: int(math.Round(typed)), ReadMS: int(math.Round(math.Max(0, need-typed))),

@@ -209,6 +209,13 @@ type frameInfo struct {
 	step       int
 	transition bool
 	from, to   *image.NRGBA // a transition's end frames
+	// A step frame's band position, the stage its narration chip names
+	// (both in the flow), the beat whose text the card shows (-1 none)
+	// and whether the status chip shows the response's status.
+	band   float64
+	chip   int
+	text   int
+	status bool
 }
 
 // StoryLayout is the canvas of a story, known before a frame is drawn.
@@ -501,8 +508,10 @@ type storyStep struct {
 	// foot is each beat as the narration card wraps it: what a keyframe
 	// shows, a callout included.
 	foot [][]string
-	// beatStage is the stage (0 or 1 of a split step) each beat starts in.
+	// beatStage is the stage (0 or 1 of a split step) each beat starts in;
+	// switchAt, when a split step's second stage starts (dur if never).
 	beatStage []int
+	switchAt  float64
 	// pins are the Geo.Marks a beat can point at (Pin n is pins[n-1]);
 	// letter0 is the flow-wide letter of the first.
 	pins    []int
@@ -948,37 +957,49 @@ func (s *story) plan(st *storyStep, last bool) error {
 	}
 	st.phases = phases
 	st.dur = t
+	st.switchAt = t
+	for _, ph := range phases {
+		if st.phaseStage(ph) == 1 {
+			st.switchAt = ph.start
+			break
+		}
+	}
 	return nil
 }
 
-// phaseStage is the stage, 0 or 1, a phase starts in: 1 once the band has
-// moved half way to a split step's second stage.
-func (st *storyStep) phaseStage(ph phase) int {
-	if st.split && ph.motion(0).bandK >= arrowSteps/2 {
+// phaseStage is the stage, 0 or 1, a phase starts in.
+func (st *storyStep) phaseStage(ph phase) int { return st.bandStage(ph.motion(0).bandK) }
+
+// bandStage is the stage, 0 or 1, of a frame whose band is bandK of the way
+// to the step's second stage: the one clock the stepper, the narration chip
+// and the progress bar read. It turns at half way, where the band's next
+// circle becomes the brighter one.
+func (st *storyStep) bandStage(bandK int8) int {
+	if st.split && bandK >= arrowSteps/2 {
 		return 1
 	}
 	return 0
 }
 
-// chipStage is the stage, 0 or 1, the narration chip names. With a beat
-// shown it is the stage that beat starts in, so the chip agrees with the
-// text it labels and with the description, while the band may already be
-// on the next stage (the request on its way); with no beat, the band's.
-func (st *storyStep) chipStage(beat int, bandK int8) int {
+// stageSpan is when stage k of the step runs, in step time.
+func (st *storyStep) stageSpan(k int) (from, to float64) {
 	if !st.split {
-		return 0
+		return 0, st.dur
 	}
-	if beat >= 0 {
-		for _, ph := range st.phases {
-			if ph.beat == beat {
-				return st.phaseStage(ph)
-			}
-		}
+	if k == 0 {
+		return 0, st.switchAt
 	}
-	if bandK >= arrowSteps/2 {
-		return 1
+	return st.switchAt, st.dur
+}
+
+// shownBeat is the beat whose text the narration shows at stage k: the
+// beat on screen if it belongs to that stage, else none (-1). A beat about
+// the request leaves the card when the response's stage begins.
+func (st *storyStep) shownBeat(beat, k int) int {
+	if beat >= 0 && st.beatStage[beat] != k {
+		return -1
 	}
-	return 0
+	return beat
 }
 
 // settled is the state a step ends in: everything shown, marks on, the
@@ -1116,8 +1137,13 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 		if panels == 2 {
 			name = strings.ToLower(st.Geo.Panels[p].Name)
 		}
+		in := bandK > 0
 		phases = append(phases, phase{name: name, anim: anim, motion: func(t float64) contentState {
-			return contentState{done: tr.done(t), marks: before, arrowK: -1, chip: chip, bandK: bandK}
+			c := contentState{done: tr.done(t), marks: before, arrowK: -1, chip: chip, bandK: bandK}
+			if in {
+				c.bandK = bandIn(t / sp)
+			}
+			return c
 		}})
 		if st.hasMarks(p) {
 			// The marks pop once their pane is in, with a ripple that
@@ -1154,7 +1180,10 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 					c.arrowK = int8(math.Min(arrowSteps+4, t/(arrowMS*sp)*arrowSteps))
 				}
 				if split {
-					c.bandK = int8(math.Min(arrowSteps, t/(arrowMS*sp)*arrowSteps))
+					// The band follows the request across, short of the
+					// half way that makes the next stage the active one:
+					// it gets there with the response (bandIn).
+					c.bandK = int8(math.Min(arrowSteps/2-1, t/fly*arrowSteps/2))
 				}
 				return c
 			}})
@@ -1175,6 +1204,19 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 	}
 	return phases
 }
+
+// bandIn is the band moving onto a split step's second stage, t ms (at
+// speed 1) into the phase that opens it: past half way from its first
+// frame, so the stepper, the narration chip and the status chip change
+// stage in the same frame, then all the way in over bandInMS.
+func bandIn(t float64) int8 {
+	const from = arrowSteps/2 + 1
+	return int8(from + math.Round(math.Min(1, t/bandInMS)*(arrowSteps-from)))
+}
+
+// bandInMS is how long the band takes to finish its move to a split
+// step's second stage once the stage has begun.
+const bandInMS = 240.0
 
 // planType types each command of a transcript a cell at a time behind a
 // block cursor, waits a moment, then prints the output in quick chunks.
@@ -1405,7 +1447,10 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				}
 			}
 			dt = math.Min(dt, ph.dur-t)
-			prog := int(math.Round(float64(s.lay.Width) * math.Min(1, math.Floor(stepT/s.progMS)*s.progMS/st.dur)))
+			// The progress bar measures the stage the band is on.
+			stage := st.bandStage(c.bandK)
+			from, to := st.stageSpan(stage)
+			prog := int(math.Round(float64(s.lay.Width) * math.Min(1, math.Floor((stepT-from)/s.progMS)*s.progMS/(to-from))))
 			k := frameKey{c, n, fx, prog}
 			if !first && k == prev && !(ph.key && !sentKey) {
 				sink.extend(dt)
@@ -1441,7 +1486,8 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				s.drawClimaxBand(buf, st, float64(fx.hot)/rippleSteps, prog)
 			}
 			if s.cfg.observe != nil {
-				s.cfg.observe(buf, mask, frameInfo{step: st.idx})
+				s.cfg.observe(buf, mask, frameInfo{step: st.idx, band: float64(s.stage[st.idx]) + float64(c.bandK)/arrowSteps,
+					chip: s.stage[st.idx] + stage, text: st.shownBeat(n.beat, stage), status: c.chip == 2})
 			}
 			if first || (ph.key && !sentKey) {
 				sink.frame(buf, dt, true)
@@ -2273,7 +2319,8 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	// The stage chip, centred on the first line.
 	stage := s.stage[st.idx]
 	labels := st.stages()
-	k := st.chipStage(n.beat, c.bandK)
+	k := st.bandStage(c.bandK)
+	n.beat = st.shownBeat(n.beat, k)
 	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2

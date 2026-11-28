@@ -396,7 +396,7 @@ Every step takes these keys:
 |-----|---------|
 | `kind` | `http`, `term`, `snap` or `image`. May be left out when a step has `request`/`response` (http) or a `.png` `file` (image) |
 | `label` | Name in the step band (default `Step N`, counting circles) |
-| `labels` | Instead of `label`, for a sent `http` step: two names, such as `["Request", "Response"]`. The step takes two circles and the band moves to the second as the request crosses |
+| `labels` | Instead of `label`, for a sent `http` step: two names, such as `["Request", "Response"]`. The step takes two circles: the band follows the request across and turns to the second in the frame the status chip shows the status, with the narration chip and the progress bar, which measures the current stage |
 | `say` | Narration: a string, or a list of beats. A beat is a string or an object (`text`, `at`, `pin`, `style`, `focus`, `zoom`; see below). A beat wraps to at most 2 lines of the narration card, or 3 of a callout; longer is refused with the advice to split it into beats |
 | `impact` | What the stage showed, one line on the outro card; a list of two on a two-label step (a single line goes with the second stage) |
 | `animate` | `auto` (default) or one of: `send`, `reveal`, `none` for `http`; `type`, `reveal`, `none` for `term`; `reveal`, `none` for `snap`; `none` for `image` |

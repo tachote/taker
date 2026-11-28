@@ -61,9 +61,11 @@ func (st *storyStep) region(b int) image.Rectangle {
 	return r
 }
 
-// beatSpan is when beat b is on screen, in step time.
+// beatSpan is when beat b is on screen, in step time: up to the next beat,
+// and never past the end of its stage.
 func (st *storyStep) beatSpan(b int) (from, to float64) {
-	from, to = st.beatAt[b], st.dur
+	from = st.beatAt[b]
+	_, to = st.stageSpan(st.beatStage[b])
 	for _, a := range st.beatAt {
 		if a > from && a < to {
 			to = a

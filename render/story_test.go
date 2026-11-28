@@ -378,21 +378,25 @@ func TestStoryStages(t *testing.T) {
 	if bandK[0] != 0 || bandK[len(bandK)-1] != arrowSteps {
 		t.Errorf("band progress by phase = %v", bandK)
 	}
-	// The chip names the stage of the beat it labels: the first beat keeps
-	// "Step 1" while the band moves on during the send.
+	// One clock: a phase's stage is its band's; the send keeps the band
+	// short of half way, so the first stage lasts until the response.
 	st0 := s.steps[0]
 	for _, ph := range st0.phases {
-		if ph.beat >= 0 {
-			if got, want := st0.chipStage(ph.beat, arrowSteps), st0.phaseStage(ph); got != want {
-				t.Errorf("chip stage of beat %d = %d, want %d", ph.beat, got, want)
+		for _, ms := range []float64{0, ph.anim / 2, ph.anim} {
+			k := ph.motion(ms).bandK
+			if ph.name == "send" && st0.bandStage(k) != 0 {
+				t.Errorf("the band reaches the response's stage during the send (%d)", k)
 			}
 		}
+		if ph.name == "response" && st0.phaseStage(ph) != 1 {
+			t.Errorf("the response does not open the second stage")
+		}
 	}
-	if st0.chipStage(0, arrowSteps) != 0 {
-		t.Errorf("the first beat's chip follows the band")
+	if st0.bandStage(arrowSteps) != 1 || st0.bandStage(0) != 0 || st0.bandStage(arrowSteps/2) != 1 || st0.bandStage(arrowSteps/2-1) != 0 {
+		t.Errorf("bandStage does not turn at half way")
 	}
-	if st0.chipStage(-1, arrowSteps) != 1 || st0.chipStage(-1, 0) != 0 {
-		t.Errorf("with no beat the chip does not follow the band")
+	if st0.shownBeat(0, 1) != -1 || st0.shownBeat(0, 0) != 0 {
+		t.Errorf("the request's beat shows under the response's chip")
 	}
 	steps[1].Labels = []string{"a", "b", "c", "d", "e", "f", "g", "h"}
 	if _, err := RenderStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1}); err == nil {
@@ -620,5 +624,52 @@ func TestMarkText(t *testing.T) {
 	text, line := g.MarkText(0)
 	if want := "key=;"; text != want || line != 3 {
 		t.Errorf("MarkText = %q line %d, want %q line 3", text, line, want)
+	}
+}
+
+// The stepper, the narration chip and the status chip keep one clock: in
+// every frame of a step the band's brighter circle is the stage the chip
+// names, the card shows only a beat of that stage, and a split send step
+// turns to its response's stage in the very frame the status chip shows
+// the status.
+func TestStepperFollowsNarration(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	for _, speed := range []float64{1, 2.5} {
+		cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: speed, HoldMS: 300, LastHoldMS: 300, FPS: 30}
+		s, err := newStory(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames, turned := 0, 0
+		prevChip, prevStep := -1, -1
+		cfg.observe = func(_ *image.NRGBA, _ *image.Alpha, fi frameInfo) {
+			if fi.step < 0 || fi.transition {
+				prevChip = -1
+				return
+			}
+			if fi.step != prevStep {
+				prevChip, prevStep = -1, fi.step
+			}
+			frames++
+			st := s.steps[fi.step]
+			if got := int(math.Round(fi.band)); got != fi.chip {
+				t.Errorf("speed %g step %d: band at %.3f (stage %d), narration chip names stage %d", speed, fi.step, fi.band, got, fi.chip)
+			}
+			if fi.text >= 0 && s.stage[fi.step]+st.beatStage[fi.text] != fi.chip {
+				t.Errorf("speed %g step %d: beat %d of stage %d under the chip of stage %d", speed, fi.step, fi.text, s.stage[fi.step]+st.beatStage[fi.text], fi.chip)
+			}
+			if st.split && st.Animate == AnimSend && (fi.chip == s.stage[fi.step]+1) != fi.status {
+				t.Errorf("speed %g step %d: chip stage %d with the status shown %v", speed, fi.step, fi.chip, fi.status)
+			}
+			if prevChip >= 0 && fi.chip != prevChip {
+				turned++
+			}
+			prevChip = fi.chip
+		}
+		s.run(gifSink{newFrameSink(s.lay.Width, s.lay.Height)})
+		if frames == 0 || turned != 1 {
+			t.Errorf("speed %g: %d frames, the stage turned %d times inside a step, want once", speed, frames, turned)
+		}
 	}
 }
