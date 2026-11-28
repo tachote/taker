@@ -717,7 +717,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		start := t.StartMS
 		reports[i].StartMS, reports[i].DurationMS = &start, t.EndMS-t.StartMS
 		for _, p := range t.Phases {
-			reports[i].Phases = append(reports[i].Phases, PhaseReport{Name: p.Name, StartMS: p.StartMS, EndMS: p.EndMS, Beat: p.Beat})
+			reports[i].Phases = append(reports[i].Phases, PhaseReport{Name: p.Name, StartMS: p.StartMS, EndMS: p.EndMS, Beat: p.Beat, Stage: p.Stage + 1})
 		}
 	}
 	rep.rep.Steps = reports

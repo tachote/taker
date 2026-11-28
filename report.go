@@ -151,6 +151,9 @@ type PhaseReport struct {
 	StartMS int    `json:"start_ms"`
 	EndMS   int    `json:"end_ms"`
 	Beat    int    `json:"beat"`
+	// Stage is the band position the phase plays in, from 1: the "Paso N"
+	// of the chip and of the description.
+	Stage int `json:"stage"`
 }
 
 // SourceHash names one rendered input and its fingerprint: "source" for a

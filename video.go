@@ -128,35 +128,54 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 }
 
 // flowDescription is a caption for the evidence slot, built from what the
-// narration says: "Paso 1 – Petición: ... Paso 2 – Efecto: ...". The
-// narration is already scrubbed. Characters upload forms refuse (guillemets,
-// the ellipsis, backticks) are spelled out or dropped.
+// narration says, one numbered part per stage of the band: "Paso 1
+// Petición: ... Paso 2 Respuesta: ... Paso 3 Efecto: ...". A beat goes
+// with the stage its moment plays in (its phase's stage), so the two
+// stages of a sent request each get their own words. The narration is
+// already scrubbed. Separators are plain ASCII (": " and ". "), and the
+// characters upload forms refuse (guillemets, the ellipsis, backticks,
+// dashes, arrows) are spelled out or dropped.
 func flowDescription(steps []FlowStep, lang, verdict string) string {
-	word := "Step"
-	if lang == "es" {
-		word = "Paso"
+	word := "Paso"
+	if lang != "es" {
+		word = "Step"
+	}
+	type stage struct {
+		label string
+		beats []string
+	}
+	var stages []stage
+	for _, st := range steps {
+		first := len(stages)
+		labels := st.Labels
+		if len(labels) == 0 {
+			labels = []string{st.Label}
+		}
+		for _, l := range labels {
+			stages = append(stages, stage{label: l})
+		}
+		// The stage each beat starts in, from the phase that starts it;
+		// a beat no phase names stays with the step's first stage.
+		at := make([]int, len(st.Narration))
+		for _, ph := range st.Phases {
+			if ph.Beat >= 0 && ph.Beat < len(at) && ph.Stage > 0 {
+				at[ph.Beat] = min(max(ph.Stage-1-first, 0), len(labels)-1)
+			}
+		}
+		for j, n := range st.Narration {
+			stages[first+at[j]].beats = append(stages[first+at[j]].beats, sentence(n))
+		}
 	}
 	var parts []string
-	for i, st := range steps {
-		label := st.Label
-		if len(st.Labels) > 0 {
-			label = strings.Join(st.Labels, " / ")
+	for i, st := range stages {
+		p := fmt.Sprintf("%s %d %s", word, i+1, strings.TrimSpace(st.label))
+		if len(st.beats) > 0 {
+			p += ": " + strings.Join(st.beats, " ")
 		}
-		p := fmt.Sprintf("%s %d – %s", word, i+1, label)
-		if len(st.Narration) > 0 {
-			p += ": " + strings.Join(st.Narration, " ")
-		}
-		p = strings.TrimSpace(p)
-		if !strings.HasSuffix(p, ".") {
-			p += "."
-		}
-		parts = append(parts, p)
+		parts = append(parts, sentence(p))
 	}
 	if v := strings.TrimSpace(verdict); v != "" {
-		if !strings.HasSuffix(v, ".") {
-			v += "."
-		}
-		parts = append(parts, v)
+		parts = append(parts, sentence(v))
 	}
 	s := strings.Join(parts, " ")
 	// Angle brackets read as markup to some forms: the box is spelled out.
@@ -164,7 +183,13 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 	if lang == "es" {
 		box = "[redactado]"
 	}
-	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ").Replace(s)
+	to := " a "
+	if lang != "es" {
+		to = " to "
+	}
+	s = strings.NewReplacer("<redacted>", box, "…", "...", "«", "\"", "»", "\"", "`", "'", "\n", " ",
+		"–", "-", "—", "-", " → ", to, "→", to, " ← ", to, "←", to, " ⇒ ", to, "⇒", to).Replace(s)
+	s = strings.Join(strings.Fields(s), " ")
 	const maxRunes = 500
 	if utf8.RuneCountInString(s) > maxRunes {
 		r := []rune(s)[:maxRunes-3]
@@ -175,6 +200,15 @@ func flowDescription(steps []FlowStep, lang, verdict string) string {
 		s = strings.TrimRight(cut, " ,;:.") + "..."
 	}
 	return s
+}
+
+// sentence ends s with a full stop unless it already ends a sentence.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") || strings.HasSuffix(s, "?") || strings.HasSuffix(s, "…") {
+		return s
+	}
+	return s + "."
 }
 
 // writeKeyframes writes one PNG per settled beat into dir, each with the

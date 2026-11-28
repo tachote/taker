@@ -82,8 +82,8 @@ func TestFlowWebM(t *testing.T) {
 	if want := rep.DurationMS * 12 / 1000; rep.Frames < want-1 || rep.Frames > want+1 {
 		t.Errorf("%d frames for %d ms at 12 fps", rep.Frames, rep.DurationMS)
 	}
-	if !strings.HasPrefix(rep.Description, "Paso 1 – Request: ") || strings.Contains(rep.Description, specSecret) ||
-		!strings.Contains(rep.Description, "[redactado]") || strings.ContainsAny(rep.Description, "«»…`<>") {
+	if !strings.HasPrefix(rep.Description, "Paso 1 Request: ") || strings.Contains(rep.Description, specSecret) ||
+		!strings.Contains(rep.Description, "[redactado]") || strings.ContainsAny(rep.Description, "«»…`<>–→") {
 		t.Errorf("description %q", rep.Description)
 	}
 	if len(rep.Keyframes) != 4 { // two beats, one, one
@@ -133,11 +133,13 @@ func TestFlowWebMFlags(t *testing.T) {
 
 func TestFlowDescription(t *testing.T) {
 	steps := []FlowStep{
-		{Label: "Petición", Labels: []string{"Petición", "Respuesta"}, Narration: []string{"Pide un token con <redacted>…", "Vuelve «admin»."}},
-		{Label: "Efecto", Narration: []string{"Lista `todo`"}},
+		{Label: "Petición", Labels: []string{"Petición", "Respuesta"}, Narration: []string{"Pide un token con <redacted>…", "Vuelve «admin»"},
+			Phases: []PhaseReport{{Name: "request", Beat: 0, Stage: 1}, {Name: "send", Beat: -1, Stage: 1}, {Name: "response", Beat: 1, Stage: 2}}},
+		{Label: "Efecto", Narration: []string{"Lista `todo` – y ya → fin"}, Phases: []PhaseReport{{Name: "cmd:1", Beat: 0, Stage: 3}}},
+		{Label: "Sin voz", Phases: []PhaseReport{{Name: "show", Beat: -1, Stage: 4}}},
 	}
-	got := flowDescription(steps, "es", "")
-	want := "Paso 1 – Petición / Respuesta: Pide un token con [redactado]... Vuelve \"admin\". Paso 2 – Efecto: Lista 'todo'."
+	got := flowDescription(steps, "es", "Crítico")
+	want := "Paso 1 Petición: Pide un token con [redactado]... Paso 2 Respuesta: Vuelve \"admin\". Paso 3 Efecto: Lista 'todo' - y ya a fin. Paso 4 Sin voz. Crítico."
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
