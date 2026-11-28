@@ -215,7 +215,7 @@ func TestKeyframesStandAlone(t *testing.T) {
 		st := s.steps[k.Step]
 		mask := image.NewAlpha(k.Image.Rect)
 		area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
-		s.composeContent(area, st, s.settled(st), mask)
+		s.composeStill(area, st, s.settled(st), mask)
 		for y := 0; y < st.Final.Rect.Dy(); y++ {
 			for x := 0; x < st.Final.Rect.Dx(); x++ {
 				if mask.AlphaAt(x+st.ox, y+flowBandH).A != 0 {
@@ -270,5 +270,56 @@ func TestOutroFootnote(t *testing.T) {
 	}
 	if top < plain.Rect.Max.Y-40 {
 		t.Errorf("the footnote reaches y=%d, above the canvas foot (%d)", top, plain.Rect.Max.Y)
+	}
+}
+
+// Under a focus, a badge the beat names is lit and drawn at full strength
+// over the dimming, with light around it; the pulse ring stays within
+// pulseMax of its mark.
+func TestSpotlightKeepsBadges(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].BeatFX = []BeatFX{{}, {Pin: 1, Focus: true}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	from, to := st.beatSpan(1)
+	f := s.fxAt(st, 1, (from+to)/2)
+	if int(f.spotK) != s.spotSteps() {
+		t.Fatalf("mid-beat dimming %d of %d", f.spotK, s.spotSteps())
+	}
+	c := s.settled(st)
+	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+	s.composeContent(area, st, c, nil)
+	dst := image.NewNRGBA(area.Rect)
+	s.applyFX(dst, area, st, f, narrState{beat: 1}, nil, s.badgesUp(st, c))
+	x, y := st.badgeAt(0, zoomView{z: 1})
+	fill := dst.NRGBAAt(int(x-badgeR+3), int(y))
+	if fill != st.Theme.UI.HighlightBorder {
+		t.Errorf("badge fill %v under the dimming, want %v", fill, st.Theme.UI.HighlightBorder)
+	}
+	r := st.badgeRect(0, zoomView{z: 1})
+	for _, p := range []image.Point{{r.Max.X + spotPad - 3, int(y)}, {int(x), r.Min.Y - spotPad + 3}} {
+		if !p.In(dst.Rect) || st.region(1).Add(image.Pt(st.ox, 0)).Inset(-spotPad).Overlaps(image.Rectangle{p, p.Add(image.Pt(1, 1))}) {
+			continue // not a point only the badge's light reaches
+		}
+		if got, want := dst.NRGBAAt(p.X, p.Y), area.NRGBAAt(p.X, p.Y); got != want {
+			t.Errorf("beside the badge at %v: %v, undimmed %v", p, got, want)
+		}
+	}
+	// The pulse at its widest: nothing drawn past pulseMax+2 of the mark.
+	reg := st.region(1).Add(image.Pt(st.ox, 0))
+	for k := 0; k <= rippleSteps; k++ {
+		f := fxState{beat: 1, pulseK: int8(k)}
+		s.applyFX(dst, area, st, f, narrState{beat: 1}, nil, 0)
+		out := reg.Inset(-(pulseMax + 3))
+		for yy := out.Min.Y; yy < out.Max.Y; yy++ {
+			for _, xx := range []int{out.Min.X - 1, out.Max.X} {
+				if p := image.Pt(xx, yy); p.In(dst.Rect) && dst.NRGBAAt(xx, yy) != area.NRGBAAt(xx, yy) {
+					t.Fatalf("pulse step %d draws at %v, past %d px of the mark", k, p, pulseMax)
+				}
+			}
+		}
 	}
 }

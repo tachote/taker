@@ -20,12 +20,13 @@ import (
 // text again.
 
 const (
-	spotMS  = 280.0
-	zoomMS  = 620.0
-	zoomMax = 1.6
-	zoomPad = 44
-	badgeR  = 14.0 // half the side of a mark's square badge
-	spotPad = 10
+	spotMS   = 280.0
+	zoomMS   = 620.0
+	zoomMax  = 1.6
+	zoomPad  = 44
+	badgeR   = 14.0 // half the side of a mark's square badge
+	spotPad  = 8    // light kept around a mark and its badge
+	pulseMax = 8    // how far the pulse ring grows out of its mark
 )
 
 // fxState is everything the beat effects add to a frame. It is comparable,
@@ -217,7 +218,9 @@ func (v zoomView) rect(r image.Rectangle) image.Rectangle {
 }
 
 // applyFX draws the composed area into dst with the beat's effects.
-func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narrState, mask *image.Alpha) {
+// The mark badges of the panels in badges go on top, at full strength:
+// the dimming never greys a letter a beat names.
+func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narrState, mask *image.Alpha, badges uint8) {
 	v := s.viewAt(st, f)
 	if v.z == 1 {
 		copy(dst.Pix, area.Pix)
@@ -233,20 +236,28 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			}
 		}
 	}
+	o := overlay{img: dst, mask: mask, maskDY: flowBandH}
+	defer s.drawBadges(o, st, v, badges)
 	if f.beat < 0 {
 		return
 	}
 	b := int(f.beat)
-	o := overlay{img: dst, mask: mask, maskDY: flowBandH}
 	reg := v.rect(st.region(b).Add(image.Pt(st.ox, 0)))
 	if f.spotK > 0 {
+		// The light takes the badges of the marks the beat names too.
+		lit := reg
+		for _, j := range st.beatBadges(b) {
+			if badges&(1<<st.Geo.Marks[st.pins[j]].Panel) != 0 {
+				lit = lit.Union(st.badgeRect(j, v))
+			}
+		}
 		k := float64(f.spotK) / float64(s.spotSteps())
 		dim := 0.66
 		if luminance(s.ui.ChromeBg) > 0.4 {
 			dim = 0.45
 		}
-		x0, y0 := float64(reg.Min.X-spotPad), float64(reg.Min.Y-spotPad)
-		x1, y1 := float64(reg.Max.X+spotPad), float64(reg.Max.Y+spotPad)
+		x0, y0 := float64(lit.Min.X-spotPad), float64(lit.Min.Y-spotPad)
+		x1, y1 := float64(lit.Max.X+spotPad), float64(lit.Max.Y+spotPad)
 		black := color.NRGBA{0, 0, 0, 0xff}
 		for y := 0; y < dst.Rect.Dy(); y++ {
 			for x := 0; x < dst.Rect.Dx(); x++ {
@@ -259,7 +270,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 	}
 	if f.pulseK >= 0 {
 		k := float64(f.pulseK) / rippleSteps
-		grow := 2 + 14*easeOut(k)
+		grow := 2 + (pulseMax-2)*easeOut(k)
 		ringRect(o, reg, grow, 2.6, float64(markCornerR)+grow/2, st.Theme.UI.HighlightBorder, 0.95*math.Pow(1-k, 1.3))
 	}
 	// A bubble is placed for the view it is read in: a zooming beat's
@@ -345,15 +356,47 @@ func placeBadges(st *storyStep) []image.Point {
 	return out
 }
 
-// drawBadges letters the marks of the panels whose marks are up.
-func (s *story) drawBadges(o overlay, st *storyStep, marks uint8) {
+// drawBadges letters the marks of the panels whose marks are up, at their
+// place in view v, at one size whatever the zoom.
+func (s *story) drawBadges(o overlay, st *storyStep, v zoomView, marks uint8) {
 	for j, mi := range st.pins {
 		if marks&(1<<st.Geo.Marks[mi].Panel) == 0 || j >= len(st.badges) {
 			continue
 		}
-		c := st.badges[j]
-		s.drawMarkBadge(o, float64(c.X), float64(c.Y), badgeR, st.letter(j), st.Theme.UI.HighlightBorder, 1)
+		x, y := st.badgeAt(j, v)
+		s.drawMarkBadge(o, x, y, badgeR, st.letter(j), st.Theme.UI.HighlightBorder, 1)
 	}
+}
+
+// badgeAt is the centre of pinnable mark j's badge in view v, in area
+// coordinates.
+func (st *storyStep) badgeAt(j int, v zoomView) (x, y float64) {
+	c := st.badges[j]
+	return (float64(c.X+st.ox) - v.x) * v.z, (float64(c.Y) - v.y) * v.z
+}
+
+// badgeRect is the box of pinnable mark j's badge in view v, in frame
+// coordinates.
+func (st *storyStep) badgeRect(j int, v zoomView) image.Rectangle {
+	if j >= len(st.badges) {
+		return image.Rectangle{}
+	}
+	x, y := st.badgeAt(j, v)
+	r := badgeR + 2
+	return image.Rect(int(math.Floor(x-r)), int(math.Floor(y-r)), int(math.Ceil(x+r)), int(math.Ceil(y+r)))
+}
+
+// beatBadges are the pinnable marks (by j) beat b points at: its pin, or
+// every one.
+func (st *storyStep) beatBadges(b int) []int {
+	if p := st.fx(b).Pin; p > 0 && p <= len(st.pins) {
+		return []int{p - 1}
+	}
+	out := make([]int, len(st.pins))
+	for j := range out {
+		out[j] = j
+	}
+	return out
 }
 
 // ── Callout ──────────────────────────────────────────────────────────────────

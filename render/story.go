@@ -589,7 +589,7 @@ func (s *story) run(sink storySink) ([]StepTiming, float64) {
 			if fx := st.fx(b); fx.Pin > 0 && fx.Pin <= len(st.pins) {
 				bt.Pin = st.letter(fx.Pin - 1)
 			}
-			if st.fx(b).Callout {
+			if st.fx(b).Callout || st.noted[b] {
 				bt.Style = "callout"
 			}
 			for _, ph := range st.phases {
@@ -1363,7 +1363,7 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			if mask != nil {
 				copy(mask.Pix, areaMask.Pix)
 			}
-			s.applyFX(shown, area, st, fx, n, mask)
+			s.applyFX(shown, area, st, fx, n, mask, s.badgesUp(st, c))
 			// Band, content, narration into the frame buffer.
 			band := bands[c.bandK]
 			if band == nil {
@@ -1403,7 +1403,7 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	ph := st.phases[0]
-	s.composeContent(area, st, ph.motion(0), nil)
+	s.composeStill(area, st, ph.motion(0), nil)
 	copy(buf.Pix, s.bandImage(s.stage[st.idx], 0).Pix)
 	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
@@ -1422,7 +1422,7 @@ func (s *story) keyframe(st *storyStep, b int) *image.NRGBA {
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	c := s.settled(st)
-	s.composeContent(area, st, c, nil)
+	s.composeStill(area, st, c, nil)
 	c.bandK = 0
 	if b >= 0 && st.beatStage[b] == 1 {
 		c.bandK = arrowSteps
@@ -1521,16 +1521,29 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 
 // ── Composing the evidence area ──────────────────────────────────────────────
 
+// composeStill is the evidence area of a still frame: composed, with the
+// badges of the marks that are up.
+func (s *story) composeStill(area *image.NRGBA, st *storyStep, c contentState, mask *image.Alpha) {
+	s.composeContent(area, st, c, mask)
+	s.drawBadges(overlay{img: area, mask: mask, maskDY: flowBandH}, st, zoomView{z: 1}, s.badgesUp(st, c))
+}
+
+// badgesUp is the panels whose mark badges show in state c.
+func (s *story) badgesUp(st *storyStep, c contentState) uint8 {
+	if st.Animate == AnimNone {
+		return 0xff
+	}
+	return c.marks
+}
+
 // composeContent draws the evidence area for state c: the Blank render,
 // with every revealed row copied from NoMarks — or Final once its panel's
 // marks have popped — then the overlays. Only copies: no text is drawn here.
+// The mark badges are not in it: they go over the dimming (applyFX).
 func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState, mask *image.Alpha) {
 	fillRect(area, area.Rect, s.ui.ChromeBg)
 	if st.Animate == AnimNone {
 		blit(area, st.Final, st.Final.Rect, st.ox)
-		if len(st.badges) > 0 {
-			s.drawBadges(overlay{img: area, mask: mask, dx: st.ox, maskDY: flowBandH}, st, 0xff)
-		}
 		return
 	}
 	blit(area, st.Blank, st.Blank.Rect, st.ox)
@@ -1554,9 +1567,6 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 		blit(area, src(r.Panel), image.Rect(r.Rect.Min.X, r.Rect.Min.Y, x1, r.Rect.Max.Y), st.ox)
 	}
 	ov := overlay{img: area, mask: mask, dx: st.ox, dy: 0, maskDY: flowBandH}
-	if c.marks != 0 {
-		s.drawBadges(ov, st, c.marks)
-	}
 	if c.cursor {
 		s.drawCursor(ov, st, c)
 	}
