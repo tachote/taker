@@ -629,13 +629,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	beatAt func(i, j int) string) int {
 	lay, err := render.LayoutStory(steps)
 	if ne := (*render.NarrationError)(nil); errors.As(err, &ne) {
-		rep.helpf("give \"say\" a list: one short beat per moment of the step")
-		where := "the narration card"
-		if ne.Callout {
-			where = "a callout"
-		}
-		return rep.fail(exitUsage, kindUsage, "%s: wraps to %d lines in %s, past %d; split it into beats",
-			beatAt(ne.Step, ne.Beat), ne.Lines, where, ne.Max)
+		return narrationIssues(rep, steps, beatAt)
 	}
 	if err != nil {
 		return rep.fail(exitFail, kindOutput, "%v", err)
