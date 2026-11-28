@@ -67,6 +67,10 @@ type Report struct {
 	FPS         int              `json:"fps,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
+	// Pacing (a dry run), UploadPlan and Notes are flowergo.go's.
+	Pacing     *FlowPacing  `json:"pacing,omitempty"`
+	UploadPlan []UploadSlot `json:"upload_plan,omitempty"`
+	Notes      []string     `json:"notes,omitempty"`
 	// Command is the argv line that produced the image and Generated the UTC
 	// time — provenance a reviewer can check without trusting the caption.
 	Command   string       `json:"command,omitempty"`
@@ -272,6 +276,8 @@ type ThemeReport struct {
 type ReportError struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
+	// Issues lists every problem of a refused flow spec (flowissues.go).
+	Issues []SpecIssue `json:"issues,omitempty"`
 }
 
 // reporter owns the two output channels of one run: the human lines on stderr,
@@ -310,6 +316,8 @@ type reporter struct {
 	// uses it for the "matched nothing" of a needle that applies to every
 	// step, which is news only if it matched nowhere.
 	drop func(msg string) bool
+	// issues, when set, go into the error fail reports (already scrubbed).
+	issues []SpecIssue
 }
 
 func newReporter(format, mode string) *reporter {
@@ -584,6 +592,7 @@ func (r *reporter) scrubSecrets() {
 	for i := range r.rep.Keyframes {
 		r.rep.Keyframes[i].Path = r.scrub(r.rep.Keyframes[i].Path)
 	}
+	r.scrubErgo()
 }
 
 // scrubMeta masks one provenance value. ANSI escapes inside a recorded
@@ -752,7 +761,7 @@ func (r *reporter) fail(code int, kind, format string, args ...any) int {
 	r.note("%s", msg)
 	r.rep.OK = false
 	r.rep.Exit = code
-	r.rep.Error = &ReportError{Kind: kind, Message: msg}
+	r.rep.Error = &ReportError{Kind: kind, Message: msg, Issues: r.issues}
 	return r.emit(code)
 }
 

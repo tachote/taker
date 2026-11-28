@@ -36,7 +36,8 @@ type flowOpts struct {
 	impactAt     []string // each stage's impact key, for messages
 	// stamp is the muted line on every frame of a spec's story: a replay,
 	// and when it was captured.
-	stamp string
+	stamp   string
+	targetS float64 // the spec's target_s, 0 for none
 }
 
 // Narration-era defaults: a step's own animation and beats take the time;
@@ -55,7 +56,7 @@ func storyOptions(cmd *FlowCmd, rep *reporter, sp *flowSpec, argv []string) (*fl
 	hold, lastHold := cmd.Hold, cmd.LastHold
 	holdGiven := sp == nil || specFlagGiven(argv, "--hold")
 	if sp != nil {
-		o.lang = sp.Lang
+		o.lang, o.targetS = sp.Lang, sp.TargetS
 		if sp.Theme != "" && !specFlagGiven(argv, "-T", "--theme") {
 			o.themeName = sp.Theme
 		}
@@ -177,6 +178,9 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 	}
 	rep.secretRes = res
 	rep.scrubSecrets()
+	if !outputGiven(argv) {
+		cmd.Output = defaultSpecOutput(cmd.Spec, rep)
+	}
 	// What the band draws goes through the images' own normalization
 	// before it is matched: a ZWSP or a soft hyphen inside a secret no
 	// longer splits it, and an accent matches however it was typed.
@@ -187,15 +191,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		err = sp.checkFiles()
 	}
 	if err != nil {
-		var se *specErr
-		if errors.As(err, &se) {
-			if se.code == exitUsage {
-				rep.helpf("taker flow --example-spec prints a complete spec to start from")
-			}
-			kind := map[int]string{exitUsage: kindUsage, exitInput: kindInput, exitRefused: kindRefused}[se.code]
-			return rep.fail(se.code, kind, "%s", se.msg)
-		}
-		return rep.fail(exitUsage, kindUsage, "%v", err)
+		return failSpec(rep, err)
 	}
 	if code := flowOutputOK(cmd, rep, sp); code != 0 {
 		return code
@@ -461,6 +457,16 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		if c.File != "" {
 			paths["request"], paths["response"] = c.File, c.File
 		}
+		if st.Har != "" {
+			req, res, cleanup, err := harTempFiles(st)
+			if err != nil {
+				return nil, fs, rep.fail(exitFail, kindOutput, "%s.har: %v", st.at, err)
+			}
+			defer cleanup()
+			c.Request, c.Response = req, res
+			ref := harRef(sp.resolve(st.Har), st.harIndex)
+			paths["request"], paths["response"] = ref, ref
+		}
 		b, _ := buildHTTP(c, sub, nil)
 		if b == nil {
 			return fail()
@@ -574,7 +580,8 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 	if st.Anim == "none" || ss.NoMarks == nil || ss.Blank == nil {
 		ss.Animate = render.AnimNone
 	}
-	if st.ElapsedMS >= 0 && (ss.Animate == render.AnimNone || !ss.StatusChip) {
+	elapsedNote(rep, st, ss)
+	if st.ElapsedMS >= 0 && !st.elapsedFromHAR && (ss.Animate == render.AnimNone || !ss.StatusChip) {
 		rep.warn("%s.elapsed_ms: no status chip shows it (the step has no response, or plays none)", st.at)
 	}
 	if ss.Animate != render.AnimNone {
@@ -644,13 +651,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	beatAt func(i, j int) string) int {
 	lay, err := render.LayoutStory(steps)
 	if ne := (*render.NarrationError)(nil); errors.As(err, &ne) {
-		rep.helpf("give \"say\" a list: one short beat per moment of the step")
-		where := "the narration card"
-		if ne.Callout {
-			where = "a callout"
-		}
-		return rep.fail(exitUsage, kindUsage, "%s: wraps to %d lines in %s, past %d; split it into beats",
-			beatAt(ne.Step, ne.Beat), ne.Lines, where, ne.Max)
+		return narrationIssues(rep, steps, beatAt)
 	}
 	if err != nil {
 		return rep.fail(exitFail, kindOutput, "%v", err)
@@ -793,6 +794,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 			return rep.fail(exitFail, kindOutput, "%v", err)
 		}
 	}
+	flowErgo(cmd, rep, o, cfg, timing, duration, beatAt)
 	if webm {
 		rep.rep.Width, rep.rep.Height = w, h
 		if cmd.DryRun {
