@@ -151,6 +151,10 @@ type StoryStep struct {
 	// the value of its RedactRune by the TagRune after it. None leaves the
 	// render's black boxes as they are.
 	Tags []BoxTag
+	// Card sets a render with no window of its own (an HTTP exchange's
+	// panes) as an inset card: cardMargin of surface around it, rounded
+	// corners and a soft shadow, as a code or terminal window already is.
+	Card bool
 }
 
 // fx is beat b's effects.
@@ -379,6 +383,9 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 			return lay, fmt.Errorf("a step has no image")
 		}
 		b := s.Final.Bounds()
+		if s.Card {
+			b = b.Inset(-cardMargin)
+		}
 		lay.Width, lay.ContentH = max(lay.Width, b.Dx()), max(lay.ContentH, b.Dy())
 		narrates = narrates || len(s.Beats) > 0
 	}
@@ -479,7 +486,7 @@ type phase struct {
 type storyStep struct {
 	StoryStep
 	idx    int
-	ox     int   // x of the step inside the content area
+	ox, oy int   // where the step sits inside the content area
 	order  []int // Geo.Rows indices in reveal order
 	narr   [][]string
 	phases []phase
@@ -781,6 +788,9 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			st.Theme = theme
 		}
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
+		if st.Card {
+			st.oy = cardMargin
+		}
 		st.BeatFX = slices.Clone(st.BeatFX)
 		st.callouts, st.noted = map[int]calloutPlace{}, map[int]bool{}
 		if st.Geo == nil || st.NoMarks == nil || st.Blank == nil || !sameRect(st.Final, st.NoMarks, st.Blank) {
@@ -1710,7 +1720,9 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 		e := easeInOut(float64(k) / float64(frames))
 		var content *image.NRGBA
 		if s.cfg.Transition == TransitionFade {
-			content = fadeContent(below(a), below(b), e)
+			// The next stage fades in as it rises into place.
+			e = easeOut(float64(k) / float64(frames))
+			content = riseContent(below(a), below(b), e, int(math.Round(storyRisePx*(1-e))))
 		} else {
 			content = slideContent(below(a), below(b), int(math.Round(e*float64(s.lay.Width))), dir)
 		}
@@ -1744,6 +1756,21 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 	return total
 }
 
+// storyRisePx is how far below its place the next stage starts a fade.
+const storyRisePx = 24
+
+// riseContent is a crossfade at t from a to b drawn rise px lower, its
+// first row repeated above it: the surface every render starts with.
+func riseContent(a, b *image.NRGBA, t float64, rise int) *image.NRGBA {
+	out := image.NewNRGBA(a.Rect)
+	row := a.Rect.Dx() * 4
+	for y := 0; y < a.Rect.Dy(); y++ {
+		by := max(y-rise, 0)
+		blend(out.Pix[y*out.Stride:y*out.Stride+row], a.Pix[y*a.Stride:y*a.Stride+row], b.Pix[by*b.Stride:by*b.Stride+row], t)
+	}
+	return out
+}
+
 // ── Composing the evidence area ──────────────────────────────────────────────
 
 // composeStill is the evidence area of a still frame: composed, with the
@@ -1767,13 +1794,14 @@ func (s *story) badgesUp(st *storyStep, c contentState) uint8 {
 // The mark badges are not in it: they go over the dimming (applyFX).
 func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState, mask *image.Alpha) {
 	fillRect(area, area.Rect, s.ui.ChromeBg)
-	ov := overlay{img: area, mask: mask, dx: st.ox, dy: 0, maskDY: flowBandH}
+	ov := overlay{img: area, mask: mask, dx: st.ox, dy: st.oy, maskDY: flowBandH}
 	if st.Animate == AnimNone {
-		blit(area, st.Final, st.Final.Rect, st.ox)
+		blit(area, st.Final, st.Final.Rect, st.off())
+		s.drawCard(ov, st)
 		s.drawTags(ov, st, c)
 		return
 	}
-	blit(area, st.Blank, st.Blank.Rect, st.ox)
+	blit(area, st.Blank, st.Blank.Rect, st.off())
 	src := func(panel int) *image.NRGBA {
 		if c.marks&(1<<panel) != 0 {
 			return st.Final
@@ -1782,7 +1810,7 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 	}
 	for i := 0; i < c.done && i < len(st.order); i++ {
 		r := st.Geo.Rows[st.order[i]]
-		blit(area, src(r.Panel), r.Rect, st.ox)
+		blit(area, src(r.Panel), r.Rect, st.off())
 	}
 	if c.partial > 0 && c.done < len(st.order) {
 		r := st.Geo.Rows[st.order[c.done]]
@@ -1791,8 +1819,9 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 		if k > 0 {
 			x1 = r.Stops[k-1]
 		}
-		blit(area, src(r.Panel), image.Rect(r.Rect.Min.X, r.Rect.Min.Y, x1, r.Rect.Max.Y), st.ox)
+		blit(area, src(r.Panel), image.Rect(r.Rect.Min.X, r.Rect.Min.Y, x1, r.Rect.Max.Y), st.off())
 	}
+	s.drawCard(ov, st)
 	s.drawTags(ov, st, c)
 	if c.cursor {
 		s.drawCursor(ov, st, c)
@@ -1811,17 +1840,78 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 	}
 }
 
-// blit copies r of src into dst shifted right by dx.
-func blit(dst, src *image.NRGBA, r image.Rectangle, dx int) {
+// blit copies r of src into dst shifted by d.
+func blit(dst, src *image.NRGBA, r image.Rectangle, d image.Point) {
 	r = r.Intersect(src.Rect)
 	for y := r.Min.Y; y < r.Max.Y; y++ {
-		if y >= dst.Rect.Max.Y {
+		if y+d.Y >= dst.Rect.Max.Y {
 			break
 		}
-		copy(dst.Pix[dst.PixOffset(r.Min.X+dx, y):dst.PixOffset(r.Max.X+dx, y)],
+		copy(dst.Pix[dst.PixOffset(r.Min.X+d.X, y+d.Y):dst.PixOffset(r.Max.X+d.X, y+d.Y)],
 			src.Pix[src.PixOffset(r.Min.X, y):src.PixOffset(r.Max.X, y)])
 	}
 }
+
+// The inset card a windowless render sits in (StoryStep.Card).
+const (
+	cardMargin       = 24 // px of surface around the card
+	cardRadius       = 12
+	cardShadowY      = 6  // the shadow falls this far below the card
+	cardShadowSpread = 18 // and fades out over this many px
+)
+
+// drawCard rounds the corners of a Card step's render and casts its soft
+// shadow on the surface around it. Only surface and shadow are painted:
+// no pixel of the render is drawn, the corners are covered.
+//
+// A code or terminal window is a card already, corners and margin
+// included: it only gets the shadow, unless the render cast its own.
+func (s *story) drawCard(o overlay, st *storyStep) {
+	r, radius := st.Final.Rect, float64(cardRadius)
+	if !st.Card {
+		if st.Geo == nil || st.Geo.Window.Empty() || st.Geo.Shadow {
+			return
+		}
+		r, radius = st.Geo.Window, chromeRadius
+	}
+	alpha := 0.42
+	if luminance(s.ui.ChromeBg) > 0.4 {
+		alpha = 0.16
+	}
+	x0, y0, x1, y1 := float64(r.Min.X), float64(r.Min.Y), float64(r.Max.X), float64(r.Max.Y)
+	shadow := func(x, y float64) float64 {
+		d := roundRectDist(x, y, x0, y0+cardShadowY, x1, y1+cardShadowY, radius)
+		if d >= cardShadowSpread {
+			return 0
+		}
+		k := 1 - math.Max(0, d)/cardShadowSpread
+		return alpha * k * k
+	}
+	black := color.NRGBA{0, 0, 0, 0xff}
+	out := r.Inset(-cardShadowSpread)
+	out.Max.Y += cardShadowY
+	for y := out.Min.Y; y < out.Max.Y; y++ {
+		inner := y >= r.Min.Y+int(radius) && y < r.Max.Y-int(radius)
+		for x := out.Min.X; x < out.Max.X; x++ {
+			if inner && x == r.Min.X {
+				x = r.Max.X // the card's sides are its own pixels
+			}
+			px, py := float64(x)+0.5, float64(y)+0.5
+			cov := clamp01(0.5 - roundRectDist(px, py, x0, y0, x1, y1, radius))
+			if cov >= 1 {
+				continue
+			}
+			a := shadow(px, py)
+			if cov == 0 && a == 0 {
+				continue // the surface, as it is
+			}
+			o.blend(x, y, mix(s.ui.ChromeBg, black, a), 1-cov)
+		}
+	}
+}
+
+// off is where step coordinates sit in the content area.
+func (st *storyStep) off() image.Point { return image.Pt(st.ox, st.oy) }
 
 // overlay draws chrome over the evidence area and, in tests, records every
 // pixel it touched.

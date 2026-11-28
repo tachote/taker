@@ -85,7 +85,7 @@ func (s *story) climaxPeak(st *storyStep, b int) float64 {
 func (s *story) placeChip(st *storyStep, b int, sz image.Point) (image.Point, bool) {
 	v := s.peakView(st, b)
 	occ := s.occupancy(st, v)
-	reg := v.rect(st.region(b).Add(image.Pt(st.ox, 0)))
+	reg := v.rect(st.region(b).Add(st.off()))
 	for _, j := range st.beatBadges(b) {
 		reg = reg.Union(st.badgeRect(j, v))
 	}

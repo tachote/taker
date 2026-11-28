@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"slices"
@@ -619,5 +620,106 @@ func TestLegibleSizes(t *testing.T) {
 	}
 	if bandSizePt != 13 || redactSizePt != 11 || 2*badgeR != 28 {
 		t.Errorf("band %.0fpt, redaction badge %.0fpt, mark badge %.0fpx; want 13, 11, 28", bandSizePt, redactSizePt, 2*badgeR)
+	}
+}
+
+// TestInsetCard sets a windowless render in a card: cardMargin of surface
+// around it, its corners rounded off and a shadow below, all chrome; a
+// window render only gets the shadow.
+func TestInsetCard(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Card = true
+	lay, err := LayoutStory(steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := steps[0].Final.Rect.Dx() + 2*cardMargin; lay.Width != want {
+		t.Fatalf("width %d, want %d", lay.Width, want)
+	}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for i, st := range s.steps[:3:3] {
+		area := image.NewNRGBA(image.Rect(0, 0, lay.Width, lay.ContentH))
+		mask := image.NewAlpha(image.Rect(0, 0, lay.Width, lay.Height))
+		s.composeStill(area, st, s.settled(st), mask)
+		r := st.Final.Rect.Add(st.off())
+		if st.Card {
+			if st.oy != cardMargin || r.Min.X != cardMargin {
+				t.Fatalf("step %d at %v, want a %dpx margin", i, r.Min, cardMargin)
+			}
+			// The corner pixel is the shaded surface, not the render.
+			if got := area.NRGBAAt(r.Min.X, r.Min.Y); luminance(got) > luminance(s.ui.ChromeBg) || mask.AlphaAt(r.Min.X, r.Min.Y+flowBandH).A == 0 {
+				t.Errorf("step %d: corner %v, masked %v", i, got, mask.AlphaAt(r.Min.X, r.Min.Y+flowBandH).A != 0)
+			}
+		} else if st.Geo != nil && !st.Geo.Window.Empty() && !st.Geo.Shadow {
+			r = st.Geo.Window.Add(st.off())
+		} else {
+			continue
+		}
+		// Below the card, the surface is shaded and the pixels are chrome.
+		checked++
+		x, y := (r.Min.X+r.Max.X)/2, r.Max.Y+cardShadowY/2
+		if got := area.NRGBAAt(x, y); luminance(got) >= luminance(s.ui.ChromeBg) || mask.AlphaAt(x, y+flowBandH).A == 0 {
+			t.Errorf("step %d: no shadow under the card at (%d,%d): %v", i, x, y, got)
+		}
+	}
+	if checked < 2 {
+		t.Errorf("%d cards checked, want the HTTP card and a window", checked)
+	}
+}
+
+// TestLightVeil dims a light flow toward its own surface, never black.
+func TestLightVeil(t *testing.T) {
+	steps := storySteps(t)
+	light := *DefaultTheme
+	ui := light.UI
+	ui.ChromeBg = rgb(0xf6, 0xf8, 0xfa)
+	light.UI = ui
+	steps[2].BeatFX = []BeatFX{{Focus: true}}
+	steps[2].Theme = &light
+	lay, err := LayoutStory(steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: &light})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[2]
+	area := image.NewNRGBA(image.Rect(0, 0, lay.Width, lay.ContentH))
+	s.composeContent(area, st, s.settled(st), nil)
+	dst := image.NewNRGBA(area.Rect)
+	s.applyFX(dst, area, st, fxState{beat: 0, spotK: int8(s.spotSteps()), pulseK: -1, hot: -1}, narrState{}, nil, 0)
+	// A surface pixel far from the mark: 55% of the way to the surface, which
+	// it already is.
+	if got := dst.NRGBAAt(2, 2); got != ui.ChromeBg {
+		t.Errorf("surface under the veil is %v, want %v", got, ui.ChromeBg)
+	}
+}
+
+// TestRiseContent: the next stage fades in from storyRisePx below.
+func TestRiseContent(t *testing.T) {
+	a, b := image.NewNRGBA(image.Rect(0, 0, 4, 40)), image.NewNRGBA(image.Rect(0, 0, 4, 40))
+	for y := range 40 {
+		for x := range 4 {
+			a.SetNRGBA(x, y, rgb(10, 10, 10))
+			b.SetNRGBA(x, y, rgb(uint8(100+y), 0, 0))
+		}
+	}
+	if got := riseContent(a, b, 0, storyRisePx); !bytes.Equal(got.Pix, a.Pix) {
+		t.Error("at 0 the frame is not the old stage")
+	}
+	got := riseContent(a, b, 1, storyRisePx)
+	if c := got.NRGBAAt(0, storyRisePx+3); c != b.NRGBAAt(0, 3) {
+		t.Errorf("row %d is %v, want b's row 3 %v", storyRisePx+3, c, b.NRGBAAt(0, 3))
+	}
+	if c := got.NRGBAAt(0, 0); c != b.NRGBAAt(0, 0) {
+		t.Errorf("above the risen stage %v, want its first row %v", c, b.NRGBAAt(0, 0))
+	}
+	if got := riseContent(a, b, 1, 0); !bytes.Equal(got.Pix, b.Pix) {
+		t.Error("landed, the frame is not the new stage")
 	}
 }

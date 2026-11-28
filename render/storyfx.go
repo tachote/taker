@@ -167,7 +167,7 @@ func (st *storyStep) lines(b int) image.Rectangle {
 // the marks, at up to zoomMax, never so close that the marked lines (or a
 // mark) leave the view, kept inside the area.
 func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
-	off := image.Pt(st.ox, 0)
+	off := st.off()
 	r := st.region(b).Add(off)
 	keep := st.lines(b).Add(off)
 	W, H := float64(s.lay.Width), float64(s.lay.ContentH)
@@ -191,7 +191,7 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 // marked lines (keepMin..keepMax) stay in view, else down to leave it out.
 func (st *storyStep) snapTop(y, h, keepMin, keepMax, total float64) float64 {
 	for _, r := range st.Geo.Rows {
-		top, bot := float64(r.Rect.Min.Y), float64(r.Rect.Max.Y)
+		top, bot := float64(r.Rect.Min.Y+st.oy), float64(r.Rect.Max.Y+st.oy)
 		if r.Gap || y <= top+0.5 || y >= bot-0.5 {
 			continue
 		}
@@ -251,7 +251,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 		return
 	}
 	b := int(f.beat)
-	reg := v.rect(st.region(b).Add(image.Pt(st.ox, 0)))
+	reg := v.rect(st.region(b).Add(st.off()))
 	if f.spotK > 0 {
 		// The light takes the badges of the marks the beat names too.
 		lit := reg
@@ -261,18 +261,19 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			}
 		}
 		k := float64(f.spotK) / float64(s.spotSteps())
-		dim := 0.66
+		// A dark surface dims to black; a light one is veiled in its own
+		// colour, which greys nothing: the rest fades back.
+		veil, dim := color.NRGBA{0, 0, 0, 0xff}, 0.66
 		if luminance(s.ui.ChromeBg) > 0.4 {
-			dim = 0.45
+			veil, dim = s.ui.ChromeBg, 0.55
 		}
 		x0, y0 := float64(lit.Min.X-spotPad), float64(lit.Min.Y-spotPad)
 		x1, y1 := float64(lit.Max.X+spotPad), float64(lit.Max.Y+spotPad)
-		black := color.NRGBA{0, 0, 0, 0xff}
 		for y := 0; y < dst.Rect.Dy(); y++ {
 			for x := 0; x < dst.Rect.Dx(); x++ {
 				d := roundRectDist(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, 10)
 				if a := clamp01(d / 6); a > 0 {
-					o.blend(x, y, black, a*dim*k)
+					o.blend(x, y, veil, a*dim*k)
 				}
 			}
 		}
@@ -381,7 +382,7 @@ func (s *story) drawBadges(o overlay, st *storyStep, v zoomView, marks uint8) {
 // coordinates.
 func (st *storyStep) badgeAt(j int, v zoomView) (x, y float64) {
 	c := st.badges[j]
-	return (float64(c.X+st.ox) - v.x) * v.z, (float64(c.Y) - v.y) * v.z
+	return (float64(c.X+st.ox) - v.x) * v.z, (float64(c.Y+st.oy) - v.y) * v.z
 }
 
 // badgeRect is the box of pinnable mark j's badge in view v, in frame
@@ -453,7 +454,7 @@ type occupied struct {
 func (s *story) occupancy(st *storyStep, v zoomView) *occupied {
 	W, H := s.lay.Width, s.lay.ContentH
 	px := make([]bool, W*H)
-	off := image.Pt(st.ox, 0)
+	off := st.off()
 	area := image.Rect(0, 0, W, H)
 	set := func(r image.Rectangle, on bool) {
 		r = v.rect(r.Add(off)).Intersect(area)
@@ -596,7 +597,7 @@ func pointer(r, reg image.Rectangle) (tip, b0, b1 [2]float64, gap int, ok bool) 
 func (s *story) placeCallout(st *storyStep, b int) (calloutPlace, []string, bool) {
 	v := s.peakView(st, b)
 	occ := s.occupancy(st, v)
-	reg := v.rect(st.region(b).Add(image.Pt(st.ox, 0)))
+	reg := v.rect(st.region(b).Add(st.off()))
 	type cand struct {
 		score float64
 		r     image.Rectangle

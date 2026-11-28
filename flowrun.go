@@ -470,7 +470,8 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 			return fail()
 		}
 		fs.boxVals = boxValues(geo, b.check)
-		ss.Theme = render.BurpTheme
+		// The panes have no window of their own: the story insets them.
+		ss.Theme, ss.Card = render.BurpTheme, true
 		layer := func(v render.Variant) (*image.NRGBA, error) {
 			cfg := *b.cfg
 			cfg.Variant, cfg.Geometry, cfg.Facts = v, nil, nil

@@ -800,6 +800,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		if firstPanel == 0 && !geo.Gutter.Empty() {
 			geo.Gutter = geo.Gutter.Add(snap.origin)
 		}
+		geo.Window, geo.Shadow = snap.win, cfg.Shadow
 	}
 	return snap.finish(cfg, ui, m), nil
 }

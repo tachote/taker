@@ -374,7 +374,7 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `steps` | | 1 to 8 step objects, in order (required) |
 | `title` | | Text at the left of the step band. Refused if a `redact` or `redact_re` needle matches it |
 | `theme` | `vscode-dark` | Theme of the band, the narration and the `snap`/`term` steps. `http` steps keep Burp's colours |
-| `transition` | `fade` | `fade`, `slide` or `none` between steps |
+| `transition` | `fade` | `fade` (a 320 ms crossfade, the next step rising 24 px into place), `slide` or `none` between steps |
 | `speed` | `1` | Playback speed, 0.25 to 4: `2` plays everything twice as fast |
 | `lang` | `en` | `en` or `es`: language of the send chip (`Sending…` / `Enviando…`) and of default labels (`Step N` / `Paso N`) |
 | `redact`, `redact_re` | | Literals and patterns hidden in every rendered step (`http`, `term`, `snap`) and in the narration, together with every step's own. They do not reach an `image` step's pixels: taker warns for each one (`spec redact does not apply to image step N; render it with --redact first`) |
@@ -408,7 +408,7 @@ And the keys of their own command:
 | `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line` | `taker <file> -n -c -H --lang ...` |
 | `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
 
-A step's settled frame is the PNG its own command writes with the same keys, before GIF quantization; the tests compare them pixel for pixel. One difference: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed.
+A step's settled frame is the PNG its own command writes with the same keys, before GIF quantization; the tests compare them pixel for pixel. Two differences: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed; and every step sits on the background as a card with a soft shadow. A code or terminal window is a card already; an HTTP step's panes, which have no window, are inset 24 px with their corners rounded. The card's corners and shadow are chrome over the render, as the badges are.
 
 #### Moments and beats
 
@@ -432,7 +432,7 @@ A beat object can also point at the evidence. Marks are lettered A, B, C, ... ac
 | `at` | next moment | The moment it starts |
 | `pin` | | A mark: its letter (`"B"`), or its number in the step (`2` is the step's second mark). The mark pulses, and the narration carries its badge |
 | `style` | `footer` | `footer` (the narration card) or `callout` (a bubble beside the pinned mark, or beside all the marks) |
-| `focus` | `false` | Dim everything but the pinned mark (or all the marks) while the beat plays. A pin, a callout or a zoom dims the same way |
+| `focus` | `false` | Dim everything but the pinned mark (or all the marks) while the beat plays: toward black on a dark theme, toward the background on a light one. A pin, a callout or a zoom dims the same way |
 | `zoom` | `false` | Ease in on the pinned mark (or all the marks), up to 1.8×, and back out before the beat ends |
 
 A pin past the step's marks, a letter of another step's mark, a pin on a step whose highlights are only whole lines, or a callout on a step without marks, is refused with the beat's path.

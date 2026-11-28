@@ -40,6 +40,10 @@ type Geometry struct {
 	Gutter image.Rectangle // line-number gutter of the first panel (empty for a transcript)
 	// Redactions are the black boxes drawn over secrets, merged as drawn.
 	Redactions []image.Rectangle
+	// Window is the code or terminal window on the canvas (empty for HTTP
+	// panes, which have none); Shadow says the render cast its own shadow.
+	Window image.Rectangle
+	Shadow bool
 }
 
 // RowGeom is one displayed row.

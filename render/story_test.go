@@ -84,6 +84,8 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 		}
 		steps[i].BeatFX = fx
 	}
+	// The HTTP panes in an inset card: its corners and shadow are chrome.
+	steps[0].Card = true
 	frames, overlays, cardFrames := 0, 0, 0
 	seen := map[int]bool{}
 	cards := []CardStage{{Label: "Request", Impact: "write:admin"}, {Label: "Code"}, {Label: "Effect", Impact: "admins listed"}}
@@ -99,7 +101,10 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 		}
 		frames++
 		st := steps[info.step]
-		ox := (fr.Rect.Dx() - st.Final.Rect.Dx()) / 2
+		ox, oy := (fr.Rect.Dx()-st.Final.Rect.Dx())/2, 0
+		if st.Card {
+			oy = cardMargin
+		}
 		for y := flowBandH; y < flowBandH+lay.ContentH; y++ {
 			for x := 0; x < fr.Rect.Dx(); x++ {
 				if mask.AlphaAt(x, y).A != 0 {
@@ -107,7 +112,7 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 					continue
 				}
 				got := fr.NRGBAAt(x, y)
-				p := image.Pt(x-ox, y-flowBandH)
+				p := image.Pt(x-ox, y-flowBandH-oy)
 				if !p.In(st.Final.Rect) {
 					if got != DefaultTheme.UI.ChromeBg {
 						t.Fatalf("step %d: pixel (%d,%d) outside the step is %v", info.step, x, y, got)
