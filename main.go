@@ -437,8 +437,9 @@ func newParser() *kong.Kong {
 // checked, every needle located. runSnap draws it once; a flow step draws it
 // in each animation variant, so a step and `taker snap` cannot drift apart.
 type snapBuild struct {
-	cfg  *render.Config
-	crop Crop
+	cfg   *render.Config
+	crop  Crop
+	check *redactCheck
 }
 
 func runSnap(cmd *SnapCmd, rep *reporter) int {
@@ -464,9 +465,14 @@ func runSnap(cmd *SnapCmd, rep *reporter) int {
 
 // renderSnap draws a built snap and records what the image shows.
 func renderSnap(b *snapBuild, rep *reporter) (*image.NRGBA, int) {
+	geo, done := withGeometry(&b.cfg.Geometry)
 	img, err := render.Render(b.cfg)
+	done()
 	if err != nil {
 		return nil, rep.fail(exitRefused, kindRefused, "render: %v", err)
+	}
+	if code := redactSelfCheck(rep, b.check, geo); code != 0 {
+		return nil, code
 	}
 	rep.rep.Redactions = b.cfg.Redacted
 	// What the image shows, measured off the view that was drawn rather than
@@ -736,13 +742,14 @@ func buildSnap(cmd *SnapCmd, rep *reporter, argv []string) (*snapBuild, int) {
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
 	crop := cropOf(highlight.Extent(lines), total)
-	return &snapBuild{cfg: rcfg, crop: crop}, 0
+	return &snapBuild{cfg: rcfg, crop: crop, check: newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep)}, 0
 }
 
 // httpBuild is an HTTP pane made ready to draw (see snapBuild).
 type httpBuild struct {
 	cfg     *render.HTTPConfig
 	srcPath string
+	check   *redactCheck
 }
 
 func runHTTP(cmd *HTTPCmd, rep *reporter) int {
@@ -768,7 +775,9 @@ func runHTTP(cmd *HTTPCmd, rep *reporter) int {
 
 // renderHTTP draws a built pane and records what the image shows.
 func renderHTTP(b *httpBuild, rep *reporter) (*image.NRGBA, int) {
+	geo, done := withGeometry(&b.cfg.Geometry)
 	img, err := render.RenderHTTP(b.cfg)
+	done()
 	// A keep that would draw a match in full is the caller's misuse, found
 	// only once the renderer had the spans — a usage error, like the literal
 	// check above, not a refused render.
@@ -778,6 +787,9 @@ func renderHTTP(b *httpBuild, rep *reporter) (*image.NRGBA, int) {
 	}
 	if err != nil {
 		return nil, rep.fail(exitRefused, kindRefused, "render: %v", err)
+	}
+	if code := redactSelfCheck(rep, b.check, geo); code != 0 {
+		return nil, code
 	}
 	base := len(rep.rep.Marks)
 	recordMarks(rep, b.cfg.Facts.Marks)
@@ -1000,7 +1012,7 @@ func buildHTTP(cmd *HTTPCmd, rep *reporter, argv []string) (*httpBuild, int) {
 		Facts:         facts,
 		Warn:          func(msg string) { rep.warn("%s", msg) },
 	}
-	return &httpBuild{cfg: hcfg, srcPath: srcPath}, 0
+	return &httpBuild{cfg: hcfg, srcPath: srcPath, check: newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep)}, 0
 }
 
 // splitCapture splits a Burp "Save item" style file — request block, then the
@@ -1501,6 +1513,7 @@ type terminalRun struct {
 	dryRun       bool
 	trimHelp     string           // the next command when the transcript is too tall to render
 	geo          *render.Geometry // filled with the layout when a flow plays the transcript
+	check        *redactCheck
 }
 
 // finishTerminal renders a transcript the way a terminal window looks: no
@@ -1547,12 +1560,17 @@ func terminalConfig(t *terminalRun, rep *reporter) *render.Config {
 // renderTerminal draws a transcript and records what the image shows.
 func renderTerminal(t *terminalRun, rep *reporter) (*image.NRGBA, int) {
 	rcfg := terminalConfig(t, rep)
+	geo, done := withGeometry(&rcfg.Geometry)
 	img, err := render.Render(rcfg)
+	done()
 	if err != nil {
 		if t.trimHelp != "" {
 			rep.helpf("%s", t.trimHelp)
 		}
 		return nil, rep.fail(exitRefused, kindRefused, "render: %v", err)
+	}
+	if code := redactSelfCheck(rep, t.check, geo); code != 0 {
+		return nil, code
 	}
 	rep.rep.Redactions = rcfg.Redacted
 	// Before the dry-run exit, so a preflight carries the same crop.
@@ -2087,6 +2105,7 @@ func runExec(cmd *ExecCmd, rep *reporter) int {
 		marks:       termMarks(lines, cmd.Mark, markRe, cmd.MaxMarks, rep),
 		redact:      redactM,
 		redactAsked: len(cmd.Redact)+len(cmd.RedactRe) > 0,
+		check:       newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep),
 		output:      cmd.Output,
 		dryRun:      cmd.DryRun,
 		trimHelp:    "taker exec --sh " + quoteWord(provStr+" | head -n 200", true),
@@ -2189,6 +2208,7 @@ func buildTerm(cmd *TermCmd, rep *reporter, argv []string) (*terminalRun, int) {
 		marks:       termMarks(lines, cmd.Mark, markRe, cmd.MaxMarks, rep),
 		redact:      redactM,
 		redactAsked: len(cmd.Redact)+len(cmd.RedactRe) > 0,
+		check:       newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep),
 		output:      cmd.Output,
 		dryRun:      cmd.DryRun,
 		trimHelp:    "head -n 200 " + quoteWord(cmd.File, false) + " > short.txt, then taker term short.txt",

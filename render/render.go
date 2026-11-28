@@ -652,7 +652,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 				r.Rect = image.Rect(0, y, l.totalWidth, y+gapRowHeight)
 			} else {
 				r.Rect = image.Rect(0, y, l.totalWidth, y+l.lineHeight)
-				r.Stops, r.Ink = stops(l.face, vl, l.codeX)
+				r.Stops, r.Ink, r.Text = stops(l.face, vl, l.codeX)
 			}
 			geo.Rows = append(geo.Rows, r)
 		}

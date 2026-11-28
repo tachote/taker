@@ -315,3 +315,104 @@ func TestQuotedNeedleIsScrubbed(t *testing.T) {
 	}
 	noSecret(t, all, "ss4242", "T\u00e9SECRET", `T\u00e9SECRET`, `T\\u00e9SECRET`)
 }
+
+// The fail-closed check: a render whose redaction boxes went missing — a
+// matching bug, simulated here by dropping the spans after the build — is
+// refused with nothing written, for every PNG command and so every flow
+// step. The same builds with their boxes pass.
+func TestRedactionSelfCheck(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.py":     "key = \"ZQSELF0001\"\nx = 1  # ZQSELF0001\n",
+		"req.http": "GET / HTTP/1.1\nHost: api.example.test\nX-Key: ZQSELF0001\n\n",
+		"res.http": "HTTP/1.1 200 OK\nContent-Type: text/plain\n\ntoken=ZQSELF0002\n",
+		"s.txt":    "$ echo ZQSELF0001\nZQSELF0001\n",
+	})
+	in := func(f string) string { return filepath.Join(dir, f) }
+	out := in("o.png")
+	type run struct {
+		name   string
+		render func(drop bool) (bool, string)
+	}
+	failed := func(rep *reporter) string {
+		if rep.rep.Error == nil {
+			return ""
+		}
+		return rep.rep.Error.Message
+	}
+	runs := []run{
+		{"snap", func(drop bool) (bool, string) {
+			rep := newReporter("", "snap")
+			rep.quiet = true
+			c := withDefaults(&SnapCmd{})
+			c.File, c.Output, c.Redact = in("a.py"), out, []string{"ZQSELF0001"}
+			b, _ := buildSnap(c, rep, nil)
+			if b == nil {
+				t.Fatalf("snap build: %s", failed(rep))
+			}
+			if drop {
+				b.cfg.RedactRegions = nil
+			}
+			img, _ := renderSnap(b, rep)
+			return img != nil, failed(rep)
+		}},
+		{"http", func(drop bool) (bool, string) {
+			rep := newReporter("", "http")
+			rep.quiet = true
+			c := withDefaults(&HTTPCmd{})
+			c.Request, c.Response, c.Output = in("req.http"), in("res.http"), out
+			c.Redact, c.RedactRe = []string{"ZQSELF0001"}, []string{`ZQSELF[0-9]+`}
+			b, _ := buildHTTP(c, rep, nil)
+			if b == nil {
+				t.Fatalf("http build: %s", failed(rep))
+			}
+			if drop {
+				b.cfg.RedactRe = nil
+			}
+			img, _ := renderHTTP(b, rep)
+			return img != nil, failed(rep)
+		}},
+		{"snap keep", func(drop bool) (bool, string) {
+			rep := newReporter("", "snap")
+			rep.quiet = true
+			c := withDefaults(&SnapCmd{})
+			c.File, c.Output, c.Redact, c.RedactKeep = in("a.py"), out, []string{"ZQSELF0001"}, 4
+			b, _ := buildSnap(c, rep, nil)
+			if b == nil {
+				t.Fatalf("snap build: %s", failed(rep))
+			}
+			if drop {
+				b.cfg.RedactRegions = nil
+			}
+			img, _ := renderSnap(b, rep)
+			return img != nil, failed(rep)
+		}},
+		{"term", func(drop bool) (bool, string) {
+			rep := newReporter("", "term")
+			rep.quiet = true
+			c := withDefaults(&TermCmd{})
+			c.File, c.Output, c.Redact = in("s.txt"), out, []string{"ZQSELF0001"}
+			tr, _ := buildTerm(c, rep, nil)
+			if tr == nil {
+				t.Fatalf("term build: %s", failed(rep))
+			}
+			if drop {
+				tr.redact = nil
+			}
+			img, _ := renderTerminal(tr, rep)
+			return img != nil, failed(rep)
+		}},
+	}
+	for _, r := range runs {
+		if ok, msg := r.render(false); !ok {
+			t.Errorf("%s with its boxes: refused: %s", r.name, msg)
+		}
+		ok, msg := r.render(true)
+		if ok || !strings.Contains(msg, "redaction self-check failed") {
+			t.Errorf("%s without its boxes: ok=%v, error %q; want the self-check to refuse it", r.name, ok, msg)
+		}
+		if strings.Contains(msg, "ZQSELF") {
+			t.Errorf("%s: the refusal names the value: %q", r.name, msg)
+		}
+	}
+}

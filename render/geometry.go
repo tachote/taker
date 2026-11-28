@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -51,7 +52,11 @@ type RowGeom struct {
 	Stops []int
 	// Ink[i] says character i draws something: not a space. With Stops it
 	// tells the text from the free cells around it.
-	Ink   []bool
+	Ink []bool
+	// Text is what the row draws, one rune per stop: the redaction
+	// self-check finds the secrets in it again and asks whether each one
+	// lies under a box.
+	Text  string
 	Panel int // index into Geometry.Panels
 	Line  int // source line number (0 for a gap band)
 	Gap   bool
@@ -109,19 +114,21 @@ func (g *Geometry) translate(firstRow, firstPanel, firstMark, firstRedact int, d
 	}
 }
 
-// stops measures where each character of a row ends, from x, and which
-// characters draw ink.
-func stops(face font.Face, vl visualLine, x int) ([]int, []bool) {
+// stops measures where each character of a row ends, from x, which
+// characters draw ink, and the row's text.
+func stops(face font.Face, vl visualLine, x int) ([]int, []bool, string) {
 	var out []int
 	var ink []bool
+	var text strings.Builder
 	for _, tok := range vl.tokens {
+		text.WriteString(tok.Text)
 		for i, r := range tok.Text {
 			out = append(out, x+textWidth(face, tok.Text[:i+utf8.RuneLen(r)]))
 			ink = append(ink, !unicode.IsSpace(r))
 		}
 		x += textWidth(face, tok.Text)
 	}
-	return out, ink
+	return out, ink, text.String()
 }
 
 // Cell is the box of character i of the row.
