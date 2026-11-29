@@ -608,6 +608,20 @@ Six things are deliberately **not** reproduced, because they are state or contro
 
 Burp's panels are split evenly between request and response. `taker` sizes each pane to its content instead, because the empty half of an even split is not evidence — and an even split costs enough width that the default wrap drops from 90 to about 66 columns, wrapping long cookies and bodies further.
 
+## How it compares
+
+taker is for one job: evidence that explains itself. Other tools are better at theirs; this is where each stands, from their own READMEs (November 2026).
+
+| Tool | What it makes | It has, and taker does not | taker has, and it does not |
+|------|---------------|----------------------------|-----------------------------|
+| [VHS](https://github.com/charmbracelet/vhs) | Terminal GIF, MP4, WebM from a `.tape` script | Drives a real terminal: keys, TUIs, waiting on output, recording a live session into a tape | Code and HTTP steps, marks, narration, captions, chapters, redaction, a report with hashes |
+| [webreel](https://github.com/chintan-projects/webreel) | Narrated demos of a browser, a terminal or an app | Drives a real browser (clicks, drags), several cloud and local voices, LLM script writing | Renders from files with no browser; code traced line by line; every frame cut from the same renders as the stills |
+| [visual-trace](https://github.com/tlyleung/visual-trace), [vardbg](https://github.com/CCExtractor/vardbg) | A Python function's run as a video | Runs the code and reads the real values; draws lists and dicts as cells | Any language (the values are written, and reported as written); HTTP and terminal beside the code |
+| [traceplay](https://github.com/feresbr1/traceplay) | An interactive step-through of an algorithm | A player you scrub step by step; arrays, graphs and trees drawn | Video and still outputs for a report; real captured exchanges |
+| [mellow-lines](https://github.com/kostyniuk/mellow-lines) | Code morphing between versions | Token-level transitions from one version of the code to the next | Everything above; taker does not animate one version into another |
+
+What taker does not do, on purpose: it never runs a command or opens a page from a spec (`taker exec` runs one command you type, outside a flow), so a flow is a replay of what you captured, not a new action against a system.
+
 ## Themes
 
 ```bash
