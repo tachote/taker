@@ -55,6 +55,7 @@ type traceStop struct {
 	travel     float64         // ms the pointer takes to get here, at speed 1
 	pill       image.Rectangle // empty: no values, or no room for them
 	cur, past  *image.NRGBA    // the pill as the stop's own, and once passed
+	watch      *image.NRGBA    // the watch panel at this stop, nil for none
 }
 
 // traceColours are the pointer's and the band's: a paused debugger's yellow.
@@ -201,6 +202,12 @@ func (s *story) layoutTrace(st *storyStep) {
 		for _, b := range st.stopBeats {
 			taken = append(taken, st.arrowRect(st.arrowTip, b))
 		}
+	}
+	if watches(&st.StoryStep) {
+		// The values go in the panel beside the code, whole.
+		s.layoutWatch(st)
+		s.planTraceCamera(st)
+		return
 	}
 	prevVars := map[string]string{}
 	for _, b := range st.stopBeats {
@@ -830,6 +837,7 @@ func (s *story) drawTrace(o overlay, st *storyStep, f fxState, v zoomView) {
 		tipX, tipY := v.point(float64(st.arrowTip+off.X), cy+float64(off.Y))
 		drawArrowHead(o, tipX, tipY, arrowC, s.ui.Bg, a)
 	}
+	s.drawWatch(o, st, f, a)
 	// This stop's values, once the pointer has landed.
 	if stop.cur != nil && f.trPill > 0 {
 		k := float64(f.trPill) / float64(s.traceSteps(tracePillMS))

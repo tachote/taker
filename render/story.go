@@ -149,6 +149,9 @@ type StoryStep struct {
 	// BeatVars are a trace stop's watch values, one list per beat, already
 	// scrubbed (see TraceVar).
 	BeatVars [][]TraceVar
+	// WatchInline shows a stop's values in a pill after its line, not in
+	// the watch panel beside the code.
+	WatchInline bool
 	// Redactions is how many boxes the step's evidence carries, shown
 	// in the band while it plays; with RedactAsked, a count of 0 is shown
 	// too, so the step does not pass for an unmasked capture.
@@ -446,10 +449,11 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 		if s.Card {
 			b = b.Inset(-cardMargin)
 		}
-		if m := traceRoom(&s); m > 0 {
-			// Room beside the window for the trace's pointer.
+		if m, ext := traceRoom(&s), watchExt(&s); m > 0 || ext > 0 {
+			// Room beside the window for the trace's pointer, and for
+			// the watch panel right of it.
 			b.Min.X -= m
-			b.Max.X += m
+			b.Max.X += max(m, ext)
 		}
 		lay.Width, lay.ContentH = max(lay.Width, b.Dx()), max(lay.ContentH, b.Dy())
 		narrates = narrates || len(s.Beats) > 0
@@ -595,6 +599,9 @@ type storyStep struct {
 	hasArrow  bool
 	lead      []float64
 	trWin     map[int][4]float64
+	// watchAt is where the watch panel starts, in step coordinates.
+	watchAt  image.Point
+	hasWatch bool
 }
 
 // pulseTimes is when each beat's ring may play: its start, or the first
@@ -950,6 +957,11 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			st.Theme = theme
 		}
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
+		if ext := watchExt(&st.StoryStep); ext > 0 {
+			// The code and its watch panel sit in the middle together.
+			m := traceRoom(&st.StoryStep)
+			st.ox = (lay.Width-(m+st.Final.Rect.Dx()+ext))/2 + m
+		}
 		if st.Card {
 			st.oy = cardMargin
 		} else if spare := lay.ContentH - st.Final.Rect.Dy(); spare > 0 {

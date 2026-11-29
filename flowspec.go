@@ -72,6 +72,7 @@ type specStep struct {
 	SayPin    []string   // a pin given as a mark's letter, resolved once the marks are known
 	SayVars   [][]string // a trace stop's watch values, "name = value", one list per beat
 	Taint     []string   // values a trace's watch values show in the marks' colour
+	Watch     string     // "panel" (default) or "inline": where a trace's values show
 	Impact    []string   // the outro's line for each stage
 	labelsKey bool       // the labels came as "labels", not "label"
 	sayList   bool       // "say" came as a list: messages index its beats
@@ -136,7 +137,7 @@ var (
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
 		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
-		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint"},
+		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint", "watch"},
 		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
 		"term":  {"file", "title", "chrome", "shadow", "wrap_width"},
 		"image": {"file"},
@@ -351,6 +352,12 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	st.Impact = g.strs("impact")
 	st.Say, st.SayAt, st.SayFX, st.SayPin, st.SayVars = g.says("say")
 	st.Taint = g.strs("taint")
+	if _, ok := obj["watch"]; ok {
+		st.Watch = g.str("watch")
+		if !g.bad["watch"] && st.Watch != "panel" && st.Watch != "inline" {
+			errs = append(errs, usageAt(at+".watch", "must be \"panel\" or \"inline\", got %q", st.Watch))
+		}
+	}
 	_, sayStr := obj["say"].(string)
 	st.sayList = len(st.Say) > 0 && !sayStr
 	for j, a := range st.SayAt {
@@ -1090,6 +1097,9 @@ snap
   animate     auto | reveal | none
   taint       list of strings   none           values a trace stop's vars draw in the marks' red (the
                                                attacker's input as it flows through the code)
+  watch       panel | inline    panel          where a trace's vars show: a "Variables" panel beside the code
+                                               (every value so far, whole, the stop's own lit), or a pill
+                                               after each line (shortened to the room the line leaves)
 
 image
   file        path              (required)     a finished PNG, shown as it is: no redact, mark or caption
@@ -1128,9 +1138,10 @@ Beats (a say item as an object)
                                                line is lit behind the text, and past stops leave a dot. Must be
                                                a line the snap shows. text may be "" or left out: a silent step.
                                                Stops play after the reveal, in order; "at" is refused on them
-  vars        list of strings   none           with line: the values at that stop, "name = value", in a pill
-                                               after the line. A value that changed since the last stop is
-                                               bright, one that did not is muted; old pills fade out
+  vars        list of strings   none           with line: the values at that stop, "name = value", in the
+                                               step's watch panel (or a pill after the line: see "watch"). A
+                                               value that changed at this stop is bright and barred, the
+                                               others muted
   Card text, impact lines and callouts go through the same redaction as narration; a value that
   redact or redact_re hides is refused on a card, which draws one line and cannot box it.
 

@@ -42,6 +42,9 @@ func checkTrace(st *specStep, ss *render.StoryStep) error {
 			}
 		}
 	}
+	if stops == 0 && st.Watch != "" {
+		return fmt.Errorf("%s.watch: places the watch values of trace stops, and the step has none; add \"line\" and \"vars\" to its beats", st.at)
+	}
 	if stops == 0 && len(st.Taint) > 0 {
 		return fmt.Errorf("%s.taint: colours the watch values of trace stops, and the step has none; add \"line\" and \"vars\" to its beats", st.at)
 	}

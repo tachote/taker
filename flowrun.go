@@ -317,6 +317,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		if err := checkTrace(st, ss); err != nil {
 			return rep.fail(exitUsage, kindUsage, "%s", err)
 		}
+		ss.WatchInline = st.Watch == "inline"
 		ss.BeatVars = traceVars(st, func(v string) string { return tags.beat(rep, norm(v)) })
 		if ss.Geo != nil {
 			letters += len(ss.Geo.Pinnable())

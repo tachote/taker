@@ -253,9 +253,16 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 	r := st.region(b).Add(off)
 	keep := st.lines(b).Add(off)
 	W, H := float64(s.lay.Width), float64(s.lay.ContentH)
-	z := math.Min(zoomMax, math.Min(W/float64(keep.Dx()+2*zoomPad), H/float64(keep.Dy()+2*zoomPad)))
+	// The watch panel stays at the right of the view: the code is framed
+	// in what is left of it.
+	hold := 0.0
+	if st.hasWatch && st.stopOf(b) != nil {
+		hold = watchW + 2*watchEdge
+	}
+	z := math.Min(zoomMax, math.Min((W-hold)/float64(keep.Dx()+2*zoomPad), H/float64(keep.Dy()+2*zoomPad)))
 	z = math.Max(1, z)
 	w, h = W/z, H/z
+	hold /= z
 	fit := func(c, w, lo, hi, total float64) float64 {
 		v := c - w/2
 		// The kept span in view, then the area's edges.
@@ -265,7 +272,7 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 	// Below a step shorter than the area is only surface: the view stops
 	// half a margin under the step, never showing the empty band.
 	bottom := math.Min(H, float64(st.oy+st.Final.Rect.Dy()+st.oy/2))
-	x = fit(float64(r.Min.X+r.Max.X)/2, w, float64(keep.Min.X), float64(keep.Max.X), W)
+	x = fit(float64(r.Min.X+r.Max.X)/2+hold/2, w, float64(keep.Min.X), float64(keep.Max.X)+hold, W)
 	x = st.snapPane(x, w, keep, W)
 	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
 	y = st.snapTop(y, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
@@ -382,6 +389,9 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			off := st.off()
 			band := v.rectF(float64(stop.band.Min.X+off.X), y0+float64(off.Y), float64(stop.band.Max.X+off.X), y1+float64(off.Y))
 			lit = band.Union(v.rect(stop.ink.Union(stop.pill).Add(off)))
+			if w := stop.watch; st.hasWatch && w != nil {
+				lit = lit.Union(s.watchRect(st, f, w))
+			}
 			if st.hasArrow {
 				ar := st.arrowRect(st.arrowTip, b)
 				ar.Min.Y, ar.Max.Y = int(y0), int(y1)
