@@ -658,7 +658,8 @@ func TestMarkBorderRoundsItsCorners(t *testing.T) {
 	// or the mark's own wash.
 	x1, y1 := -1, -1
 	for y := 0; y < img.Bounds().Dy(); y++ {
-		for x := 0; x < img.Bounds().Dx(); x++ {
+		// Past the marked line's bar at the pane's edge, which is square.
+		for x := chromeMargin + markBarW; x < img.Bounds().Dx(); x++ {
 			if img.NRGBAAt(x, y) == ui.HighlightBorder {
 				if y1 == -1 || y < y1 {
 					y1 = y

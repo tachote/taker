@@ -72,6 +72,11 @@ const (
 	chromeRadius    = 10
 	chromeBorderW   = 1
 
+	// A marked line's bar at the pane's left edge, and how far its number's
+	// cell is tinted with the mark's colour.
+	markBarW       = 4
+	markGutterTint = 0.16
+
 	// Mark boxes get the window's own corner language at a smaller radius:
 	// square strokes against a rounded window read as a different renderer.
 	markCornerR = 4
@@ -716,7 +721,21 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		// columns, the band keeps its wash for context and the precise marks own
 		// every border on that line.
 		precise := namesColumns(cfg.HighlightLines[vl.lineNum])
-		for _, box := range l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols) {
+		boxes := l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols)
+		if marks && len(boxes) > 0 {
+			// The marked line is found before it is read: a bar in the
+			// mark's colour at the pane's edge and a tint under its number.
+			// Only the margin changes; the text's own surface stays as it is.
+			fillRect(img, image.Rect(0, rowY, markBarW, rowBottom), ui.HighlightBorder)
+			if l.gutterW > markBarW {
+				for yy := rowY; yy < rowBottom; yy++ {
+					for xx := markBarW; xx < l.gutterW; xx++ {
+						img.SetNRGBA(xx, yy, mix(img.NRGBAAt(xx, yy), ui.HighlightBorder, markGutterTint))
+					}
+				}
+			}
+		}
+		for _, box := range boxes {
 			if !marks {
 				break
 			}

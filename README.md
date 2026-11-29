@@ -59,6 +59,7 @@ go build -o taker .
 - **VS Code Dark+ aesthetics** — window chrome with rounded corners, tab bar, gutter, syntax highlighting
 - **Brand-colored file icons** — 260+ extensions and filenames (`Dockerfile`, `go.mod`, `.env`, `pom.xml`), each a real Nerd Fonts logo in its language color
 - **11 built-in themes** — VS Code Dark+, Dracula, Nord, Catppuccin Mocha, GitHub Dark, GitHub Light, Gruvbox, One Dark, Monokai, Solarized Dark, Rosé Pine
+- **A marked line is found at a glance** — besides the box around the marked text, the line gets a bar in the mark's colour at the pane's edge and a tint under its line number, in code, HTTP and terminal shots alike
 - **Window chrome and shadow** — `--chrome window` adds a title bar with traffic lights and the file name centred; a soft shadow lifts the window off the canvas (`--no-shadow` for a flat one)
 - **Line selection** — render only the lines you need (`1,5,10-20,30-40`), with gap bands stating how many lines were skipped
 - **Context mode** — automatically include N lines around highlighted lines (`--context 5`)
