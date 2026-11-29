@@ -388,6 +388,14 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 	if isMP4(cmd.Output) && cmd.Lossless {
 		return rep.fail(exitUsage, kindUsage, "--webm-lossless applies to a .webm; an .mp4 is H.264 in yuv420p, which every player takes")
 	}
+	if cmd.Voice != "" {
+		if !isVideo(cmd.Output) {
+			return rep.fail(exitUsage, kindUsage, "--voice needs sound; give -o a .webm or .mp4")
+		}
+		if sp == nil {
+			return rep.fail(exitUsage, kindUsage, "--voice reads a spec's narration; give --spec")
+		}
+	}
 	if cmd.HTML != "" {
 		if !strings.EqualFold(filepath.Ext(cmd.HTML), ".html") {
 			return rep.fail(exitUsage, kindUsage, "--html must end in .html, got %q", cmd.HTML)
@@ -749,11 +757,28 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	if lay.Height > render.WarnImageSide {
 		rep.warn("the flow is %dpx tall; shorter steps make it readable", lay.Height)
 	}
+	// The voice reads the lines first: each beat then waits for its own.
+	var voiceClips []voiceClip
+	var voiceFloor func(step, beat int) float64
+	if cmd.Voice != "" && !cmd.DryRun {
+		clips, dir, vr, err := prepareVoice(cmd, o.lang, reports)
+		if errors.Is(err, errNoTTS) {
+			rep.helpf("install a speech program: macOS has say; elsewhere, espeak-ng (apt install espeak-ng)")
+			return rep.fail(exitFail, kindOutput, "--voice: no text-to-speech program (say, espeak-ng) is on PATH")
+		}
+		if err != nil {
+			return rep.fail(exitFail, kindOutput, "--voice: %v", err)
+		}
+		defer os.RemoveAll(dir)
+		voiceClips, voiceFloor, rep.rep.Voice = clips, voiceNeed(clips), vr
+	} else if cmd.Voice != "" {
+		rep.note("dry run: the voice was not recorded, so the beats are timed for reading; a real run holds each beat until its line is said")
+	}
 	cfg := &render.StoryConfig{
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
-		Scale: cmd.Scale,
-		FPS:   cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
+		Scale: cmd.Scale, BeatNeedMS: voiceFloor,
+		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
 		Intro: o.intro, Outro: o.outro, Stamp: narrationScrubber(rep)(o.stamp),
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
@@ -909,6 +934,11 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	chapters := flowChapters(rep.rep.Steps, duration)
 	if webm {
 		rep.rep.Chapters = chapters
+		if len(voiceClips) > 0 && !cmd.DryRun {
+			if err := mixVoice(cmd.Output, voiceClips, rep.rep.Steps); err != nil {
+				return rep.fail(exitFail, kindOutput, "--voice: %v", err)
+			}
+		}
 		if !cmd.DryRun {
 			if err := muxChapters(cmd.Output, chapters); err != nil {
 				// The video is whole without them: say so and go on.

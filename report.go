@@ -69,6 +69,8 @@ type Report struct {
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
 	// Storyboard is the sheet of key frames written beside the flow.
 	Storyboard string `json:"storyboard,omitempty"`
+	// Voice is what read the narration aloud, when --voice was given.
+	Voice *VoiceReport `json:"voice,omitempty"`
 	// Chapters are the flow's steps as a player's chapter list (a video
 	// carries them); HTML is the offline page written beside the flow.
 	Chapters []Chapter `json:"chapters,omitempty"`

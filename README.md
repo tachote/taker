@@ -19,7 +19,7 @@ taker flow --example-spec > flow.json                       # a narrated video: 
 taker flow --spec flow.json -o flow.webm --storyboard flow.png --subtitles flow.vtt
 ```
 
-A video carries a chapter per step (a player's chapter menu jumps to the request, the code or the effect), and `--html` wraps it in one offline page with captions and chapter buttons.
+`--voice auto` reads the narration aloud with the machine's own text-to-speech. A video carries a chapter per step (a player's chapter menu jumps to the request, the code or the effect), and `--html` wraps it in one offline page with captions and chapter buttons.
 
 No browser, no Electron, no GUI: one self-contained binary with embedded fonts. Every frame of a video is cut from the same renders the PNGs are, so a video never shows what a screenshot would not.
 
@@ -566,6 +566,7 @@ A GIF frame holds at most 256 colours, so each frame gets its own palette, built
 | `--fps` | | `30` | WebM: frames per second, 10 to 60 |
 | `--webm-lossless` | | | WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it. Without it: yuv420p at constant quality (CRF 20), which every browser plays |
 | `--storyboard` | | | Also write every stage's key frame, and the intro and outro cards, on one sheet (`FILE.png`): the whole flow in one image, for a README or a written report. Frames are scaled down, never redrawn. The report names it under `storyboard` |
+| `--voice` | | | Read the narration aloud into a `.webm` or `.mp4`: `auto` picks one of the machine's voices for the flow's language, or name one. The speech is made on the machine (`say` on macOS, `espeak-ng` elsewhere; exit 1 with the install hint when there is none), so nothing leaves it. The words are the report's narration, already scrubbed: a redacted value is said as "redacted". Each beat is held until its line is said, so a voiced flow runs longer than a silent one. The report names the engine, the voice and the clip count under `voice` |
 | `--html` | | | Also write the flow as one page (`FILE.html`) that plays offline: the video, its captions and a button per chapter, all inside the file, nothing loaded from anywhere. Needs a `.webm` or `.mp4` output. The report names it under `html` |
 | `--subtitles` | | | With `--spec`: also write the narration as a caption track, one cue per beat with words, timed as it plays: `FILE.vtt` (WebVTT) or `FILE.srt`. The words are the report's, already scrubbed. The report names it under `subtitles` (`path`, `cues`) |
 | `--keyframes` | | | A directory: one PNG per stage of the band, named after it (`paso1-peticion.png`, `paso2-respuesta.png` in Spanish, `step1-request.png` in English), plus `intro.png` and `outro.png`. Each is a frame of the video itself, at its size: the stage's last settled frame (the evidence in full with no zoom, dimming or bubble, its last beat typed in the card), so a split step's request is kept as it was before it was sent; `beats` still lists every beat of the stage. Each has a taker PNG's metadata and a `taker:keyframe` entry (`step=1 stage=2 beats=2 at_ms=6880`, `card=intro at_ms=0`) |

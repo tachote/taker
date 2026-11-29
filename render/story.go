@@ -204,6 +204,9 @@ type StoryConfig struct {
 	Warn func(msg string)
 	// Intro and Outro are the optional title and recap cards.
 	Intro, Outro *StoryCard
+	// BeatNeedMS, when set, is the least a beat stays on screen, in ms as
+	// played (0 for no floor): a spoken line's length.
+	BeatNeedMS func(step, beat int) float64
 	// Scale shrinks the frames written (0 or 1: as rendered; 0.5: half
 	// the width and height): a lighter file for a README or a chat. Key
 	// frames stay at full size: they are the evidence.
@@ -1185,6 +1188,10 @@ func (s *story) plan(st *storyStep, last bool) error {
 		need := beatMS(st.Beats[phases[i].beat], s.speed)
 		if st.stopOf(phases[i].beat) != nil {
 			need = s.traceNeed(st, phases[i].beat)
+		}
+		if f := s.cfg.BeatNeedMS; f != nil {
+			// A voice reading the beat: it is held until the line is said.
+			need = math.Max(need, f(st.idx, phases[i].beat))
 		}
 		if need > span {
 			phases[end].dur += need - span

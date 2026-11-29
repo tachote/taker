@@ -39,6 +39,7 @@ type FlowCmd struct {
 	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`
 	Lossless   bool     `name:"webm-lossless" help:"WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it."`
 	Storyboard string   `name:"storyboard" placeholder:"FILE.png" help:"Also write every stage's key frame (and the cards) on one sheet: the whole flow in one PNG, for a README or a report."`
+	Voice      string   `name:"voice" placeholder:"NAME" help:"Read the narration aloud into a .webm or .mp4 with the machine's own text-to-speech (say on macOS, espeak-ng elsewhere): 'auto' picks a voice for the flow's language, or name one. Each beat waits for its line. Nothing leaves the machine."`
 	HTML       string   `name:"html" placeholder:"FILE.html" help:"Also write the flow as one page that plays offline: the video, its captions and a button per chapter. Needs a .webm or .mp4 output."`
 	Subtitles  string   `name:"subtitles" placeholder:"FILE" help:"Also write the narration as a caption track, one cue per beat: FILE.vtt (WebVTT) or FILE.srt."`
 	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per stage of the band (its last settled frame), and the intro and outro cards, into DIR."`
