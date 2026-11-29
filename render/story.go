@@ -106,6 +106,9 @@ type BeatFX struct {
 	// paused debugger rests on this source line (as numbered in the
 	// file) while the beat plays. 0 for none.
 	Line int
+	// Pane is the pane Line is read in, from 1 (a request and response
+	// each number their lines from 1); 0 is the step's only or first pane.
+	Pane int
 }
 
 // StoryStep is one step of a story.
@@ -149,6 +152,15 @@ type StoryStep struct {
 	// BeatVars are a trace stop's watch values, one list per beat, already
 	// scrubbed (see TraceVar).
 	BeatVars [][]TraceVar
+	// WatchInline shows a stop's values in a pill after its line, not in
+	// the watch panel beside the code.
+	WatchInline bool
+	// Morph walks into this step from the step before by moving the rows
+	// the two share (see storymorph.go): one version of the code turning
+	// into the next. It then opens with its rows in place.
+	Morph bool
+	// WatchTitle is the watch panel's head; "" is "Variables".
+	WatchTitle string
 	// Redactions is how many boxes the step's evidence carries, shown
 	// in the band while it plays; with RedactAsked, a count of 0 is shown
 	// too, so the step does not pass for an unmasked capture.
@@ -196,6 +208,13 @@ type StoryConfig struct {
 	Warn func(msg string)
 	// Intro and Outro are the optional title and recap cards.
 	Intro, Outro *StoryCard
+	// BeatNeedMS, when set, is the least a beat stays on screen, in ms as
+	// played (0 for no floor): a spoken line's length.
+	BeatNeedMS func(step, beat int) float64
+	// Scale shrinks the frames written (0 or 1: as rendered; 0.5: half
+	// the width and height): a lighter file for a README or a chat. Key
+	// frames stay at full size: they are the evidence.
+	Scale float64
 	// Stamp is a small muted line at the foot of every frame and key frame
 	// ("Replay of a captured exchange"); "" leaves the foot out.
 	Stamp string
@@ -410,8 +429,23 @@ func stageChip(lang string, n int, label string) string {
 
 // lineChip is a stage chip while a trace stop speaks: the line it is at,
 // as a debugger names it.
-func lineChip(chip string, line int) string {
+func lineChip(chip string, line int, pane string) string {
+	if pane != "" {
+		return chip + " · " + pane + " L" + strconv.Itoa(line)
+	}
 	return chip + " · L" + strconv.Itoa(line)
+}
+
+// linePane is the pane a stop's chip names: the title of the pane its
+// line is in, when the step has two and the stage's label is the other.
+func (st *StoryStep) linePane(fx BeatFX, label string) string {
+	if st.Geo == nil || len(st.Geo.Panels) < 2 || fx.Pane < 1 || fx.Pane > len(st.Geo.Panels) {
+		return ""
+	}
+	if t := st.Geo.Panels[fx.Pane-1].Title; t != label {
+		return t
+	}
+	return ""
 }
 
 // beatMS is how long a beat needs: typed, then held to finish reading.
@@ -446,10 +480,11 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 		if s.Card {
 			b = b.Inset(-cardMargin)
 		}
-		if m := traceRoom(&s); m > 0 {
-			// Room beside the window for the trace's pointer.
+		if m, ext := traceRoom(&s), watchExt(&s); m > 0 || ext > 0 {
+			// Room beside the window for the trace's pointer, and for
+			// the watch panel right of it.
 			b.Min.X -= m
-			b.Max.X += m
+			b.Max.X += max(m, ext)
 		}
 		lay.Width, lay.ContentH = max(lay.Width, b.Dx()), max(lay.ContentH, b.Dy())
 		narrates = narrates || len(s.Beats) > 0
@@ -469,7 +504,7 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 			chipW = max(chipW, f.chip.width(stageChip(s.Lang, stage, l), true)+2*chipPadX)
 			for _, fx := range s.BeatFX {
 				if fx.Line > 0 {
-					chipW = max(chipW, f.chip.width(lineChip(stageChip(s.Lang, stage, l), fx.Line), true)+2*chipPadX)
+					chipW = max(chipW, f.chip.width(lineChip(stageChip(s.Lang, stage, l), fx.Line, s.linePane(fx, l)), true)+2*chipPadX)
 				}
 			}
 		}
@@ -595,6 +630,12 @@ type storyStep struct {
 	hasArrow  bool
 	lead      []float64
 	trWin     map[int][4]float64
+	// fit is the step's own framing when it is much smaller than the
+	// area (z 1 or less: the whole area).
+	fit zoomView
+	// watchAt is where the watch panel starts, in step coordinates.
+	watchAt  image.Point
+	hasWatch bool
 }
 
 // pulseTimes is when each beat's ring may play: its start, or the first
@@ -689,7 +730,7 @@ func (st *StoryStep) lineMarks(b int) []int {
 	var out []int
 	for j, m := range st.Geo.Pinnable() {
 		for _, r := range st.Geo.Rows {
-			if !r.Gap && r.Line == n && r.Rect.Overlaps(st.Geo.Marks[m].Rect) {
+			if !r.Gap && r.Line == n && onPane(r, st.fx(b).Pane) && r.Rect.Overlaps(st.Geo.Marks[m].Rect) {
 				out = append(out, j)
 				break
 			}
@@ -723,6 +764,17 @@ func (st *StoryStep) stages() []string {
 }
 
 type story struct {
+	// scaled is the last area applyFX scaled, kept until the area is
+	// composed again.
+	scaled struct {
+		ok  bool
+		v   zoomView
+		of  *image.NRGBA
+		pix []byte
+	}
+	// flat plays a step in the whole area, its framing left out: how a
+	// key frame is cut.
+	flat   bool
 	cfg    *StoryConfig
 	lay    StoryLayout
 	f      *flow
@@ -751,9 +803,14 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 	if err != nil {
 		return nil, err
 	}
-	fs := newFrameSink(s.lay.Width, s.lay.Height)
+	w, h := ScaledSize(s.lay.Width, s.lay.Height, cfg.Scale)
+	fs := newFrameSink(w, h)
 	fs.pins = s.surfaces()
-	timing, _ := s.run(gifSink{fs})
+	var sink storySink = gifSink{fs}
+	if w != s.lay.Width || h != s.lay.Height {
+		sink = scaleSink{to: sink, w: w, h: h}
+	}
+	timing, _ := s.run(sink)
 	g, err := fs.encode(cfg.Loop)
 	if err != nil {
 		return nil, err
@@ -950,8 +1007,21 @@ func newStory(cfg *StoryConfig) (*story, error) {
 			st.Theme = theme
 		}
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
+		if ext := watchExt(&st.StoryStep); ext > 0 {
+			// The code and its watch panel sit in the middle together.
+			m := traceRoom(&st.StoryStep)
+			st.ox = (lay.Width-(m+st.Final.Rect.Dx()+ext))/2 + m
+		}
 		if st.Card {
 			st.oy = cardMargin
+			if spare := lay.ContentH - st.Final.Rect.Dy() - 2*cardMargin; spare > 0 {
+				st.oy += int(float64(spare) * shortStepRise)
+			}
+		} else if spare := lay.ContentH - st.Final.Rect.Dy(); spare > 0 {
+			// A step shorter than the flow's tallest sits a little above
+			// the middle of the area, not at its top with the room under
+			// it. It is moved, never scaled: the text keeps its size.
+			st.oy = int(float64(spare) * shortStepRise)
 		}
 		st.BeatFX = slices.Clone(st.BeatFX)
 		st.callouts, st.noted = map[int]calloutPlace{}, map[int]bool{}
@@ -961,6 +1031,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		if st.Geo != nil && st.NoMarks != nil && st.Blank != nil && sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.badges = placeBadges(st)
 		}
+		st.fit = s.fitView(st)
 		s.layoutTrace(st)
 		for j, b := range st.Beats {
 			fx := st.fx(j)
@@ -1121,6 +1192,10 @@ func (s *story) plan(st *storyStep, last bool) error {
 		need := beatMS(st.Beats[phases[i].beat], s.speed)
 		if st.stopOf(phases[i].beat) != nil {
 			need = s.traceNeed(st, phases[i].beat)
+		}
+		if f := s.cfg.BeatNeedMS; f != nil {
+			// A voice reading the beat: it is held until the line is said.
+			need = math.Max(need, f(st.idx, phases[i].beat))
 		}
 		if need > span {
 			phases[end].dur += need - span
@@ -1309,6 +1384,9 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 			}
 		} else {
 			per := math.Max(18, math.Min(55, 850/math.Max(1, float64(len(rows)))))
+			if st.Morph && st.idx > 0 {
+				per = 0 // the morph brought the rows in: the step opens with them
+			}
 			for range rows {
 				tr.at = append(tr.at, t)
 				t += per
@@ -1677,12 +1755,12 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			s.drawRedactBadge(buf, st, 1)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
-			shown := st.shownBeat(n.beat, stage)
-			typed := shown < 0 || (n.chars >= st.chars(shown) && !n.caret)
+			shownB := st.shownBeat(n.beat, stage)
+			typed := shownB < 0 || (n.chars >= st.chars(shownB) && !n.caret)
 			calm := fx.spotK == 0 && fx.zoomK == 0 && fx.pulseK < 0 && fx.trFade <= 0
 			if s.lay.NarrH > 0 {
 				// A callout's bubble gone, its text settles in the card.
-				s.drawNarration(buf, st, n, c, shown >= 0 && st.fx(shown).Callout && typed && fx.spotK == 0)
+				s.drawNarration(buf, st, n, c, shownB >= 0 && st.fx(shownB).Callout && typed && fx.spotK == 0)
 			}
 			if fx.hot >= 0 {
 				// The climax: the band turns red; the evidence is untouched.
@@ -1695,6 +1773,16 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 						keys[stage] = image.NewNRGBA(buf.Rect)
 					}
 					copy(keys[stage].Pix, buf.Pix)
+					if s.baseView(st).z > 1 {
+						// The key frame is the evidence at its own size,
+						// not the framing the video shows it in.
+						// Without the beat's effects: a bubble or a dimming
+						// is placed for the framing, not for the whole area.
+						s.flat = true
+						s.applyFX(shown, area, st, fxState{beat: -1, pulseK: -1, hot: -1, trBeat: -1}, n, nil, s.badgesUp(st, c))
+						s.flat = false
+						copy(keys[stage].Pix[flowBandH*buf.Stride:], shown.Pix)
+					}
 					keyAt[stage], settledKey[stage] = stepT, settled || settledKey[stage]
 				}
 			}
@@ -1744,7 +1832,15 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	ph := st.phases[0]
-	s.composeStill(area, st, ph.motion(0), nil)
+	if s.baseView(st).z > 1 {
+		// The step opens in its framing, as it plays.
+		s.composeContent(area, st, ph.motion(0), nil)
+		shown := image.NewNRGBA(area.Rect)
+		s.applyFX(shown, area, st, fxState{beat: -1, pulseK: -1, hot: -1, trBeat: -1}, narrState{beat: -1}, nil, s.badgesUp(st, ph.motion(0)))
+		area = shown
+	} else {
+		s.composeStill(area, st, ph.motion(0), nil)
+	}
 	copy(buf.Pix, s.bandImage(s.stage[st.idx], 0).Pix)
 	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
@@ -1835,8 +1931,17 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 			Rect: image.Rect(0, 0, s.lay.Width, s.lay.Height-flowBandH)}
 	}
 	var fade *fader
+	var morph []morphRow
 	if s.cfg.Transition == TransitionFade {
-		fade = newFader(below(a), below(b))
+		fa, fb := a, b
+		if s.morphs(sa, sb, dir) {
+			// The rows travel over the two panes emptied of them.
+			morph = morphRows(sa, sb)
+			fa, fb = s.blankRows(a, sa), s.blankRows(b, sb)
+			frames, ms = max(frames, int(math.Round(float64(frames)*morphMS/float64(ms)))), morphMS
+			delay = float64(ms) / float64(frames) / s.speed
+		}
+		fade = newFader(below(fa), below(fb))
 	}
 	total := 0.0
 	for k := 1; k < frames; k++ {
@@ -1874,6 +1979,9 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 		if s.carries(sa, sb, dir) {
 			s.drawCarry(fr, sa, sb, float64(k)/float64(frames))
 		}
+		if morph != nil {
+			s.drawMorph(fr, sa, sb, morph, float64(k)/float64(frames))
+		}
 		// One badge leaves before the other comes: two lines of text in
 		// one place never read.
 		if sa != nil {
@@ -1895,8 +2003,17 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 
 // carries says whether the walk from sa to sb flies a box over.
 func (s *story) carries(sa, sb *storyStep, dir int) bool {
+	if sa != nil && sb != nil && (sa.fit.z > 1 || sb.fit.z > 1) {
+		return false // a box flies between places at the area's own scale
+	}
+	if s.morphs(sa, sb, dir) {
+		return false // the rows themselves travel
+	}
 	return s.cfg.Transition == TransitionFade && dir > 0 && sa != nil && sb != nil && sb.carry != nil && sb.idx == sa.idx+1
 }
+
+// morphMS is how long a morph between two versions of a code pane takes.
+const morphMS = 1100
 
 // storyRisePx is how far below its place a scene after a card starts.
 // storyFadeMS is a fade between scenes: the old words out, then the new in.
@@ -1988,6 +2105,7 @@ func (s *story) badgesUp(st *storyStep, c contentState) uint8 {
 // marks have popped — then the overlays. Only copies: no text is drawn here.
 // The mark badges are not in it: they go over the dimming (applyFX).
 func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState, mask *image.Alpha) {
+	s.scaled.ok = false
 	fillRect(area, area.Rect, s.ui.ChromeBg)
 	ov := overlay{img: area, mask: mask, dx: st.ox, dy: st.oy, maskDY: flowBandH}
 	if st.Animate == AnimNone {
@@ -2557,7 +2675,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	}
 	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
 	if stop := st.stopOf(n.beat); stop != nil && alpha == 1 {
-		chip = lineChip(chip, stop.line)
+		chip = lineChip(chip, stop.line, st.linePane(st.fx(n.beat), labels[min(k, len(labels)-1)]))
 	}
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2
@@ -2574,7 +2692,12 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		d := float64(f.narr.ascent + f.narr.descent)
 		for j, l := range st.cites(n.beat)[:k] {
 			cx := float64(x0) + d/2 + float64(j)*(d+badgeGap)
-			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, alpha)
+			a := alpha
+			if need := st.markPanels(n.beat); s.badgesUp(st, c)&need != need {
+				// The mark is not on screen yet: its letter waits, faint.
+				a *= pendingCiteA
+			}
+			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, a)
 		}
 		x0 += f.badgesW(k)
 	}
@@ -2615,6 +2738,15 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		}
 	}
 }
+
+// shortStepRise is where a step shorter than the area sits: the share of
+// the spare height above it (0.5 is the middle; a little less reads
+// centred, as the narration card weighs the foot down).
+const shortStepRise = 0.42
+
+// pendingCiteA is how faint a mark's letter is on the card while its mark
+// is still to come.
+const pendingCiteA = 0.3
 
 // narrBg is the narration card's surface: between the evidence's surface
 // and the band's, so the card, the band and the stamp read as three things.

@@ -43,11 +43,13 @@ const (
 	tracePillGap   = 28  // between a line's last character and its values
 	tracePillPadX  = 12
 	traceVarSep    = "   "
+	traceBarW      = 4 // the bar that stands for the pointer in a pane with no room beside it
 )
 
 // traceStop is one stop of a step's trace, in step coordinates.
 type traceStop struct {
 	beat, line int
+	panel      int // the pane the line is in
 	prev       int // the stop before's beat, -1 for the first
 	rows       []int
 	band       image.Rectangle // the line's rows across its pane
@@ -55,6 +57,7 @@ type traceStop struct {
 	travel     float64         // ms the pointer takes to get here, at speed 1
 	pill       image.Rectangle // empty: no values, or no room for them
 	cur, past  *image.NRGBA    // the pill as the stop's own, and once passed
+	watch      *image.NRGBA    // the watch panel at this stop, nil for none
 }
 
 // traceColours are the pointer's and the band's: a paused debugger's yellow.
@@ -88,7 +91,10 @@ func (st *storyStep) stopOf(b int) *traceStop {
 
 // TraceLines are the source lines a step shows, as "92-108" ranges, for a
 // stop's error to name.
-func (g *Geometry) TraceLines() string {
+func (g *Geometry) TraceLines() string { return g.TraceLinesIn(0) }
+
+// TraceLinesIn is TraceLines for one pane (from 1; 0 for all).
+func (g *Geometry) TraceLinesIn(pane int) string {
 	var parts []string
 	from, last := 0, 0
 	flush := func() {
@@ -102,7 +108,7 @@ func (g *Geometry) TraceLines() string {
 		}
 	}
 	for _, r := range g.Rows {
-		if r.Gap || r.Continuation || r.Line == 0 {
+		if r.Gap || r.Continuation || r.Line == 0 || !onPane(r, pane) {
 			continue
 		}
 		if from != 0 && r.Line == last+1 {
@@ -117,13 +123,27 @@ func (g *Geometry) TraceLines() string {
 }
 
 // ShowsLine reports whether the render shows source line n.
-func (g *Geometry) ShowsLine(n int) bool {
+func (g *Geometry) ShowsLine(n int) bool { return g.ShowsLineIn(n, 0) }
+
+// ShowsLineIn reports whether pane (from 1; 0 for any) shows line n.
+func (g *Geometry) ShowsLineIn(n, pane int) bool {
 	for _, r := range g.Rows {
-		if !r.Gap && r.Line == n {
+		if !r.Gap && r.Line == n && onPane(r, pane) {
 			return true
 		}
 	}
 	return false
+}
+
+// onPane reports whether row r is in pane (from 1); pane 0 takes any.
+func onPane(r RowGeom, pane int) bool { return pane == 0 || r.Panel == pane-1 }
+
+// arrowOn reports whether stop b gets the pointer: the step has room for
+// one, and the stop is in the first pane, which the pointer sits beside.
+// A stop in a pane further right gets a bar at the start of its band.
+func (st *storyStep) arrowOn(b int) bool {
+	stop := st.stops[b]
+	return st.hasArrow && stop != nil && stop.panel == 0
 }
 
 // layoutTrace finds each stop's line, the pointer's column and the pills.
@@ -139,9 +159,13 @@ func (s *story) layoutTrace(st *storyStep) {
 		}
 		stop := &traceStop{beat: b, line: n, prev: prev}
 		for i, r := range st.Geo.Rows {
-			if r.Gap || r.Line != n {
+			if r.Gap || r.Line != n || !onPane(r, st.fx(b).Pane) {
 				continue
 			}
+			if len(stop.rows) > 0 && r.Panel != stop.panel {
+				continue // the same number in the next pane is another line
+			}
+			stop.panel = r.Panel
 			stop.rows = append(stop.rows, i)
 			body := r.Rect
 			if r.Panel < len(st.Geo.Panels) {
@@ -185,7 +209,7 @@ func (s *story) layoutTrace(st *storyStep) {
 	for tip := x0 - traceArrowGap; !st.hasArrow && tip-traceArrowW+off.X >= 2 && x0-tip < 400; tip-- {
 		ok := true
 		for _, b := range st.stopBeats {
-			if !occ.free(st.arrowRect(tip, b).Add(off)) {
+			if st.stops[b].panel == 0 && !occ.free(st.arrowRect(tip, b).Add(off)) {
 				ok = false
 				break
 			}
@@ -197,10 +221,16 @@ func (s *story) layoutTrace(st *storyStep) {
 	// The pills, each where the evidence is free and no other pill or
 	// the pointer is.
 	var taken []image.Rectangle
-	if st.hasArrow {
-		for _, b := range st.stopBeats {
+	for _, b := range st.stopBeats {
+		if st.arrowOn(b) {
 			taken = append(taken, st.arrowRect(st.arrowTip, b))
 		}
+	}
+	if watches(&st.StoryStep) {
+		// The values go in the panel beside the code, whole.
+		s.layoutWatch(st)
+		s.planTraceCamera(st)
+		return
 	}
 	prevVars := map[string]string{}
 	for _, b := range st.stopBeats {
@@ -446,8 +476,8 @@ const traceTaintCtx = 4
 // shortenValue picks the runes of v shown in n runes, an ellipsis counted
 // for each cut: the taint first (the input the trace follows must stay in
 // view), a little around it, then the value's head and tail, so a value
-// reads "SELECT … = 'x'OR'1'='1' … NULL". Without a taint, the head and
-// the tail. A box is never shown without its tag, nor a tag without its
+// reads "SELECT … = 'x'OR'1'='1' … NULL". A taint longer than the room
+// keeps its start. Without a taint, the head and the tail. A box is never shown without its tag, nor a tag without its
 // box. The result indexes v; -1 is an ellipsis.
 func shortenValue(v []rune, taint [][2]int, n int) []int {
 	L := len(v)
@@ -513,10 +543,13 @@ func shortenValue(v []rune, taint [][2]int, n int) []int {
 	}
 	for k, i := range order {
 		if !add(i) {
-			if k < tainted {
-				// Not even the taint fits: the value's head and tail.
+			if k == 0 {
+				// Not one rune of the taint fits: the value's head and tail.
 				return shortenValue(v, nil, n)
 			}
+			// Past here the room is spent. When the taint itself is longer
+			// than the room, its start stays: "…q3; curl…" still shows, in
+			// red, that the attacker's input is in the value.
 			break
 		}
 	}
@@ -805,7 +838,7 @@ func (s *story) drawTrace(o overlay, st *storyStep, f fxState, v zoomView) {
 			continue
 		}
 		p := st.stops[b]
-		if st.hasArrow {
+		if st.arrowOn(b) {
 			r := st.arrowRect(st.arrowTip, b).Add(off)
 			cx := float64(r.Max.X) - traceDotR - 2
 			cy := float64(r.Min.Y+r.Max.Y) / 2
@@ -820,13 +853,18 @@ func (s *story) drawTrace(o overlay, st *storyStep, f fxState, v zoomView) {
 		x, y := v.point(float64(p.pill.Min.X+off.X), float64(p.pill.Min.Y+off.Y))
 		blendSprite(o, p.past, x, y, v.z, tracePastA*a)
 	}
-	// The pointer.
-	if st.hasArrow {
+	// The pointer; where there is no room beside the pane, a bar at the
+	// start of the band.
+	if st.arrowOn(int(f.trBeat)) {
 		r := st.Geo.Rows[stop.rows[0]].Rect
 		cy := y0 + float64(r.Dy())/2
 		tipX, tipY := v.point(float64(st.arrowTip+off.X), cy+float64(off.Y))
 		drawArrowHead(o, tipX, tipY, arrowC, s.ui.Bg, a)
+	} else {
+		bar := v.rectF(float64(stop.band.Min.X+off.X), y0+float64(off.Y), float64(stop.band.Min.X+off.X+traceBarW), y1+float64(off.Y)).Intersect(o.img.Rect)
+		o.fill(bar, arrowC, 0.95*a)
 	}
+	s.drawWatch(o, st, f, a)
 	// This stop's values, once the pointer has landed.
 	if stop.cur != nil && f.trPill > 0 {
 		k := float64(f.trPill) / float64(s.traceSteps(tracePillMS))

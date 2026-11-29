@@ -103,16 +103,20 @@ func TestTraceFramesComeFromRenders(t *testing.T) {
 			}
 			changed, frames := 0, 0
 			cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 4, HoldMS: 300, LastHoldMS: 300}
+			placed, err := newStory(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ox, oy := placed.steps[0].ox, placed.steps[0].oy
 			cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
 				if info.step < 0 || info.transition {
 					return
 				}
 				frames++
-				ox := (fr.Rect.Dx() - st.Final.Rect.Dx()) / 2
 				for y := flowBandH; y < flowBandH+lay.ContentH; y++ {
 					for x := 0; x < fr.Rect.Dx(); x++ {
 						got := fr.NRGBAAt(x, y)
-						p := image.Pt(x-ox, y-flowBandH)
+						p := image.Pt(x-ox, y-flowBandH-oy)
 						in := p.In(st.Final.Rect)
 						var f, n, b = DefaultTheme.UI.ChromeBg, DefaultTheme.UI.ChromeBg, DefaultTheme.UI.ChromeBg
 						if in {
@@ -154,6 +158,7 @@ func TestTraceFramesComeFromRenders(t *testing.T) {
 func TestTraceKeepsOffInk(t *testing.T) {
 	st := traceStep(t, true)
 	traced(&st, BeatFX{})
+	st.WatchInline = true
 	s, err := newStory(&StoryConfig{Steps: []StoryStep{st}, Theme: DefaultTheme, Speed: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +297,7 @@ func TestShortenValueKeepsTaint(t *testing.T) {
 	if got := show(q, taint, 40); !strings.HasPrefix(got, "SELECT") || !strings.HasSuffix(got, "NULL") {
 		t.Errorf("no head or tail: %q", got)
 	}
-	if got := show(q, taint, 8); len([]rune(got)) > 8 || !strings.Contains(got, "…") {
+	if got := show(q, taint, 8); len([]rune(got)) > 8 || !strings.Contains(got, "…") || !strings.Contains(got, "x'OR") {
 		t.Errorf("taint wider than the room: %q", got)
 	}
 	if got := show("abcdefghij", nil, 7); got != "abc…hij" {
@@ -306,5 +311,58 @@ func TestShortenValueKeepsTaint(t *testing.T) {
 				t.Fatalf("n=%d: a box and its tag parted: %q", n, string(rs))
 			}
 		}
+	}
+}
+
+// The watch panel sits beside the window, never on it; it holds every
+// value the trace has shown so far, the stop's own marked; a stop with no
+// values keeps the panel of the stop before.
+func TestWatchPanel(t *testing.T) {
+	st := traceStep(t, true)
+	traced(&st, BeatFX{})
+	lay, err := LayoutStory([]StoryStep{st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newStory(&StoryConfig{Steps: []StoryStep{st}, Theme: DefaultTheme, Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := s.steps[0]
+	if !ss.hasWatch {
+		t.Fatal("no watch panel")
+	}
+	var heights []int
+	for _, b := range ss.stopBeats {
+		stop := ss.stops[b]
+		if stop.cur != nil {
+			t.Errorf("beat %d: a pill beside the panel", b)
+		}
+		if len(ss.vars(b)) == 0 {
+			continue
+		}
+		if stop.watch == nil {
+			t.Fatalf("beat %d: values and no panel", b)
+		}
+		heights = append(heights, stop.watch.Rect.Dy())
+		r := s.watchRect(ss, fxState{}, stop.watch)
+		win := ss.Geo.Window.Add(ss.off())
+		if win.Empty() {
+			win = ss.Final.Rect.Add(ss.off())
+		}
+		if r.Overlaps(win) {
+			t.Errorf("beat %d: the panel %v is on the window %v", b, r, win)
+		}
+		if r.Min.X < 0 || r.Max.X > lay.Width || r.Min.Y < 0 || r.Max.Y > lay.ContentH {
+			t.Errorf("beat %d: the panel %v leaves the %dx%d area", b, r, lay.Width, lay.ContentH)
+		}
+	}
+	// One value, then two, then three: the panel grows with the scope.
+	if len(heights) != 3 || heights[0] >= heights[1] || heights[1] >= heights[2] {
+		t.Errorf("panel heights %v, want them to grow as values come in", heights)
+	}
+	long := TraceVar{Name: "q", Value: strings.Repeat("SELECT a, b FROM t WHERE c = 1 AND ", 30)}
+	if n := len(s.wrapValue(long, watchW-2*watchPad-10)); n > watchMaxLines {
+		t.Errorf("a long value takes %d lines, past %d", n, watchMaxLines)
 	}
 }

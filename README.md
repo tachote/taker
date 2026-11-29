@@ -1,8 +1,28 @@
 # taker
 
-A CLI tool for generating professional, publication-ready code, HTTP and terminal evidence screenshots for security audits, SAST pipelines, MCP servers, and AI agents.
+Evidence that explains itself: publication-ready screenshots of code, HTTP exchanges and terminal sessions, and narrated walk-through videos made from them. For security audits, SAST pipelines, MCP servers and AI agents.
 
-Produces VS Code Dark+-styled PNG images with syntax highlighting, line numbers, file icons, and red highlight overlays — without requiring a browser, Electron, or any GUI dependency. Single self-contained binary with embedded fonts.
+![A narrated flow: the code is walked line by line with its variables beside it, then the exchange and the server's log](assets/example-trace.gif)
+
+One JSON spec plays the whole finding: the code stepped through like a debugger with a Variables panel, the request sent and its response walked line by line, the terminal typed, and a recap card. It writes a WebM, MP4 or GIF, one clean PNG per stage, captions and a one-sheet storyboard.
+
+| Code | HTTP | Terminal |
+|------|------|----------|
+| ![Code](assets/example-highlight-context.png) | ![HTTP](assets/example-http.png) | ![Terminal](assets/example-term.png) |
+
+```bash
+taker auth.py -m "cursor.execute" -c 4 -o code.png          # code, the marked lines with context
+taker http -r request.http -s response.http -o http.png     # a request and its response
+taker term session.txt -m "4812 rows" -o term.png           # a terminal session
+taker frame page.png --url https://app.example.com/admin    # a screenshot in a browser window
+taker trace app.py --call 'login("ana")' -o step.json       # a Python call's real lines and values, as a flow step
+taker flow --example-spec > flow.json                       # a narrated video: start from the example
+taker flow --spec flow.json -o flow.webm --storyboard flow.png --subtitles flow.vtt
+```
+
+`--voice auto` reads the narration aloud with the machine's own text-to-speech. A video carries a chapter per step (a player's chapter menu jumps to the request, the code or the effect), and `--html` wraps it in one offline page with captions and chapter buttons.
+
+No browser, no Electron, no GUI: one self-contained binary with embedded fonts. Every frame of a video is cut from the same renders the PNGs are, so a video never shows what a screenshot would not.
 
 ---
 
@@ -59,7 +79,8 @@ go build -o taker .
 - **VS Code Dark+ aesthetics** — window chrome with rounded corners, tab bar, gutter, syntax highlighting
 - **Brand-colored file icons** — 260+ extensions and filenames (`Dockerfile`, `go.mod`, `.env`, `pom.xml`), each a real Nerd Fonts logo in its language color
 - **11 built-in themes** — VS Code Dark+, Dracula, Nord, Catppuccin Mocha, GitHub Dark, GitHub Light, Gruvbox, One Dark, Monokai, Solarized Dark, Rosé Pine
-- **Window chrome and shadow** — `--chrome window` adds a title bar with traffic lights and the file name centred; `--shadow` lifts the pane off the canvas
+- **A marked line is found at a glance** — besides the box around the marked text, the line gets a bar in the mark's colour at the pane's edge and a tint under its line number, in code, HTTP and terminal shots alike
+- **Window chrome and shadow** — `--chrome window` adds a title bar with traffic lights and the file name centred; a soft shadow lifts the window off the canvas (`--no-shadow` for a flat one)
 - **Line selection** — render only the lines you need (`1,5,10-20,30-40`), with gap bands stating how many lines were skipped
 - **Context mode** — automatically include N lines around highlighted lines (`--context 5`)
 - **Point at the finding, not the line** — mark a column range (`-H "7:63-85"`), paste the value itself (`-m "sk_live_4xT9mK2pQrN8vW1"`), or match a shape (`--mark-re "eyJ[A-Za-z0-9_-]+"`)
@@ -105,7 +126,7 @@ taker [file] [flags]
 | `--title` | `-t` | file name | Title shown in the tab bar |
 | `--theme` | `-T` | `vscode-dark` | Color theme. `burp` is refused here (exit 2): it is for `taker http` only |
 | `--chrome` | | `editor` | Window style: `editor` (bare pane) or `window` (title bar + traffic lights) |
-| `--shadow` | | false | Drop shadow under the window |
+| `--shadow` | | true | Drop shadow under the window; `--no-shadow` leaves it out |
 | `--output` | `-o` | `output.png` | Output PNG path. Written atomically (temp file, then rename). A new file gets `0644` under your umask; an overwritten one keeps its mode. A directory that does not exist is a usage error (exit 2), and so is the input file itself, a symlink to it, or another spelling of its path |
 | `--dry-run` | | | Validate and report without writing the PNG |
 | `--list-themes` | | | Print available themes and exit |
@@ -196,7 +217,7 @@ taker settings.py -n "1-14" -m "DEBUG = True" -T catppuccin-mocha -o example-cat
 taker http [-r <request-file>] [-s <response-file>] | -f <capture-file> [flags]
 ```
 
-Renders a side-by-side Request / Response pane built to look like Burp Suite's message editor: title strip, `Pretty | Raw | Hex` view tabs with the active one underlined, dense line spacing, a gutter with no rule, and wrapped rows left unnumbered the way Burp does it. Headers are near-monochrome with only the JSON body colored, matching Burp's Pretty view.
+Renders a side-by-side Request / Response pair in one window, in the palette of a proxy's message editor: each pane has a title with a badge (the request's method; the response's status, green for 2xx, amber for 1xx and 3xx, red for 4xx and 5xx), numbered lines with room to breathe, and wrapped rows left unnumbered. Headers are near-monochrome with only the body colored. The window has rounded corners and a soft shadow, like a code or terminal shot. There are no view tabs (`Pretty | Raw | Hex`): they said nothing about the evidence. `--flat` writes the bare panes, with no window and no badges, as a flow shows them.
 
 | Flag | Description |
 |------|-------------|
@@ -216,12 +237,13 @@ Renders a side-by-side Request / Response pane built to look like Burp Suite's m
 | `--ns` | Lines to include from the response, e.g. `1-30` |
 | `-c` | Include N context lines around each highlighted line; in a panel with highlights it overrides `--nr`/`--ns`, with a warning |
 | `--wrap-width` | Columns per panel (default: 90, minimum 20) |
+| `--flat` | The bare panes: no window frame or shadow, no method and status badges |
 | `-o` | Output PNG path (default: `output.png`); never one of the input files (exit 2) |
 | `--dry-run` | Validate and report without writing the PNG |
 | `--json` | Machine-readable report on stdout; human messages stay on stderr |
 | `--toon` | Same document in TOON — typically 25-40% fewer tokens than `--json` |
 
-There is no `-T` here. HTTP evidence always renders in the Burp palette: a reader recognises a proxy capture at a glance, and a Dracula-tinted pane labelled *Request / Response / Pretty / Raw / Hex* is a screenshot of an application that does not exist.
+There is no `-T` here. HTTP evidence always renders in the Burp palette: a reader recognises a proxy capture at a glance, and a Dracula-tinted *Request / Response* pair would read as another tool's.
 
 `-c` only applies to a panel that has highlights, so a response-only finding still renders its request in full.
 
@@ -301,6 +323,14 @@ taker term <transcript-file> [flags]
 
 The canonical evidence of a command-injection finding is the command and its output — `$ id` answering `uid=33(www-data)`. `taker exec` runs the command itself, prepends the `$ prompt` line, and renders the transcript under a terminal title bar (no source-line gutter); `taker term` draws a transcript you already captured. Tabs expand to 8-column stops, as in a terminal, so a `ps` or `ls -l` table keeps its columns. Command lines are drawn with shell highlighting: the `$ ` in prompt green, then the command name, flags, strings, variables, operators and redirections in the theme's colours (the line `taker exec` ran, and every transcript line that starts with `$ ` in `taker term`). Only colours change; the text, marks and redaction boxes stay where they were.
 
+A saved session renders the same way, with nothing run:
+
+```bash
+taker term cards-session.txt -m "4812 rows" -o example-term.png
+```
+
+![Terminal evidence](assets/example-term.png)
+
 **Put taker's flags before `--`.** Everything after `--` belongs to the command: `taker exec -- id -o rce.png` runs `id -o rce.png` and writes `output.png` (taker warns). Without `--`, one of exec's own flags inside the command (`taker exec id -o x.png`) is refused (exit 2) instead of guessed at, and an unknown flag in front of the command (`taker exec --bogus`) is a usage error that names it. The command's own flags (`head -n 2`, `grep -v`) are never taken for taker's.
 
 The prompt line is the argv shell-quoted, so it pastes back as the same command (`$ grep -c 'func main' a.go`); `--sh` lines are drawn as typed. The exit status lands in the footnote (`exit 0`, `exit 1`, `killed by SIGSEGV`, `killed after Ns` when `--timeout` stopped it), so a non-zero result is documented, not hidden. The status is the command's own: a background process it leaves holding the output is given 2 more seconds, then killed with the command's process group, and the footnote adds `output cut 2s later`. Output past 10000 lines or 4 MiB cannot render under the 32000px cap, so `taker exec` kills the command and refuses (exit 4) instead of drawing a cut transcript; pipe it through `head`.
@@ -321,7 +351,7 @@ The prompt line is the argv shell-quoted, so it pastes back as the same command 
 | `--theme` | `-T` | `vscode-dark` | Color theme (`burp` is refused) |
 | `--title` | `-t` | `Terminal` | Title shown in the window bar |
 | `--chrome` | | `window` | Window style: `window` (title bar, like a terminal) or `editor` |
-| `--shadow` | | false | Drop shadow under the window |
+| `--shadow` | | true | Drop shadow under the window; `--no-shadow` leaves it out |
 | `--dry-run` | | | Run the command and validate without writing the PNG |
 | `--json` | | | Machine-readable report on stdout |
 | `--toon` | | | Same document in TOON — typically 25-40% fewer tokens than `--json` |
@@ -338,11 +368,53 @@ taker exec --timeout 5 -o port-open.png -- nc -nv 10.0.0.9 443
 taker term ./loot/nmap-scan.txt -m "open" -o ports.png
 ```
 
+### Trace a Python call
+
+```
+taker trace <file.py> --call '<call>' [flags]
+```
+
+`taker trace` runs a Python call under a tracer and writes the code step of a flow from what happened: the lines the call ran, in order (into a function it calls and back), each with the values it found new or changed, as a debugger's watch would show on arriving there. The values are read from the run, not typed.
+
+```bash
+taker trace cards.py --call 'get_cards(" 42 ")' -o step.json
+```
+
+The document holds `step` (a `snap` step: `file`, `lines`, and one silent beat per stop with its `line` and `vars`), the call's `result` and the number of `stops`. Give each beat its `text`, paste `step` into a flow's `steps`, and the trace plays with the Variables panel. What the traced code prints is not in the document.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--call` | | The call, as Python, evaluated in the file's namespace (required) |
+| `--max` | `30` | Most stops recorded (1 to 200); a loop is cut there, with a warning |
+| `--timeout` | `20` | Seconds before the run is killed |
+| `--python` | `python3` | The interpreter |
+| `-o` | `-` | Where to write the JSON; `-` is stdout |
+
+Like `taker exec`, it runs what you name, once, on your machine: trace code you trust. A flow spec still runs nothing, and once the values are in a spec they are text you can edit, so the flow's report marks them `vars_asserted` like any other. Other languages: write the stops by hand (`line`, `vars`).
+
+### Browser frame
+
+```
+taker frame <screenshot.png> --url <address> [flags]
+```
+
+A screenshot of a page says little without its address. `taker frame` sets a PNG in a browser window with the address in its bar (the host strong, the scheme and the path muted; a long one is cut to fit). The PNG's pixels are copied as they are. The address is your statement of where the page was: taker does not read it from the image, and the report says so. A taker PNG's redaction count carries over to the frame; another PNG gets a warning that taker did not check it.
+
+| Flag | Description |
+|------|-------------|
+| `--url` | The address the bar shows (required; no spaces or control characters) |
+| `-T` / `--theme` | Theme of the window (default: `vscode-dark`) |
+| `-o` | Output PNG path (default: `output.png`); never the input (exit 2) |
+| `--dry-run` | Validate and report without writing the PNG |
+| `--json` / `--toon` | Machine-readable report |
+
+In a flow, an `image` step takes `url` for the same frame.
+
 ### Flow (animated evidence)
 
 ```
-taker flow --spec <flow.json> [flags] -o <file.gif|file.webm>
-taker flow <step.png> <step.png> [<step.png>...] [--say TEXT ...] [flags] -o <file.gif|file.webm>
+taker flow --spec <flow.json> [flags] -o <file.gif|file.webm|file.mp4>
+taker flow <step.png> <step.png> [<step.png>...] [--say TEXT ...] [flags] -o <file.gif|file.webm|file.mp4>
 ```
 
 A finding often takes more than one picture: the request that sends the stolen token, the response that hands back an admin scope, the command that proves the access. `taker flow` turns them into one animated GIF (or a WebM, for upload forms that refuse GIF) that walks through them in order and says, under each step, what the viewer is looking at. The request is written out, its `Send` button is pressed, a curved arrow carries it into the response body while the chip counts the milliseconds up to `200 OK · 143 ms`, the response streams in, the marks pop with lettered badges, and a command is typed before its output appears. A beat of narration can point at a mark: a callout bubble beside it, the rest of the evidence dimmed, or a zoom on it. An intro card can open the flow and an outro card recap each stage's impact under a verdict. With a verdict, the last beat that points at the evidence is the climax: at its peak the band's last circle and the progress bar turn red, and stay red while the view eases back to the whole exchange before the outro. The verdict is never drawn over the evidence: it comes in on the outro card, in a red block, once the recap's rows are in. The band at the top names the steps and says how many regions are redacted; a sent request can take two of its circles, one for the request and one for the response.
@@ -387,7 +459,8 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
 | `outro` | | `true` or `{"verdict": "..."}`: a card after the last step, one row per stage with its `impact` line, and the verdict in a red block under them |
 | `provenance` | `true` | The outro card's muted footnote `Generated with taker <version> · <UTC>`, at the left of the stamp strip (`Generado con taker` in Spanish), the same version and time the file's metadata records; `false` leaves it out. The GIF comment, the WebM tags and each key frame's PNG text keep the version, the UTC time and the sha256 of every input either way |
-| `captured_at` | none | When the exchange was captured, in RFC 3339 UTC (`2026-11-27T14:03:00Z`). Every frame and key frame carries a small muted stamp at its foot, `Replay of a captured exchange` (`Recreación de un intercambio capturado` in Spanish); with `captured_at` it ends ` · captured 2026-11-27 14:03 UTC` (` · captura ...`), and the outro's footnote ends the same way |
+| `stamp` | `capture` | The small muted line at the foot of every frame, card and key frame. `capture`: `Replay of a captured exchange` when every step is HTTP, `Replay of captured evidence` when a step is code, a terminal or an image (`Recreación de ...` in Spanish). `demo`: `Demo with made-up data` (`Demostración con datos inventados`), for training material; refused together with `captured_at` |
+| `captured_at` | none | When the exchange was captured, in RFC 3339 UTC (`2026-11-27T14:03:00Z`). With it the stamp ends ` · captured 2026-11-27 14:03 UTC` (` · captura ...`), and the outro's footnote ends the same way |
 | `target_s` | | Seconds one pass should stay under (1 to 600): taker warns when the video runs longer. It warns past 45 s either way |
 
 Every step takes these keys:
@@ -409,11 +482,11 @@ And the keys of their own command:
 | Kind | Keys | Same as |
 |------|------|---------|
 | `http` | `request`, `response` or `file` (a combined capture), or `har` (a HAR export) with `entry` (its index, from 0) or `match` (`{"method": "GET", "url": "<substring>"}`, exactly one entry; a selector that finds none or several lists the entries); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; it must be the measured value, such as the time the proxy recorded for the exchange, never a guess; left out, the chip shows only the status and the sending chip no count; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
-| `term` | `file` (a saved transcript), `title`, `chrome`, `shadow`, `wrap_width` | `taker term` |
-| `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line`; `taint` (values a trace's `vars` draw in the marks' red, see [Code trace](#code-trace)) | `taker <file> -n -c -H --lang ...` |
-| `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
+| `term` | `file` (a saved transcript), `title`, `chrome`, `shadow`, `wrap_width`; `taint` and `watch` for its trace stops | `taker term` |
+| `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line`; `taint` (values a trace's `vars` draw in the marks' red) `watch` (`panel` or `inline`) and `morph`, see [Code trace](#code-trace) | `taker <file> -n -c -H --lang ...` |
+| `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first. `url` sets it in a browser window with that address in its bar, for a screenshot of a page: the PNG's pixels are not touched, the address is your statement of where the page was (the report gives it as the step's `url`), and one that holds a redacted value is refused | — |
 
-A step's settled frame is the PNG its own command writes with the same keys, before GIF quantization; the tests compare them pixel for pixel. Three differences: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed; and every step sits on the background as a card with a soft shadow. A step shorter than the tallest is grown to its height by repeating a row of its own bottom padding, so the panes end at the same place in every step and nothing jumps between them. A code or terminal window is a card already; an HTTP step's panes, which have no window, are inset 24 px with their corners rounded. The card's corners and shadow are chrome over the render, as the badges are. In a Spanish flow (`"lang": "es"`) an HTTP pane's chrome is in Spanish too: `Petición`/`Respuesta`, and the tabs `Legible`, `Crudo`, `Hex`, `Vista`; the `taker http` PNG stays in Burp's English.
+A step's settled frame is the PNG its own command writes with the same keys (`taker http --flat` for an HTTP step), before GIF quantization; the tests compare them pixel for pixel. Three differences: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed; and every step sits on the background as a card with a soft shadow. A step a little shorter than the tallest (up to 40% of its own height) is grown to its height by repeating a row of its own bottom padding, so the panes end at the same place and nothing jumps between them; a much shorter one keeps its height and sits a little above the middle of the area. The canvas is as large as the largest step, so a step much smaller than it (a short terminal, a small exchange) is framed closer while it plays, up to 1.5x: the camera moves in on it, the step is scaled and never rendered again, and its key frame is still the render at its own size. A code or terminal window is a card already; an HTTP step's panes, which have no window, are inset 24 px with their corners rounded. The card's corners and shadow are chrome over the render, as the badges are. In a Spanish flow (`"lang": "es"`) an HTTP pane's chrome is in Spanish too: `Petición`/`Respuesta`, and the tabs `Legible`, `Crudo`, `Hex`, `Vista`; the `taker http` PNG stays in Burp's English.
 
 #### Moments and beats
 
@@ -440,14 +513,22 @@ A beat object can also point at the evidence. Marks are lettered A, B, C, ... ac
 | `focus` | `false` | Dim everything but the pinned mark (or all the marks) and the lines it sits on while the beat plays: halfway toward black on a dark theme, toward the background on a light one, so the request line and host still read. A pin, a callout or a zoom dims the same way |
 | `zoom` | `false` | Ease in on the pinned mark (or all the marks), up to 1.6×, and back out before the beat ends. The scale moves at an even pace for the eye (log-scale) about a fixed point, so the mark does not drift, and a sliver of the neighbouring pane is cut from the view |
 
-| `line` | | `snap` only: a trace stop on that source line (see [Code trace](#code-trace)). `text` may then be left out or empty: a silent step |
-| `vars` | | With `line`: the values at the stop, a list of `"name = value"` strings |
+| `line` | | A trace stop on that line (see [Code trace](#code-trace)): a `snap`'s source line, a `term`'s transcript line, or an `http` pane's line. `text` may then be left out or empty: a silent step |
+| `pane` | | `http`, with `line`: `request` or `response`, the pane the line is numbered in; required when the step shows both |
+| `speak` | | What `--voice` says for the beat instead of its text: an identifier or a symbol spelled the way it should sound. Scrubbed like the text |
+| `vars` | | With `line`: the values at the stop, a list of `"name = value"` strings, shown in the watch panel beside the step |
 
 A pin past the step's marks, a letter of another step's mark, a pin on a step whose highlights are only whole lines, or a callout on a step without marks, is refused with the beat's path.
 
 A plain string beat starts at the next moment that opens a part of the step and has no beat yet: the request, the response, the first command, the reveal. Beats left over follow, each with a still pause of its own, before the step settles. A beat with `at` starts at that moment; one beat per moment, and a moment the step does not have is refused with the list of the ones it has. A beat stays up as long as it takes to type and read: when it needs longer than its moments last, the step waits; a beat about the request keeps the request on screen, marks up, until it is read, and only then is the request sent.
 
 #### Code trace
+
+![A code trace: the pointer walks the handler, the Variables panel shows each value, then the exchange and the server's log are walked line by line](assets/example-trace.gif)
+
+```sh
+taker flow --spec trace.json --scale 0.5 -o example-trace.gif
+```
 
 A `snap` step can walk the code like a debugger paused on each line. A beat with `line` is a trace stop: a yellow pointer moves to that line in the margin, the line is lit behind its text (only where the code draws nothing, so no glyph is tinted), and each line passed keeps a small dot, so the path reads at a glance. The narration chip names the line (`Paso 1 · Código · L16`) and the description starts the beat with it (`Línea 16: ...`).
 
@@ -464,9 +545,12 @@ A `snap` step can walk the code like a debugger paused on each line. A beat with
 ```
 
 - **Order and timing.** Stops play after the code is revealed, in the order written; `at` is refused on them. The pointer travels 170 ms plus 14 ms per row (at most 380 ms), rests 120 ms, and only then does the text start. A silent stop (`{"line": 5}`) holds at least 650 ms. The trace fades out before the step settles, so its key frame is the clean evidence.
-- **Values.** `vars` show in a pill after the line's last character, in the narration's sans: a value new or changed since the last stop is bright, an unchanged one muted, and the `taint` strings in the marks' red. The last 3 stops' pills stay, faded. A long line puts its pill in the free row above or below it; a pill too wide for any room is shortened in the middle, always keeping the taint in view (`SELECT bi… = 'x'OR'1'='1' AN… NOT NULL`). With no free room at all, the stop plays without values and taker warns.
+- **Values.** `vars` show in a **Variables panel** beside the code, like a debugger's: every value the trace has shown so far, whole (wrapped over up to 4 lines), in the order they first came. The values the current stop set or changed are bright with a yellow bar, the rest muted, and the `taint` strings are in the marks' red. The panel's head names the line (`L16`). While the camera zooms, the panel stays at the right of the view and the code is framed in the room left of it. The canvas is widened when the panel needs it.
+- **Inline values.** `"watch": "inline"` on the step puts each stop's values in a pill after its line instead: the last 3 stops' pills stay, faded; a long line puts its pill in the free row above or below it; a pill too wide for any room is shortened in the middle, always keeping the taint (or its start) in view (`SELECT bi… = 'x'OR'1'='1' AN… NOT NULL`). With no free room at all, the stop plays without values and taker warns.
+- **Terminals and exchanges.** A `term` or `http` step takes stops too, to walk an output or a response line by line: `{"text": "The server sets no cookie flags.", "line": 4, "pane": "response"}`. Lines are numbered as the pane shows them (the transcript's lines for a terminal). The stops play once the step is all shown, after its other beats. Where there is no room beside the pane for the pointer, a yellow bar at the start of the lit line stands for it, and the chip names the pane when it is not the stage's (`Step 3 · Response · Request L3`). They take `vars` too: the panel is then headed `Values` (`Valores`) and names the pane (`Response L6`), a place for what the line does not say by itself, such as a parameter decoded (`customerId (decoded) = x'OR'1'='1`).
+- **Two versions of the code.** `"morph": true` on a `snap` step walks in from the `snap` step before it by moving the lines the two share: the ones that went fade out, the new ones fade in, and the step opens with its lines in place. Use it for the code before and after a fix. It plays in the fade between the two steps (not with `transition` `slide` or `none`); every row is a row of one of the two renders, moved or blended, never redrawn.
 - **With other keys.** `focus` dims all but the line; `zoom` eases in once for a run of zooming stops, pans from line to line (it keeps the view while the line stays inside it), and eases out once; `pin` must name a mark on the stop's line.
-- **Example.** [`assets/trace.json`](assets/trace.json) walks a synthetic handler ([`assets/cards.mjs`](assets/cards.mjs)) from the request to the query, with values, a silent stop and a zoom.
+- **Example.** [`assets/trace.json`](assets/trace.json) is a whole made-up finding (`"stamp": "demo"`): it walks a synthetic handler ([`assets/cards.mjs`](assets/cards.mjs)) from the request to the query with the Variables panel, a silent stop and a zoom, then the exchange with stops on the response's lines, then the server's log in a terminal with a stop on the line that matters. `taker flow --spec assets/trace.json -o trace.mp4 --storyboard trace.png --subtitles trace.vtt` writes the video, its one-sheet summary and its captions.
 - **Checks.** `line` must be a line the snap shows (else: `line 8 is not in the snap, which shows lines 1-4; widen "lines" or "context"`). Values are narration: scrubbed like it (a redacted value is its box, `<redacted S1>` in the report), checked with the beats for a secret split across them, and a name that holds a redacted value is refused. The report gives each stop's `line`, its `vars` and `vars_asserted: true`: the values are the author's statement, not read from a running program.
 
 #### How each kind plays
@@ -501,12 +585,17 @@ A GIF frame holds at most 256 colours, so each frame gets its own palette, built
 | `--example-spec` | | | Print a complete example spec and exit |
 | `--spec-help` | | | Print every key a spec takes (top level and per kind), with types and defaults, and exit |
 | `--say` | | | PNG mode: narration of the next image, in order. More than images, or an empty one, is refused (exit 2) |
+| `--scale` | | `1` | Size of the frames written, `0.25` to `1`: `0.5` writes the flow half as wide and tall, a lighter file for a README or a chat. Frames are resampled, never drawn again. Key frames and the storyboard stay at full size |
 | `--speed` | | `1` | Playback speed of a narrated flow (0.25 to 4). Overrides the spec's `speed` |
 | `--title` | | | Title at the left of the band of a narrated flow. Overrides the spec's `title`, and is refused the same way when a needle matches it |
 | `--step` | `-s` | `Step N` | PNG mode: label of the next step, in order; a comma is part of it. More labels than images, or an empty label, is refused (exit 2) |
-| `--output` | `-o` | `output.gif`; with `--spec`, `<spec>.webm` | Output path, ending in `.gif`, or `.webm` for a VP9 video (needs `ffmpeg` on `PATH`; exit 1 without it, with the install command and the `.gif` alternative). It must not name one of the inputs (exit 2). A WebM or `--keyframes` plays PNG mode through the narrated player. With `--spec` and no `-o`, the output is the spec's name with `.webm`, next to the spec (`flow.webm` for a spec on stdin); without `ffmpeg` it is the `.gif`, with a note that an evidence slot takes WebM |
+| `--output` | `-o` | `output.gif`; with `--spec`, `<spec>.webm` | Output path, ending in `.gif`, `.webm` for a VP9 video, or `.mp4` for H.264 (yuv420p, faststart: the format a README, a chat or a slide deck plays; an evidence slot takes WebM). A video needs `ffmpeg` on `PATH` (exit 1 without it, with the install command and the `.gif` alternative). It must not name one of the inputs (exit 2). A WebM or `--keyframes` plays PNG mode through the narrated player. With `--spec` and no `-o`, the output is the spec's name with `.webm`, next to the spec (`flow.webm` for a spec on stdin); without `ffmpeg` it is the `.gif`, with a note that an evidence slot takes WebM |
 | `--fps` | | `30` | WebM: frames per second, 10 to 60 |
 | `--webm-lossless` | | | WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it. Without it: yuv420p at constant quality (CRF 20), which every browser plays |
+| `--storyboard` | | | Also write every stage's key frame, and the intro and outro cards, on one sheet (`FILE.png`): the whole flow in one image, for a README or a written report. Frames are scaled down, never redrawn. The report names it under `storyboard` |
+| `--voice` | | | Read the narration aloud into a `.webm` or `.mp4`: `auto` picks one of the machine's voices for the flow's language, or name one. The speech is made on the machine (`say` on macOS, `espeak-ng` elsewhere; exit 1 with the install hint when there is none), so nothing leaves it. The words are the report's narration, already scrubbed: a redacted value is said as "redacted". Each beat is held until its line is said, so a voiced flow runs longer than a silent one. A beat's `speak` gives the words to say when the written ones read badly aloud (`"speak": "customer id"` for `customerId`). The report names the engine, the voice and the clip count under `voice` |
+| `--html` | | | Also write the flow as one page (`FILE.html`) that plays offline: the video, its captions and a button per chapter, all inside the file, nothing loaded from anywhere. Needs a `.webm` or `.mp4` output. The report names it under `html` |
+| `--subtitles` | | | With `--spec`: also write the narration as a caption track, one cue per beat with words, timed as it plays: `FILE.vtt` (WebVTT) or `FILE.srt`. The words are the report's, already scrubbed. The report names it under `subtitles` (`path`, `cues`) |
 | `--keyframes` | | | A directory: one PNG per stage of the band, named after it (`paso1-peticion.png`, `paso2-respuesta.png` in Spanish, `step1-request.png` in English), plus `intro.png` and `outro.png`. Each is a frame of the video itself, at its size: the stage's last settled frame (the evidence in full with no zoom, dimming or bubble, its last beat typed in the card), so a split step's request is kept as it was before it was sent; `beats` still lists every beat of the stage. Each has a taker PNG's metadata and a `taker:keyframe` entry (`step=1 stage=2 beats=2 at_ms=6880`, `card=intro at_ms=0`) |
 | `--transition` | | `fade` | `fade` (280ms crossfade), `slide` (440ms; the next step pushes in from the right) or `none` (a cut). The band animates with the content |
 | `--hold` | | 2.5 | PNG mode: seconds each step stays on screen. With `--spec`: seconds a step stays settled after its animation and narration (default 0.5; the last step 2.5). 0.2 to 60 |
@@ -533,7 +622,7 @@ A structured body keeps the role colours Burp gives it: a json key comes out gol
 
 Reading the palette from the source rather than from screenshot pixels is not pedantry: sampling anti-aliased text returns blends, and one earlier version of this palette carried a rule about "hex-looking" cookie values that came from reading a colour off the wrong row. Burp has a single `cookieValue` colour and it paints every cookie value with it.
 
-Four things are deliberately **not** reproduced, because they are state rather than style:
+Six things are deliberately **not** reproduced, because they are state or controls rather than evidence:
 
 | Not drawn | Why |
 |---|---|
@@ -541,8 +630,24 @@ Four things are deliberately **not** reproduced, because they are state rather t
 | The scrollbar track | Same reason: it reports a scroll offset that does not exist. |
 | Non-printing-character dots | They encode invisible characters the analyst never chose to show. |
 | The pane drag handle | Interactive chrome; it invites a click that cannot happen. |
+| The view tabs (`Pretty`, `Raw`, `Hex`) | They say nothing about the evidence, and a reader takes them for controls. The title carries a badge with the method or the status instead. |
+| Burp's dense rows and flush pane | Rows have room to breathe and the pair sits in a window with a shadow, like the code and terminal shots: the palette is Burp's, the page layout is a report's. |
 
 Burp's panels are split evenly between request and response. `taker` sizes each pane to its content instead, because the empty half of an even split is not evidence — and an even split costs enough width that the default wrap drops from 90 to about 66 columns, wrapping long cookies and bodies further.
+
+## How it compares
+
+taker is for one job: evidence that explains itself. Other tools are better at theirs; this is where each stands, from their own READMEs (November 2026).
+
+| Tool | What it makes | It has, and taker does not | taker has, and it does not |
+|------|---------------|----------------------------|-----------------------------|
+| [VHS](https://github.com/charmbracelet/vhs) | Terminal GIF, MP4, WebM from a `.tape` script | Drives a real terminal: keys, TUIs, waiting on output, recording a live session into a tape | Code and HTTP steps, marks, narration, captions, chapters, redaction, a report with hashes |
+| [webreel](https://github.com/chintan-projects/webreel) | Narrated demos of a browser, a terminal or an app | Drives a real browser (clicks, drags), several cloud and local voices, LLM script writing | Renders from files with no browser; code traced line by line; every frame cut from the same renders as the stills |
+| [visual-trace](https://github.com/tlyleung/visual-trace), [vardbg](https://github.com/CCExtractor/vardbg) | A Python function's run as a video | Draws lists and dicts as cells; animates each read and write | `taker trace` reads a Python call's real lines and values too; other languages by hand; HTTP and terminal beside the code |
+| [traceplay](https://github.com/feresbr1/traceplay) | An interactive step-through of an algorithm | A player you scrub step by step; arrays, graphs and trees drawn | Video and still outputs for a report; real captured exchanges |
+| [mellow-lines](https://github.com/kostyniuk/mellow-lines) | Code morphing between versions | Token-level transitions (taker's `morph` moves whole lines between two versions, not tokens) | Everything above |
+
+What taker does not do, on purpose: it never runs a command or opens a page from a spec (`taker exec` runs one command you type, outside a flow), so a flow is a replay of what you captured, not a new action against a system.
 
 ## Themes
 

@@ -1,0 +1,4 @@
+$ grep 5d0c1f7e /var/log/cards/app.log
+14:03:12 5d0c1f7e handler customerId received
+14:03:12 5d0c1f7e queryString =>  SELECT bin, last4, expiration_month FROM cards WHERE customer_id = 'x'OR'1'='1' AND bin IS NOT NULL
+14:03:12 5d0c1f7e query returned 4812 rows

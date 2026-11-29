@@ -50,7 +50,7 @@ type SnapCmd struct {
 	Title      string   `short:"t" help:"Title shown in the tab bar (defaults to file basename)."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme. Use --list-themes to see options."`
 	Chrome     string   `name:"chrome" default:"editor" help:"Window style: 'editor' (bare pane) or 'window' (title bar with traffic lights)."`
-	Shadow     bool     `name:"shadow" help:"Lift the window off the canvas with a drop shadow."`
+	Shadow     bool     `name:"shadow" default:"true" negatable:"" help:"Lift the window off the canvas with a drop shadow (default; --no-shadow for a flat window)."`
 	RepoDir    string   `name:"repo-dir" help:"Repository directory for --git (default: current directory)."`
 	DryRun     bool     `name:"dry-run" help:"Validate and report without writing the PNG."`
 	ListThemes bool     `name:"list-themes" help:"Print available themes and exit."`
@@ -77,6 +77,7 @@ type HTTPCmd struct {
 	ResLines   string   `name:"ns" help:"Lines to include from the response, e.g. '1-30'."`
 	Context    int      `short:"c" default:"0" help:"Include N context lines around each highlighted line; applies per panel."`
 	WrapWidth  int      `name:"wrap-width" default:"0" help:"Columns per panel (default: 90, minimum 20)."`
+	Flat       bool     `name:"flat" help:"The bare panes, as a flow shows them: no window frame or shadow, no method and status badges."`
 	Output     string   `short:"o" default:"output.png" help:"Output PNG file path."`
 	DryRun     bool     `name:"dry-run" help:"Validate and report without writing the PNG."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
@@ -102,7 +103,7 @@ type ExecCmd struct {
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme. Use --list-themes to see options."`
 	Title      string   `short:"t" default:"Terminal" help:"Title shown in the window bar."`
 	Chrome     string   `name:"chrome" default:"window" help:"Window style: 'window' (default, like a terminal) or 'editor'."`
-	Shadow     bool     `name:"shadow" help:"Lift the window off the canvas with a drop shadow."`
+	Shadow     bool     `name:"shadow" default:"true" negatable:"" help:"Lift the window off the canvas with a drop shadow (default; --no-shadow for a flat window)."`
 	DryRun     bool     `name:"dry-run" help:"Run the command and validate without writing the PNG."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
 	TOON       bool     `name:"toon" help:"Write the report as TOON — same document, typically 25-40% fewer tokens than --json."`
@@ -124,19 +125,21 @@ type TermCmd struct {
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme. Use --list-themes to see options."`
 	Title      string   `short:"t" default:"Terminal" help:"Title shown in the window bar."`
 	Chrome     string   `name:"chrome" default:"window" help:"Window style: 'window' (default) or 'editor'."`
-	Shadow     bool     `name:"shadow" help:"Lift the window off the canvas with a drop shadow."`
+	Shadow     bool     `name:"shadow" default:"true" negatable:"" help:"Lift the window off the canvas with a drop shadow (default; --no-shadow for a flat window)."`
 	DryRun     bool     `name:"dry-run" help:"Validate and report without writing the PNG."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
 	TOON       bool     `name:"toon" help:"Write the report as TOON — same document, typically 25-40% fewer tokens than --json."`
 }
 
 var cli struct {
-	Snap    SnapCmd `cmd:"" default:"withargs" help:"Render a code file as a PNG screenshot."`
-	HTTP    HTTPCmd `cmd:"http" help:"Render HTTP request/response evidence."`
-	Exec    ExecCmd `cmd:"exec" help:"Run a command and render its terminal output as evidence. Example: taker exec -o out.png -- id"`
-	Term    TermCmd `cmd:"term" help:"Render a saved terminal transcript as evidence."`
-	Flow    FlowCmd `cmd:"flow" help:"Play a narrated walk-through of the evidence from a JSON spec: taker flow --spec poc.json writes poc.webm next to it (taker flow --example-spec > poc.json to start). Without --spec, stitch rendered taker PNGs into a GIF: taker flow req.png res.png -s Request -s Response -o poc.gif"`
-	Version bool    `short:"v" name:"version" help:"Print version and exit."`
+	Snap    SnapCmd  `cmd:"" default:"withargs" help:"Render a code file as a PNG screenshot."`
+	HTTP    HTTPCmd  `cmd:"http" help:"Render HTTP request/response evidence."`
+	Exec    ExecCmd  `cmd:"exec" help:"Run a command and render its terminal output as evidence. Example: taker exec -o out.png -- id"`
+	Term    TermCmd  `cmd:"term" help:"Render a saved terminal transcript as evidence."`
+	Frame   FrameCmd `cmd:"frame" help:"Set a screenshot (a PNG) in a browser window with its address in the bar. Example: taker frame page.png --url https://app.example.com/admin -o framed.png"`
+	Trace   TraceCmd `cmd:"trace" help:"Run a Python call under a tracer and write a flow's code step from it: the lines it ran and the values each left. Example: taker trace app.py --call 'get_cards(\"42\")' -o step.json"`
+	Flow    FlowCmd  `cmd:"flow" help:"Play a narrated walk-through of the evidence from a JSON spec: taker flow --spec poc.json writes poc.webm next to it (taker flow --example-spec > poc.json to start). Without --spec, stitch rendered taker PNGs into a GIF: taker flow req.png res.png -s Request -s Response -o poc.gif"`
+	Version bool     `short:"v" name:"version" help:"Print version and exit."`
 }
 
 // version is set by GoReleaser via -ldflags "-X main.version=..."; init
@@ -278,6 +281,10 @@ func main() {
 		mode, jsonOut, toonOut = "exec", cli.Exec.JSON, cli.Exec.TOON
 	case strings.HasPrefix(sel, "term"):
 		mode, jsonOut, toonOut = "term", cli.Term.JSON, cli.Term.TOON
+	case strings.HasPrefix(sel, "trace"):
+		mode, jsonOut, toonOut = "trace", cli.Trace.JSON, cli.Trace.TOON
+	case strings.HasPrefix(sel, "frame"):
+		mode, jsonOut, toonOut = "frame", cli.Frame.JSON, cli.Frame.TOON
 	case strings.HasPrefix(sel, "flow"):
 		mode, jsonOut, toonOut = "flow", cli.Flow.JSON, cli.Flow.TOON
 	}
@@ -297,9 +304,9 @@ func main() {
 		redactLits, redactRes = cli.Exec.Redact, cli.Exec.RedactRe
 	case "term":
 		redactLits, redactRes = cli.Term.Redact, cli.Term.RedactRe
-	case "flow":
+	case "flow", "frame", "trace":
 		// Nothing to redact: the steps were redacted when they were rendered,
-		// and a flow never re-renders them.
+		// and a flow never re-renders them; a frame copies its PNG as it is.
 	default:
 		redactLits, redactRes = cli.Snap.Redact, cli.Snap.RedactRe
 	}
@@ -326,6 +333,10 @@ func main() {
 		code = runExec(&cli.Exec, rep)
 	case strings.HasPrefix(sel, "term"):
 		code = runTerm(&cli.Term, rep)
+	case strings.HasPrefix(sel, "trace"):
+		code = runTrace(&cli.Trace, rep)
+	case strings.HasPrefix(sel, "frame"):
+		code = runFrame(&cli.Frame, rep)
 	case strings.HasPrefix(sel, "flow"):
 		code = runFlow(&cli.Flow, rep)
 	default:
@@ -992,6 +1003,8 @@ func buildHTTP(cmd *HTTPCmd, rep *reporter, argv []string) (*httpBuild, int) {
 		return nil, code
 	}
 	hcfg := &render.HTTPConfig{
+		Frame:         !cmd.Flat,
+		Badges:        !cmd.Flat,
 		Request:       string(reqSrc),
 		Response:      string(resSrc),
 		RequestHL:     reqHL,

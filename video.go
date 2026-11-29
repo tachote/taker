@@ -35,10 +35,31 @@ var errNoFFmpeg = errors.New("ffmpeg not found")
 // isWebM reports whether path asks for a WebM.
 func isWebM(path string) bool { return strings.EqualFold(filepath.Ext(path), ".webm") }
 
+// isMP4 reports whether path asks for an MP4 (H.264): the format a README,
+// a chat or a slide deck plays everywhere. An evidence slot takes WebM.
+func isMP4(path string) bool { return strings.EqualFold(filepath.Ext(path), ".mp4") }
+
+// isVideo reports whether path asks for a video, which ffmpeg encodes.
+func isVideo(path string) bool { return isWebM(path) || isMP4(path) }
+
+// videoKind is how messages name path's format.
+func videoKind(path string) string {
+	switch {
+	case isMP4(path):
+		return "MP4"
+	case isWebM(path):
+		return "WebM"
+	}
+	return "GIF"
+}
+
 // ffmpegArgs is the encoder's command line: raw RGBA on stdin, VP9 out.
 // Text is what the viewer reads, so the quality is set for crisp glyph
 // edges rather than a small file: constant quality, no bitrate cap.
-func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out string) []string {
+func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out string, scale float64) []string {
+	if isMP4(out) {
+		return mp4Args(w, h, fps, meta, out, scale)
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostats",
 		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
@@ -47,7 +68,7 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 		// RGB to BT.709 with accurate rounding and full chroma
 		// interpolation, tagged as such, so browsers convert it back to the
 		// colours taker drew.
-		"-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-vf", shrinkFilter(w, h, scale) + "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
 		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
 		"-g", strconv.Itoa(max(1, int(2*fps))), "-row-mt", "1", "-tile-columns", "2",
 		"-deadline", "good", "-cpu-used", "4",
@@ -61,6 +82,44 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 		args = append(args, "-metadata", kv[0]+"="+kv[1])
 	}
 	return append(args, "-f", "webm", "-y", out)
+}
+
+// mp4Args is the encoder's command line for an MP4: H.264 in yuv420p, the
+// one profile every player, browser and chat preview decodes. H.264 takes
+// even sizes only, so an odd canvas gets one more row or column of its own
+// edge. faststart puts the index first: the file plays while it loads.
+func mp4Args(w, h int, fps float64, meta [][2]string, out string, scale float64) []string {
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostats",
+		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
+		"-framerate", strconv.FormatFloat(fps, 'f', -1, 64), "-i", "pipe:0",
+		"-an", "-c:v", "libx264",
+		"-vf", shrinkFilter(w, h, scale) + "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+		"-pix_fmt", "yuv420p", "-profile:v", "high", "-preset", "medium", "-tune", "animation", "-crf", "18",
+		"-g", strconv.Itoa(max(1, int(2*fps))), "-movflags", "+faststart",
+	}
+	for _, kv := range meta {
+		args = append(args, "-metadata", kv[0]+"="+kv[1])
+	}
+	return append(args, "-f", "mp4", "-y", out)
+}
+
+// videoSize is the size a w x h video is written at for scale: scaled,
+// then even, as yuv420p needs.
+func videoSize(w, h int, scale float64) (int, int) {
+	sw, sh := render.ScaledSize(w, h, scale)
+	return sw + sw%2, sh + sh%2
+}
+
+// shrinkFilter is the ffmpeg filter (with its comma) that scales a w x h
+// video down for scale, "" when it is written as rendered.
+func shrinkFilter(w, h int, scale float64) string {
+	sw, sh := videoSize(w, h, scale)
+	if sw >= w && sh >= h {
+		return ""
+	}
+	return "scale=" + strconv.Itoa(sw) + ":" + strconv.Itoa(sh) + ":flags=lanczos,"
 }
 
 // webmMeta is the provenance a WebM carries: a title and a comment that
@@ -83,19 +142,23 @@ func webmMeta(title string, prov [][2]string) [][2]string {
 // temporary file. With dry, nothing runs: the frames are counted only.
 func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, dry bool, meta [][2]string) (*render.StoryVideo, error) {
 	if dry {
-		return render.RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
+		v, err := render.RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
+		if v != nil {
+			v.Width, v.Height = videoSize(v.Width, v.Height, cfg.Scale)
+		}
+		return v, err
 	}
 	bin, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return nil, errNoFFmpeg
 	}
 	var v *render.StoryVideo
-	err = writeOutputFile(path, ".webm", rep, func(tmp string) error {
+	err = writeOutputFile(path, strings.ToLower(filepath.Ext(path)), rep, func(tmp string) error {
 		var cmd *exec.Cmd
 		var stdin io.WriteCloser
 		var stderr bytes.Buffer
 		v, err = render.RenderStoryVideo(cfg, func(w, h int, fps float64) (io.Writer, error) {
-			cmd = exec.Command(bin, ffmpegArgs(w, h, fps, lossless, meta, tmp)...)
+			cmd = exec.Command(bin, ffmpegArgs(w, h, fps, lossless, meta, tmp, cfg.Scale)...)
 			cmd.Stdout = io.Discard
 			cmd.Stderr = &stderr
 			in, err := cmd.StdinPipe()
@@ -125,6 +188,9 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 		}
 		return err
 	})
+	if v != nil {
+		v.Width, v.Height = videoSize(v.Width, v.Height, cfg.Scale)
+	}
 	return v, err
 }
 
@@ -293,6 +359,34 @@ func sentence(s string) string {
 
 // writeKeyframes writes one PNG per stage, and per card, into dir, each
 // with the metadata a taker PNG carries, and reports their paths.
+// writeStoryboard writes the flow's key frames on one sheet. The sheet
+// shows what the frames show, so it carries the flow's redaction count.
+func writeStoryboard(path string, rep *reporter, o *flowOpts, keys []render.Keyframe, dry bool) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	rep.rep.Storyboard = abs
+	if dry {
+		return nil
+	}
+	theme := o.theme
+	if theme == nil {
+		theme = render.DefaultTheme
+	}
+	img := render.Storyboard(keys, theme.UI.ChromeBg, theme.UI.TabBorder)
+	if img == nil {
+		return fmt.Errorf("--storyboard: the flow has no key frames")
+	}
+	meta := [][2]string{
+		{"taker:version", version},
+		{"taker:generated", rep.rep.Generated},
+		{"taker:mode", "flow-storyboard"},
+		{"taker:redactions", strconv.Itoa(rep.rep.Redactions)},
+	}
+	return writeOutput(path, ".png", rep, func() ([]byte, error) { return pngWithMeta(img, meta) })
+}
+
 func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []FlowStep, dry bool) ([]KeyframeReport, error) {
 	if !dry {
 		if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {

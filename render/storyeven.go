@@ -12,7 +12,8 @@ import (
 // nothing jumps when the story moves on. The row repeated is one that
 // already repeats below every row, mark and box of the evidence, the same
 // in all three renders, so no pixel is made up. A step with no such row
-// is left as it is.
+// is left as it is, and so is a window (a term or snap step with its
+// chrome), whose only such row is the canvas around it.
 func EvenHeights(steps []StoryStep) {
 	// A card's render sits inside its margin, as LayoutStory counts it.
 	tall := func(s *StoryStep) int {
@@ -33,7 +34,10 @@ func EvenHeights(steps []StoryStep) {
 			continue
 		}
 		d := h - tall(s)
-		if d <= 0 {
+		if d <= 0 || d > tall(s)*evenMaxGrow/100 {
+			// As tall already, or so much shorter that growing it would
+			// leave a pane mostly empty: it keeps its height and the
+			// story sets it in the middle of the area.
 			continue
 		}
 		imgs := []*image.NRGBA{s.Final}
@@ -47,7 +51,10 @@ func EvenHeights(steps []StoryStep) {
 			}
 		}
 		y := padRow(s.Geo, imgs)
-		if y < 0 {
+		if y < 0 || (!s.Card && flatRow(s.Final, y) && !inPanel(s.Geo, y)) {
+			// No row to repeat, or only the canvas under a window: a
+			// window is not stretched, it sits in the middle of the area
+			// (see shortStepRise).
 			continue
 		}
 		s.Final = growAt(s.Final, y, d)
@@ -71,6 +78,9 @@ func EvenHeights(steps []StoryStep) {
 		s.Geo = &g
 	}
 }
+
+// evenMaxGrow is the most a step is grown, in percent of its own height.
+const evenMaxGrow = 40
 
 // padRow is the lowest row of imgs that equals the row above it in every
 // image and lies below all the evidence geo records; -1 if none.
@@ -118,4 +128,27 @@ func growAt(src *image.NRGBA, y, d int) *image.NRGBA {
 	}
 	copy(out.Pix[(y-b.Min.Y+1+d)*out.Stride:], src.Pix[at(src, y+1):at(src, b.Max.Y)])
 	return out
+}
+
+// flatRow is whether row y of im is one colour from edge to edge: canvas,
+// not a pane (a pane's row has at least its borders).
+func flatRow(im *image.NRGBA, y int) bool {
+	o := im.PixOffset(im.Rect.Min.X, y)
+	row := im.Pix[o : o+4*im.Rect.Dx()]
+	for i := 4; i < len(row); i += 4 {
+		if !bytes.Equal(row[i:i+4], row[:4]) {
+			return false
+		}
+	}
+	return true
+}
+
+// inPanel is whether row y crosses one of geo's panes.
+func inPanel(geo *Geometry, y int) bool {
+	for _, p := range geo.Panels {
+		if y >= p.Rect.Min.Y && y < p.Rect.Max.Y {
+			return true
+		}
+	}
+	return false
 }

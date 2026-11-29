@@ -426,3 +426,25 @@ func TestPNGTextRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// The stamp says what the frames show: an exchange for a flow of HTTP
+// steps, evidence when code or a terminal is in it, made-up data for a demo.
+func TestStampLine(t *testing.T) {
+	http := specStep{Kind: "http"}
+	for _, tc := range []struct {
+		lang string
+		sp   flowSpec
+		want string
+	}{
+		{"en", flowSpec{Steps: []specStep{http, http}}, "Replay of a captured exchange"},
+		{"es", flowSpec{Steps: []specStep{http}}, "Recreación de un intercambio capturado"},
+		{"en", flowSpec{Steps: []specStep{http, {Kind: "term"}}}, "Replay of captured evidence"},
+		{"es", flowSpec{Steps: []specStep{{Kind: "snap"}}}, "Recreación de evidencia capturada"},
+		{"en", flowSpec{Demo: true, Steps: []specStep{http}}, "Demo with made-up data"},
+		{"es", flowSpec{Demo: true, Steps: []specStep{http}}, "Demostración con datos inventados"},
+	} {
+		if got := stampLine(tc.lang, &tc.sp); got != tc.want {
+			t.Errorf("%s %+v: %q, want %q", tc.lang, tc.sp.Demo, got, tc.want)
+		}
+	}
+}

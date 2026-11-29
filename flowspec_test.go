@@ -325,7 +325,7 @@ func TestFlowSpecStepIsItsCommandsImage(t *testing.T) {
 		args []string
 	}{
 		{obj{"kind": "http", "request": "req.http", "response": "res.http", "mark": `"scope": "write:admin"`, "caption": "admin scope"},
-			[]string{"http", "-r", "req.http", "-s", "res.http", "-m", `"scope": "write:admin"`, "--redact", specSecret, "-L", "admin scope"}},
+			[]string{"http", "--flat", "-r", "req.http", "-s", "res.http", "-m", `"scope": "write:admin"`, "--redact", specSecret, "-L", "admin scope"}},
 		{obj{"kind": "snap", "file": "token.py", "hl": "2", "chrome": "window"},
 			[]string{"token.py", "-H", "2", "--chrome", "window", "--redact", specSecret}},
 		{obj{"kind": "term", "file": "session.txt", "mark": `"role": "admin"`},

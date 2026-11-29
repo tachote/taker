@@ -58,7 +58,7 @@ func (s *story) isClimax(st *storyStep, b int) bool {
 // climaxPeak is when, in step time, the climax beat's effects are all the
 // way in: the red comes then.
 func (s *story) climaxPeak(st *storyStep, b int) float64 {
-	from, to := st.beatSpan(b)
+	from, to := st.fxSpan(b)
 	end := to - s.settleMS(st, b)
 	eff := func(ms float64) float64 { return math.Min(ms/s.speed, (end-from)/2) }
 	peak := eff(spotMS)

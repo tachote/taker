@@ -21,25 +21,20 @@ const (
 	httpDividerMargin = 20 // horizontal breathing room between a mark and the splitter
 )
 
-// Burp's tab strip and control row, measured off a real capture. A tab's label
-// is inset inside its box, the underline is wider than the label, and the gap to
-// the next tab is generous: that spacing is a large part of what makes a row of
-// tabs read as a Burp panel.
-const (
-	burpTabLabelPad     = 6
-	burpTabUnderlinePad = 31
-	burpTabPitch        = 64
-)
-
 // HTTPConfig holds parameters for HTTP request/response evidence rendering.
 // Either side may be empty: a finding often lives on one side alone (a data
 // leak is the response; a smuggled verb is the request), and a single pane
 // renders without the splitter.
 type HTTPConfig struct {
-	Request    string // may be empty when only the response is evidence
-	Response   string // may be empty when only the request is evidence
-	RequestHL  highlight.Marks
-	ResponseHL highlight.Marks
+	// Frame sets the panes in a window (margin, rounded corners, shadow):
+	// the look of a finished screenshot. A flow leaves it off and frames
+	// the step itself. Badges adds the method and the status after the
+	// panes' titles; a flow shows the status in its own live chip.
+	Frame, Badges bool
+	Request       string // may be empty when only the response is evidence
+	Response      string // may be empty when only the request is evidence
+	RequestHL     highlight.Marks
+	ResponseHL    highlight.Marks
 	// Literals to find and mark in whichever panel contains them.
 	Mark []string
 	// MarkRe are compiled patterns marked the same way. They travel compiled
@@ -105,14 +100,14 @@ type HTTPConfig struct {
 	Lang string
 }
 
-// paneWords are the HTTP pane chrome's words: the titles and the view tabs.
-type paneWords struct{ request, response, pretty, raw, hex, render string }
+// paneWords are the HTTP pane chrome's words: the titles.
+type paneWords struct{ request, response string }
 
 func paneWordsFor(lang string) paneWords {
 	if lang == "es" {
-		return paneWords{"Petición", "Respuesta", "Legible", "Crudo", "Hex", "Vista"}
+		return paneWords{"Petición", "Respuesta"}
 	}
-	return paneWords{"Request", "Response", "Pretty", "Raw", "Hex", "Render"}
+	return paneWords{"Request", "Response"}
 }
 
 // RedactKeepError refuses a render in which RedactKeep would leave whole
@@ -829,12 +824,16 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 		if title == "Response" {
 			shown = words.response
 		}
-		return &Config{
+		c := &Config{
 			Lines: lines, Title: title, HighlightLines: hl, RedactRegions: red,
 			Theme: theme, Wrap: true, WrapWidth: wrapCols, HTTPMode: true,
-			httpTabs: burpTabs(title, raw, words), httpTitle: shown, Warn: cfg.Warn,
+			httpTitle: shown, Warn: cfg.Warn,
 			Variant: cfg.Variant, Geometry: cfg.Geometry,
 		}
+		if cfg.Badges {
+			c.httpBadge, c.httpTone = httpBadge(title, raw)
+		}
+		return c
 	}
 	var pane *image.NRGBA
 	redacted := 0
@@ -903,6 +902,12 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 	}
 	if cfg.Facts != nil {
 		cfg.Facts.Redacted = redacted
+	}
+	if cfg.Frame {
+		pane = frameWindow(pane, theme.UI)
+		if g := cfg.Geometry; g != nil {
+			g.translate(0, 0, 0, 0, image.Pt(chromeMargin, chromeMargin), -1)
+		}
 	}
 	note := joinNotes(notes...)
 	if cfg.Caption == "" && note == "" {
@@ -974,7 +979,7 @@ func composeHTTP(left, right *image.NRGBA, gap int, ui UIColors) *image.NRGBA {
 	if gap > 0 {
 		// The gap continues the left panel: its header band, then the editor
 		// background below it.
-		headerH := min(burpTitleH+burpTabRowH, h)
+		headerH := min(burpTitleH+burpTabBorderH, h)
 		fillRect(out, image.Rect(lw, 0, split, h), ui.Bg)
 		fillRect(out, image.Rect(lw, 0, split, headerH-burpTabBorderH), ui.TabBarBg)
 		fillRect(out, image.Rect(lw, headerH-burpTabBorderH, split, headerH), ui.TabBorder)
@@ -993,92 +998,87 @@ func composeHTTP(left, right *image.NRGBA, gap int, ui UIColors) *image.NRGBA {
 	return out
 }
 
-type burpTab struct {
-	label    string
-	disabled bool // Burp dims a view that cannot render the current body
-}
+// httpBadgePadX is the room inside a badge, left and right of its text.
+const httpBadgePadX = 12
 
-// jwtRe matches a compact JWS: two base64url segments that both decode to a
-// JSON object, so both start with the "eyJ" that encodes `{"`.
-var jwtRe = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}`)
-
-// htmlRe recognises markup in a body that declares no type. The opening tag
-// needs a delimiter after it, or prose like "not <html-ish" counts as markup.
-var htmlRe = regexp.MustCompile(`(?i)<!doctype[ \t]+html|<html[ \t\r\n>]`)
-
-// isHTML reports whether a response body is markup Burp could render. Burp
-// decides from the declared Content-Type, as burpBodyTokens does: a JSON API
-// that returns markup inside a string is JSON, and a browser does not render
-// it — for XSS evidence an enabled Render tab would claim otherwise. Only a
-// message without a declared type has its body sniffed.
-func isHTML(message string) bool {
-	lines := messageLines(message)
-	layout := layoutHTTP(lines)
-	if layout.contentType != "" {
-		switch mediaType(layout.contentType) {
-		case "text/html", "application/xhtml+xml":
-			return true
+// httpBadge is the pill a pane's title carries: the request's method, or
+// the response's status code and reason, toned by the code's class.
+func httpBadge(title, raw string) (string, int) {
+	first, _, _ := strings.Cut(strings.TrimLeft(raw, "\r\n"), "\n")
+	f := strings.Fields(first)
+	if title != "Response" {
+		if len(f) >= 2 && f[0] == strings.ToUpper(f[0]) && len(f[0]) <= 10 {
+			return f[0], 0
 		}
-		return false
+		return "", 0
 	}
-	return htmlRe.MatchString(strings.Join(lines[layout.body:], "\n"))
+	if len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") || len(f[1]) != 3 {
+		return "", 0
+	}
+	tone := 0
+	switch f[1][0] {
+	case '2':
+		tone = 1
+	case '1', '3':
+		tone = 2
+	case '4', '5':
+		tone = 3
+	}
+	text := strings.Join(f[1:], " ")
+	if len([]rune(text)) > 28 {
+		text = f[1]
+	}
+	return text, tone
 }
 
-// burpTabs is the view strip Burp shows above a message editor. Burp adds an
-// editor tab per detected payload type, so a request bearing a JWT gets one.
-func burpTabs(panel, message string, w paneWords) []burpTab {
-	tabs := []burpTab{{label: w.pretty}, {label: w.raw}, {label: w.hex}}
-	if panel == "Response" {
-		// Render only works on markup, so Burp greys it out for anything else.
-		return append(tabs, burpTab{label: w.render, disabled: !isHTML(message)})
-	}
-	if jwtRe.MatchString(message) {
-		tabs = append(tabs, burpTab{label: "JSON Web Token"})
-	}
-	return tabs
+// frameWindow sets a flush pane in a window: the canvas margin around it,
+// rounded corners and a drop shadow, the frame a code or terminal shot has.
+func frameWindow(pane *image.NRGBA, ui UIColors) *image.NRGBA {
+	b := pane.Bounds()
+	win := image.Rect(chromeMargin, chromeMargin, chromeMargin+b.Dx(), chromeMargin+b.Dy())
+	out := image.NewNRGBA(image.Rect(0, 0, win.Max.X+chromeMargin, win.Max.Y+chromeMargin))
+	fillRect(out, out.Rect, ui.ChromeBg)
+	draw.Draw(out, win, pane, b.Min, draw.Src)
+	drawShadow(out, win, shadowK(ui))
+	roundCorners(out, win, chromeRadius, func(x, y int) color.NRGBA {
+		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y)*shadowK(ui))
+	}, ui.TabBorder)
+	return out
 }
 
-// drawHTTPPanelHeader draws Burp Suite's message-editor header: a title strip
-// over a row of view tabs, with the active tab underlined in the accent color.
-// The two rows share one background colour and one continuous band — Burp does
-// not separate them — and the band is closed by a 2px border.
+// drawHTTPPanelHeader draws the pane's header: its title on a band the
+// colour of a tab bar, closed by a border. The view tabs a proxy shows
+// under the title (Pretty, Raw, Hex) are left out: they say nothing about
+// the evidence, and a reader took them for controls.
 func drawHTTPPanelHeader(img *image.NRGBA, l *layout, cfg *Config, ui UIColors) {
-	fillRect(img, image.Rect(0, 0, l.totalWidth, burpTitleH+burpTabRowH), ui.TabBarBg)
-
-	// Title, in the larger face and bold: in Burp it outranks the tab labels.
+	fillRect(img, image.Rect(0, 0, l.totalWidth, burpTitleH), ui.TabBarBg)
 	title := cfg.Title
 	if cfg.httpTitle != "" {
 		title = cfg.httpTitle
 	}
-	drawStringBold(img, l.face, title, burpTitleX,
-		l.baselineIn(0, burpTitleH-1), ui.TabText)
-
-	// Tab row. Same colour as the title band, so no divider is drawn between
-	// them; only the active tab's underline sits in here.
-	tabTop := burpTitleH
-	tabBottom := tabTop + burpTabRowH - burpTabBorderH
-
-	// Burp's tab labels sit at the top of the row, not centred in it: the
-	// underline claims the bottom strip, and the gap between the two is what
-	// makes the underline read as a tab indicator instead of a text decoration.
-	baseline := tabTop + l.uiAscent - 3
-	// The first label aligns under the title, as in Burp's own pane.
-	x := burpTitleX - burpTabLabelPad
-	for i, tab := range cfg.httpTabs {
-		w := textWidth(l.uiFace, tab.label)
-		fg := ui.LineNumFg
-		if tab.disabled {
-			fg = ui.GapFg
-		}
-		if i == 0 { // Pretty is the active view
-			fg = ui.TabText
-			fillRect(img, image.Rect(x, tabBottom-burpTabUnderlineH,
-				x+w+burpTabLabelPad+burpTabUnderlinePad, tabBottom), ui.TabAccent)
-		}
-		drawString(img, l.uiFace, tab.label, x+burpTabLabelPad, baseline, fg)
-		x += w + burpTabPitch
+	// The title, in the code face and bold: it names the pane.
+	drawStringBold(img, l.face, title, burpTitleX, l.baselineIn(0, burpTitleH-1), ui.TabText)
+	x := burpTitleX + textWidth(l.face, title)
+	fillRect(img, image.Rect(0, burpTitleH, l.totalWidth, burpTitleH+burpTabBorderH), ui.TabBorder)
+	if cfg.httpBadge == "" {
+		return
 	}
-
-	// The band's closing border, below the underline.
-	fillRect(img, image.Rect(0, tabBottom, l.totalWidth, tabBottom+burpTabBorderH), ui.TabBorder)
+	// The badge: the method or the status, in a pill tinted by what it says.
+	tone := ui.TabAccent
+	switch cfg.httpTone {
+	case 1:
+		tone = rgb(0x3f, 0xb9, 0x50)
+	case 2:
+		tone = rgb(0xd2, 0x99, 0x22)
+	case 3:
+		tone = ui.HighlightBorder
+	}
+	w := textWidth(l.uiFace, cfg.httpBadge)
+	h := l.uiAscent + l.uiDescent + 12
+	r := image.Rect(x+18, (burpTitleH-h)/2, x+18+w+2*httpBadgePadX, (burpTitleH-h)/2+h)
+	if r.Max.X > l.totalWidth-burpTitleX {
+		return // no room: the pane is narrower than its title and badge
+	}
+	pill(imgPainter{img}, r, float64(h)/2, mix(ui.TabBarBg, tone, 0.2), tone, 1, 0.7, 1.4)
+	drawString(img, l.uiFace, cfg.httpBadge, r.Min.X+httpBadgePadX, r.Min.Y+(h-(l.uiAscent+l.uiDescent))/2+l.uiAscent, mix(strongText(ui.TabBarBg), tone, 0.25))
 }

@@ -26,17 +26,22 @@ type FlowCmd struct {
 	Example    bool     `name:"example-spec" help:"Print a complete example spec and exit."`
 	SpecHelp   bool     `name:"spec-help" help:"Print every key a spec takes, with types and defaults, and exit."`
 	Step       []string `short:"s" name:"step" sep:"none" help:"Label of the next step, in order; repeat -s per step (default: Step N)."`
-	Output     string   `short:"o" default:"output.gif" help:"Output file: .gif, or .webm (VP9, needs ffmpeg) for upload forms that refuse GIF. With --spec and no -o: the spec's name with .webm, next to it (.gif when ffmpeg is missing)."`
+	Output     string   `short:"o" default:"output.gif" help:"Output file: .gif, .webm (VP9, needs ffmpeg) for upload forms that refuse GIF, or .mp4 (H.264, needs ffmpeg) for a README, a chat or slides. With --spec and no -o: the spec's name with .webm, next to it (.gif when ffmpeg is missing)."`
 	Transition string   `name:"transition" default:"fade" help:"How one step gives way to the next: fade, slide or none."`
 	Hold       float64  `name:"hold" default:"2.5" help:"PNG steps: seconds each stays on screen (default 2.5). With --spec: seconds a step stays settled after its animation (default 1.2). 0.2 to 60."`
 	LastHold   float64  `name:"last-hold" default:"0" help:"Seconds on the last step (default: twice --hold)."`
 	Loop       int      `name:"loop" default:"0" help:"Times the GIF plays; 0 loops forever."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme of the step band. Use --list-themes to see options."`
 	Say        []string `name:"say" sep:"none" help:"Narration for the next image, in order; repeat --say per image."`
+	Scale      float64  `name:"scale" default:"1" help:"Size of the frames written, 0.25 to 1: 0.5 writes a flow half as wide and tall, a lighter file for a README or a chat. Key frames and the storyboard stay at full size."`
 	Speed      float64  `name:"speed" default:"1" help:"Playback speed of a narrated flow: 2 plays twice as fast (0.25 to 4)."`
 	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
 	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`
 	Lossless   bool     `name:"webm-lossless" help:"WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it."`
+	Storyboard string   `name:"storyboard" placeholder:"FILE.png" help:"Also write every stage's key frame (and the cards) on one sheet: the whole flow in one PNG, for a README or a report."`
+	Voice      string   `name:"voice" placeholder:"NAME" help:"Read the narration aloud into a .webm or .mp4 with the machine's own text-to-speech (say on macOS, espeak-ng elsewhere): 'auto' picks a voice for the flow's language, or name one. Each beat waits for its line. Nothing leaves the machine."`
+	HTML       string   `name:"html" placeholder:"FILE.html" help:"Also write the flow as one page that plays offline: the video, its captions and a button per chapter. Needs a .webm or .mp4 output."`
+	Subtitles  string   `name:"subtitles" placeholder:"FILE" help:"Also write the narration as a caption track, one cue per beat: FILE.vtt (WebVTT) or FILE.srt."`
 	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per stage of the band (its last settled frame), and the intro and outro cards, into DIR."`
 	DryRun     bool     `name:"dry-run" help:"Build the GIF and report without writing it."`
 	JSON       bool     `name:"json" help:"Write a machine-readable report to stdout. Human messages stay on stderr."`
@@ -192,7 +197,7 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 
 	// A WebM or key frames come from the narrated player, which samples
 	// frames at a fixed rate; without --say it shows each image as it is.
-	if len(cmd.Say) > 0 || isWebM(cmd.Output) || cmd.Keyframes != "" {
+	if len(cmd.Say) > 0 || isVideo(cmd.Output) || cmd.Keyframes != "" || cmd.Storyboard != "" || cmd.HTML != "" || cmd.Scale != 1 {
 		return sayFlow(cmd, rep, argv, steps, labels)
 	}
 	lay := render.LayoutFlow(steps)

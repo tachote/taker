@@ -254,7 +254,7 @@ func TestZoomTopCutsNoRow(t *testing.T) {
 		}
 		_, y, _, _ := s.peak(st, 0)
 		for _, r := range st.Geo.Rows {
-			if !r.Gap && float64(r.Rect.Min.Y)+0.5 < y && y < float64(r.Rect.Max.Y)-0.5 {
+			if top, bot := float64(r.Rect.Min.Y+st.oy), float64(r.Rect.Max.Y+st.oy); !r.Gap && top+0.5 < y && y < bot-0.5 {
 				t.Errorf("step %d: the view top %.1f cuts row %v", st.idx, y, r.Rect)
 			}
 		}
@@ -288,10 +288,10 @@ func TestKeyframesStandAlone(t *testing.T) {
 		s.composeStill(area, st, s.settled(st), mask)
 		for y := 0; y < st.Final.Rect.Dy(); y++ {
 			for x := 0; x < st.Final.Rect.Dx(); x++ {
-				if mask.AlphaAt(x+st.ox, y+flowBandH).A != 0 {
+				if mask.AlphaAt(x+st.ox, y+st.oy+flowBandH).A != 0 {
 					continue
 				}
-				if got, want := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Final.NRGBAAt(x, y); got != want {
+				if got, want := k.Image.NRGBAAt(x+st.ox, y+st.oy+flowBandH), st.Final.NRGBAAt(x, y); got != want {
 					t.Fatalf("%s: pixel %d,%d = %v, Final %v", k.Name, x, y, got, want)
 				}
 			}
@@ -545,7 +545,7 @@ func TestStageKeyframes(t *testing.T) {
 			}
 			for y := r.Rect.Min.Y; y < r.Rect.Max.Y; y++ {
 				for x := r.Rect.Min.X; x < r.Rect.Max.X; x++ {
-					got, b, f := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Blank.NRGBAAt(x, y), st.Final.NRGBAAt(x, y)
+					got, b, f := k.Image.NRGBAAt(x+st.ox, y+st.oy+flowBandH), st.Blank.NRGBAAt(x, y), st.Final.NRGBAAt(x, y)
 					if b == f {
 						continue
 					}
@@ -744,8 +744,8 @@ func TestInsetCard(t *testing.T) {
 		s.composeStill(area, st, s.settled(st), mask)
 		r := st.Final.Rect.Add(st.off())
 		if st.Card {
-			if st.oy != cardMargin || r.Min.X != cardMargin {
-				t.Fatalf("step %d at %v, want a %dpx margin", i, r.Min, cardMargin)
+			if st.oy < cardMargin || r.Min.X != cardMargin {
+				t.Fatalf("step %d at %v, want a margin of %dpx or more", i, r.Min, cardMargin)
 			}
 			// The corner pixel is the shaded surface, not the render.
 			if got := area.NRGBAAt(r.Min.X, r.Min.Y); luminance(got) > luminance(s.ui.ChromeBg) || mask.AlphaAt(r.Min.X, r.Min.Y+flowBandH).A == 0 {
@@ -1142,5 +1142,94 @@ func TestPulseWaitsForMarks(t *testing.T) {
 	}
 	if !waited {
 		t.Log("no beat had to wait for its marks")
+	}
+}
+
+// A typed step's focus, zoom and ring wait for the marks: while the
+// commands are still being typed there is nothing to point at, so no
+// effect opens on the place a mark will be.
+func TestFXWaitsForMarks(t *testing.T) {
+	steps := storySteps(t)
+	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 1200, LastHoldMS: 1200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[2]
+	up := st.pulseAt[0]
+	if math.IsInf(up, 0) || up <= st.beatAt[0] {
+		t.Fatalf("marks up at %v, beat at %v: the fixture's marks must come after the beat starts", up, st.beatAt[0])
+	}
+	for tm := st.beatAt[0]; tm < up; tm += s.tick {
+		if f := s.fxAt(st, 0, tm); f.beat >= 0 || f.spotK != 0 || f.zoomK != 0 {
+			t.Fatalf("t=%v, marks up at %v: effects %+v before the marks", tm, up, f)
+		}
+	}
+	seen := false
+	for tm := up; tm < st.dur; tm += s.tick {
+		if f := s.fxAt(st, 0, tm); int(f.spotK) == s.spotSteps() {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Error("the focus never plays once the marks are up")
+	}
+}
+
+// A step much smaller than the area is framed closer while it plays, and
+// its key frame is still the render at its own size: the evidence is never
+// the scaled picture.
+func TestSmallStepIsFramedAndKeyStaysTrue(t *testing.T) {
+	steps := storySteps(t)[2:] // the terminal
+	big := image.NewNRGBA(image.Rect(0, 0, steps[0].Final.Rect.Dx()*2, steps[0].Final.Rect.Dy()*3))
+	fillRect(big, big.Rect, DefaultTheme.UI.ChromeBg)
+	steps = append([]StoryStep{{Label: "Big", Final: big}}, steps...)
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 4, HoldMS: 200, LastHoldMS: 200, Keyframes: true}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[1]
+	if st.fit.z < fitMin || st.fit.z > fitMax {
+		t.Fatalf("the small step's framing is %+v, want a zoom of %v to %v", st.fit, fitMin, fitMax)
+	}
+	if s.steps[0].fit.z > 1 {
+		t.Errorf("the step that fills the area is framed: %+v", s.steps[0].fit)
+	}
+	// The framing keeps the whole step in view.
+	r := st.Final.Rect.Add(st.off())
+	v := st.fit
+	if got := v.rect(r); got.Min.X < 0 || got.Min.Y < 0 || got.Max.X > s.lay.Width || got.Max.Y > s.lay.ContentH {
+		t.Errorf("the framing cuts the step: %v in %dx%d", got, s.lay.Width, s.lay.ContentH)
+	}
+	scaledFrames := 0
+	cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
+		if info.step == 1 && !info.transition && mask.AlphaAt(5, flowBandH+5).A != 0 {
+			scaledFrames++
+		}
+	}
+	g, err := RenderStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scaledFrames == 0 {
+		t.Error("no frame of the small step was played in its framing")
+	}
+	k := g.Keyframes[len(g.Keyframes)-1]
+	if k.Step != 1 {
+		t.Fatalf("last key frame is of step %d", k.Step)
+	}
+	mask := image.NewAlpha(k.Image.Rect)
+	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+	s.composeStill(area, st, s.settled(st), mask)
+	for y := 0; y < st.Final.Rect.Dy(); y++ {
+		for x := 0; x < st.Final.Rect.Dx(); x++ {
+			if mask.AlphaAt(x+st.ox, y+st.oy+flowBandH).A != 0 {
+				continue
+			}
+			if got, want := k.Image.NRGBAAt(x+st.ox, y+st.oy+flowBandH), st.Final.NRGBAAt(x, y); got != want {
+				t.Fatalf("key frame pixel %d,%d = %v, Final %v: the key frame is scaled", x, y, got, want)
+			}
+		}
 	}
 }

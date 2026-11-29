@@ -44,12 +44,11 @@ const (
 	// the face's own line box with no added leading, as in Burp's editor: the
 	// multiplier stays under 1 to mean exactly that, because a row taller than
 	// its font is what made the panel look airy next to a real capture.
-	burpLineHeightMul = 0.98
-	burpTitleH        = 84
-	burpTabRowH       = 46
-	burpTabUnderlineH = 6
+	burpLineHeightMul = 1.16
+	burpTitleH        = 64
 	burpTabBorderH    = 2
-	burpPadY          = 4
+	burpPadY          = 14
+	burpCanvasPadR    = 22 // room between the longest row and the pane's right edge
 	burpGutterPadL    = 18
 	burpGutterPadR    = 12
 	burpCodeGutterGap = 10
@@ -72,6 +71,11 @@ const (
 	chromeMargin    = 28
 	chromeRadius    = 10
 	chromeBorderW   = 1
+
+	// A marked line's bar at the pane's left edge, and how far its number's
+	// cell is tinted with the mark's colour.
+	markBarW       = 4
+	markGutterTint = 0.16
 
 	// Mark boxes get the window's own corner language at a smaller radius:
 	// square strokes against a rounded window read as a different renderer.
@@ -161,8 +165,12 @@ type Config struct {
 	// Geometry, when non-nil, receives the layout this render drew.
 	Geometry *Geometry
 
-	httpTabs  []burpTab // view strip for an HTTP panel
-	httpTitle string    // the HTTP panel's title as drawn, when not Title
+	httpTitle string // the HTTP panel's title as drawn, when not Title
+	// httpBadge is a pill after the pane's title: the request's method or
+	// the response's status. httpTone colours it: 0 neutral, 1 success, 2
+	// redirect or informational, 3 client or server error.
+	httpBadge string
+	httpTone  int
 
 	noWarn bool // tests silence warnings with it; nothing in the CLI sets it
 }
@@ -370,12 +378,12 @@ func geometryFor(httpMode bool) geom {
 	if httpMode {
 		return geom{
 			lineMul:    burpLineHeightMul,
-			headerH:    burpTitleH + burpTabRowH,
+			headerH:    burpTitleH + burpTabBorderH,
 			padY:       burpPadY,
 			gutterL:    burpGutterPadL,
 			gutterR:    burpGutterPadR,
 			codeGap:    burpCodeGutterGap,
-			canvasPadR: burpGutterPadR,
+			canvasPadR: burpCanvasPadR,
 		}
 	}
 	return geom{
@@ -388,6 +396,22 @@ func geometryFor(httpMode bool) geom {
 		canvasPadR: paddingX,
 	}
 }
+
+// geomOf is the spacing a config renders with. A terminal in a window has
+// no tab row: the window's bar already carries its title, and a tab that
+// says it again under the bar is a second header for nothing.
+func geomOf(cfg *Config) geom {
+	g := geometryFor(cfg.HTTPMode)
+	if cfg.Terminal && cfg.WindowChrome {
+		g.headerH = 0
+		g.padY = termWindowPadY
+	}
+	return g
+}
+
+// termWindowPadY is the room above and below a terminal's text when the
+// window bar is its only header.
+const termWindowPadY = 18
 
 // gutterMetrics sizes the line-number gutter from the highest line number.
 func gutterMetrics(lines []highlight.LineTokens, charW int, padL, padR int) (digits, gutterW int) {
@@ -402,7 +426,7 @@ func gutterMetrics(lines []highlight.LineTokens, charW int, padL, padR int) (dig
 }
 
 func buildLayout(cfg *Config, m *metrics, vlines []visualLine, digits, gutterW int) *layout {
-	g := geometryFor(cfg.HTTPMode)
+	g := geomOf(cfg)
 	lineH := int(float64(m.ascent+m.descent) * g.lineMul)
 
 	contentX := gutterW + 1
@@ -467,11 +491,11 @@ func buildLayout(cfg *Config, m *metrics, vlines []visualLine, digits, gutterW i
 // for an HTTP panel that is the tab row, which is wider than the title.
 func headerWidth(m *metrics, cfg *Config) int {
 	if cfg.HTTPMode {
-		tab := 0
-		for _, t := range cfg.httpTabs {
-			tab += textWidth(m.uiFace, t.label) + burpTabPitch
+		title := cfg.Title
+		if cfg.httpTitle != "" {
+			title = cfg.httpTitle
 		}
-		return tab + burpTitleX
+		return 2*burpTitleX + textWidth(m.face, title)
 	}
 	return tabPad + m.iconW + tabIconGap + textWidth(m.face, cfg.Title) +
 		tabCloseGap + textWidth(m.iconFace, string(gClose)) + tabPad
@@ -519,7 +543,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := geometryFor(cfg.HTTPMode)
+	g := geomOf(cfg)
 	digits, gutterW := 0, 0
 	if !cfg.Terminal {
 		digits, gutterW = gutterMetrics(cfg.Lines, m.charWidth, g.gutterL, g.gutterR)
@@ -623,7 +647,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	// Pass 2: header
 	if cfg.HTTPMode {
 		drawHTTPPanelHeader(img, l, cfg, ui)
-	} else {
+	} else if l.codeAreaY > 0 {
 		drawTabBar(img, l, cfg.Title, ui)
 	}
 
@@ -697,7 +721,21 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		// columns, the band keeps its wash for context and the precise marks own
 		// every border on that line.
 		precise := namesColumns(cfg.HighlightLines[vl.lineNum])
-		for _, box := range l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols) {
+		boxes := l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols)
+		if marks && len(boxes) > 0 {
+			// The marked line is found before it is read: a bar in the
+			// mark's colour at the pane's edge and a tint under its number.
+			// Only the margin changes; the text's own surface stays as it is.
+			fillRect(img, image.Rect(0, rowY, markBarW, rowBottom), ui.HighlightBorder)
+			if l.gutterW > markBarW {
+				for yy := rowY; yy < rowBottom; yy++ {
+					for xx := markBarW; xx < l.gutterW; xx++ {
+						img.SetNRGBA(xx, yy, mix(img.NRGBAAt(xx, yy), ui.HighlightBorder, markGutterTint))
+					}
+				}
+			}
+		}
+		for _, box := range boxes {
 			if !marks {
 				break
 			}
@@ -875,9 +913,9 @@ func (c *snapCanvas) finish(cfg *Config, ui UIColors, m *metrics) *image.NRGBA {
 	// a light notch into the shadow at every rounded corner.
 	bg := func(x, y int) color.NRGBA { return ui.ChromeBg }
 	if cfg.Shadow {
-		drawShadow(c.out, c.win)
+		drawShadow(c.out, c.win, shadowK(ui))
 		bg = func(x, y int) color.NRGBA {
-			return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(c.win, x, y))
+			return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(c.win, x, y)*shadowK(ui))
 		}
 	}
 	roundCorners(c.out, c.win, chromeRadius, bg, ui.TabBorder)
@@ -1071,7 +1109,7 @@ func ellipsizeLeft(face font.Face, s string, maxWidth int) string {
 // repaints the corners from the background, so shading them was nine tenths
 // of the work for none of the output. Skipping them also means the shadow can
 // be laid after the panel is drawn in place.
-func drawShadow(img *image.NRGBA, win image.Rectangle) {
+func drawShadow(img *image.NRGBA, win image.Rectangle, k float64) {
 	shifted := win.Add(image.Pt(0, shadowOffsetY))
 	b := img.Bounds()
 	y0 := max(b.Min.Y, shifted.Min.Y-shadowSpread)
@@ -1085,11 +1123,20 @@ func drawShadow(img *image.NRGBA, win image.Rectangle) {
 				x = win.Max.X - 1 // jump to the right margin
 				continue
 			}
-			if t := shadowAlphaAt(win, x, y); t > 0 {
+			if t := shadowAlphaAt(win, x, y) * k; t > 0 {
 				img.SetNRGBA(x, y, mix(img.NRGBAAt(x, y), rgb(0, 0, 0), t))
 			}
 		}
 	}
+}
+
+// shadowK scales a shadow for the surface it falls on: on a light canvas
+// the same black reads as a heavy dark edge, so it is drawn much fainter.
+func shadowK(ui UIColors) float64 {
+	if luminance(ui.ChromeBg) > 0.4 {
+		return 0.38
+	}
+	return 1
 }
 
 // shadowAlphaAt is the shadow's opacity at (x, y) for a window at win, zero

@@ -56,6 +56,9 @@ type flowSpec struct {
 	// CapturedAt is when the exchange was captured (UTC), zero when not
 	// given: the stamp on every frame and the outro's provenance say it.
 	CapturedAt time.Time
+	// Demo is "stamp": "demo": the evidence is made up, and every frame
+	// says so.
+	Demo bool
 }
 
 type specStep struct {
@@ -69,6 +72,10 @@ type specStep struct {
 	SayPin    []string   // a pin given as a mark's letter, resolved once the marks are known
 	SayVars   [][]string // a trace stop's watch values, "name = value", one list per beat
 	Taint     []string   // values a trace's watch values show in the marks' colour
+	Morph     bool       // snap: walk in from the snap step before, row by row
+	SaySpeak  []string   // per beat: what a voice says instead of the text, "" for the text
+	URL       string     // image: the address its browser frame shows
+	Watch     string     // "panel" (default) or "inline": where a trace's values show
 	Impact    []string   // the outro's line for each stage
 	labelsKey bool       // the labels came as "labels", not "label"
 	sayList   bool       // "say" came as a list: messages index its beats
@@ -127,16 +134,16 @@ func usageAt(at, format string, args ...any) error {
 
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
-		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance", "captured_at", "target_s"}
+		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance", "captured_at", "target_s", "stamp"}
 	specIntroKeys  = []string{"summary"}
 	specOutroKeys  = []string{"verdict"}
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
 		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
-		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint"},
-		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
-		"term":  {"file", "title", "chrome", "shadow", "wrap_width"},
-		"image": {"file"},
+		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint", "watch", "morph"},
+		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms", "taint", "watch"},
+		"term":  {"file", "title", "chrome", "shadow", "wrap_width", "taint", "watch"},
+		"image": {"file", "url"},
 	}
 	specAnimations = map[string][]string{
 		"http":  {"auto", "send", "reveal", "none"},
@@ -206,6 +213,19 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 			}
 		}
 	}
+	if _, ok := top["stamp"]; ok {
+		raw := g.str("stamp")
+		switch {
+		case g.bad["stamp"]:
+		case raw == "demo":
+			sp.Demo = true
+			if !sp.CapturedAt.IsZero() {
+				errs = append(errs, usageAt("stamp", "\"demo\" says the data is made up, and captured_at says when it was captured; drop one"))
+			}
+		case raw != "capture":
+			errs = append(errs, usageAt("stamp", "must be \"capture\" or \"demo\", got %q", raw))
+		}
+	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
 		errs = append(errs, usageAt("lang", "must be \"en\" or \"es\", got %q", rawLang))
 	}
@@ -230,6 +250,15 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 			st, err := parseSpecStep(fmt.Sprintf("steps[%d]", i), item, i)
 			errs = append(errs, err)
 			sp.Steps = append(sp.Steps, st)
+		}
+		for i, st := range sp.Steps {
+			switch {
+			case !st.Morph:
+			case i == 0 || sp.Steps[i-1].Kind != "snap":
+				errs = append(errs, usageAt(st.at+".morph", "walks in from the snap step before it, and there is none; put it on the second of two snap steps"))
+			case sp.Transition != "" && sp.Transition != "fade":
+				errs = append(errs, usageAt(st.at+".morph", "plays in a fade between the two steps; drop \"transition\": %q", sp.Transition))
+			}
 		}
 	}
 	errs = append(errs, sp.topErgo(&g, top)...)
@@ -295,7 +324,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	}
 	allowed := slices.Concat(specCommonKeys, keys)
 	if st.Kind == "image" {
-		allowed = []string{"kind", "label", "labels", "say", "animate", "file"}
+		allowed = []string{"kind", "label", "labels", "say", "animate", "file", "url"}
 	}
 	var errs []error
 	if st.Kind == "image" {
@@ -335,6 +364,31 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	st.Impact = g.strs("impact")
 	st.Say, st.SayAt, st.SayFX, st.SayPin, st.SayVars = g.says("say")
 	st.Taint = g.strs("taint")
+	// "speak": what --voice says for a beat when the written words read
+	// badly aloud (an identifier, a symbol).
+	if list, ok := obj["say"].([]any); ok {
+		st.SaySpeak = make([]string, len(list))
+		for j, item := range list {
+			if t, ok := item.(map[string]any); ok {
+				switch v := t["speak"].(type) {
+				case string:
+					st.SaySpeak[j] = v
+				case nil:
+				default:
+					errs = append(errs, usageAt(fmt.Sprintf("%s.say[%d].speak", at, j), "must be a string, got %s", jsonKind(v)))
+				}
+			}
+		}
+	}
+	if _, ok := obj["morph"]; ok {
+		st.Morph = g.bool("morph")
+	}
+	if _, ok := obj["watch"]; ok {
+		st.Watch = g.str("watch")
+		if !g.bad["watch"] && st.Watch != "panel" && st.Watch != "inline" {
+			errs = append(errs, usageAt(at+".watch", "must be \"panel\" or \"inline\", got %q", st.Watch))
+		}
+	}
 	_, sayStr := obj["say"].(string)
 	st.sayList = len(st.Say) > 0 && !sayStr
 	for j, a := range st.SayAt {
@@ -345,6 +399,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	rawAnim := g.str("animate")
 	st.Anim = strings.ToLower(rawAnim)
 	st.File, st.Request, st.Response = g.str("file"), g.str("request"), g.str("response")
+	if st.URL = g.str("url"); strings.ContainsFunc(st.URL, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		errs = append(errs, usageAt(at+".url", "holds a space or a control character; give the address as the browser shows it"))
+	}
 	st.Mark, st.MarkRe = g.strs("mark"), g.strs("mark_re")
 	st.Redact, st.RedactRe = g.strs("redact"), g.strs("redact_re")
 	st.RedactKeep, st.MaxMarks = g.int("redact_keep"), g.int("max_marks")
@@ -355,7 +412,10 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	if _, ok := obj["first_line"]; ok {
 		st.FirstLine = g.int("first_line")
 	}
-	st.Shadow = g.bool("shadow")
+	st.Shadow = true // a window casts a shadow unless the step says otherwise
+	if _, ok := obj["shadow"]; ok {
+		st.Shadow = g.bool("shadow")
+	}
 	st.HR, st.HS, st.NR, st.NS = g.str("hr"), g.str("hs"), g.str("nr"), g.str("ns")
 	harErrs := parseHARKeys(&g, obj, &st)
 	if _, ok := obj["elapsed_ms"]; ok {
@@ -732,7 +792,7 @@ func (g *getter) traceVars(item string, t map[string]any, stop bool) []string {
 }
 
 // specSayKeys are the keys of a beat object.
-var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "vars"}
+var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "pane", "vars", "speak"}
 
 // beatFX reads how a beat points at the evidence: "pin" (a mark's letter,
 // returned to be resolved once the marks are known, or its number in the
@@ -752,6 +812,19 @@ func (g *getter) beatFX(item string, t map[string]any) (render.BeatFX, string) {
 	fx := render.BeatFX{Pin: sub.int("pin"), Focus: sub.bool("focus"), Zoom: sub.bool("zoom"), Line: sub.int("line")}
 	if _, given := t["line"]; given && sub.err == nil && fx.Line < 1 {
 		sub.fail("line", "must be a source line number, 1 or more, got %d", fx.Line)
+	}
+	if _, given := t["pane"]; given {
+		switch pane := sub.str("pane"); {
+		case sub.err != nil:
+		case fx.Line == 0:
+			sub.fail("pane", "says which pane \"line\" is read in; needs \"line\"")
+		case pane == "request":
+			fx.Pane = 1
+		case pane == "response":
+			fx.Pane = 2
+		default:
+			sub.fail("pane", "must be request or response, got %q", pane)
+		}
 	}
 	switch style := sub.str("style"); style {
 	case "", "footer":
@@ -970,9 +1043,17 @@ const exampleSpec = `{
       "kind": "snap",
       "file": "oauth/token.py",
       "mark": ["scope = request.form[\"scope\"]"],
-      "context": 3,
+      "lines": "10-18",
       "caption": "The granted scope is whatever the client asked for",
-      "say": "The token endpoint copies the requested scope without checking it.",
+      "taint": ["read:users write:admin"],
+      "say": [
+        "The token endpoint copies the requested scope without checking it.",
+        {"text": "The scope comes from the form as it was sent.", "line": 12, "pin": "B",
+         "vars": ["scope = read:users write:admin"]},
+        {"line": 13},
+        {"text": "It goes into the token unchanged.", "line": 16, "zoom": true,
+         "vars": ["token.scope = read:users write:admin"]}
+      ],
       "impact": "The scope is never checked."
     },
     {
@@ -982,6 +1063,7 @@ const exampleSpec = `{
       "mark": ["\"role\": \"admin\""],
       "say": [
         {"text": "With that token, any client lists every admin account.", "at": "cmd:1"},
+        {"text": "The first account it returns is an administrator.", "line": 3},
         {"text": "Two of the accounts it returns have the admin role.", "at": "hold", "focus": true, "zoom": true}
       ],
       "impact": "Any client lists the admin accounts."
@@ -1018,6 +1100,10 @@ Top level
   captured_at string            none           when the exchange was captured, RFC 3339 UTC
                                                ("2026-11-27T14:03:00Z"): the stamp on every frame ("Replay of
                                                a captured exchange · captured 2026-11-27 14:03 UTC") says it
+  stamp       string            capture        the line at the foot of every frame and card. capture: "Replay
+                                               of a captured exchange" (of "captured evidence" when a step is
+                                               code, a terminal or an image). demo: "Demo with made-up data",
+                                               for training material; refused with captured_at
   target_s    number            none           seconds one pass should stay under (1 to 600): taker warns
                                                when the video runs longer; it always warns past 45 s
 
@@ -1070,8 +1156,18 @@ snap
   animate     auto | reveal | none
   taint       list of strings   none           values a trace stop's vars draw in the marks' red (the
                                                attacker's input as it flows through the code)
+  morph       boolean           false          walk in from the snap step before it by moving the lines the two
+                                               share: the ones that went fade out, the new ones fade in. For two
+                                               versions of the same code (before and after a fix). The step
+                                               then opens with its lines in place. Needs transition "fade"
+  watch       panel | inline    panel          where a trace's vars show: a "Variables" panel beside the code
+                                               (every value so far, whole, the stop's own lit), or a pill
+                                               after each line (shortened to the room the line leaves)
 
 image
+  url         string            none           set the PNG in a browser window with this address in its bar
+                                               (the PNG's own pixels are not touched; the address is your
+                                               statement of where the page was, as a caption is)
   file        path              (required)     a finished PNG, shown as it is: no redact, mark or caption
                                                (render it with --redact first); takes kind, label, labels,
                                                say and animate (auto | none)
@@ -1103,14 +1199,22 @@ Beats (a say item as an object)
                                                beat plays; a pin, a callout or a zoom dims the same way
   zoom        bool              false          ease in on the pinned mark (or all the marks) and back out; the
                                                image is scaled, never rendered again
-  line        integer           none           snap only: a trace stop, like a debugger paused on that source
-                                               line (as numbered in the file). A yellow pointer moves to it, the
-                                               line is lit behind the text, and past stops leave a dot. Must be
-                                               a line the snap shows. text may be "" or left out: a silent step.
-                                               Stops play after the reveal, in order; "at" is refused on them
-  vars        list of strings   none           with line: the values at that stop, "name = value", in a pill
-                                               after the line. A value that changed since the last stop is
-                                               bright, one that did not is muted; old pills fade out
+  speak       string            the text       what --voice says for the beat, when the written words read
+                                               badly aloud: "customer id" for customerId. Scrubbed like the text
+  line        integer           none           a trace stop, like a debugger paused on that line: a yellow
+                                               pointer (or a bar, in a pane with no room beside it) moves to
+                                               it, the line is lit behind the text, and past stops leave a
+                                               dot. snap: the source line, as numbered in the file. term: the
+                                               transcript's line. http: the line as numbered in its pane (see
+                                               "pane"). Must be a line the step shows. text may be "" or left
+                                               out: a silent step. Stops play once the step is all shown, in
+                                               order; "at" is refused on them
+  pane        string            none           http, with line: request or response, the pane the line is
+                                               read in; required when the step shows both
+  vars        list of strings   none           with line: the values at that stop, "name = value", in the
+                                               step's watch panel (or a pill after the line: see "watch"). A
+                                               value that changed at this stop is bright and barred, the
+                                               others muted
   Card text, impact lines and callouts go through the same redaction as narration; a value that
   redact or redact_re hides is refused on a card, which draws one line and cannot box it.
 

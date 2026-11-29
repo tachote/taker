@@ -67,6 +67,16 @@ type Report struct {
 	FPS         int              `json:"fps,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
+	// Storyboard is the sheet of key frames written beside the flow.
+	Storyboard string `json:"storyboard,omitempty"`
+	// Voice is what read the narration aloud, when --voice was given.
+	Voice *VoiceReport `json:"voice,omitempty"`
+	// Chapters are the flow's steps as a player's chapter list (a video
+	// carries them); HTML is the offline page written beside the flow.
+	Chapters []Chapter `json:"chapters,omitempty"`
+	HTML     string    `json:"html,omitempty"`
+	// Subtitles is the caption track written beside the flow, if asked.
+	Subtitles *SubtitlesReport `json:"subtitles,omitempty"`
 	// Pacing (a dry run), UploadPlan and Notes are flowergo.go's.
 	Pacing     *FlowPacing  `json:"pacing,omitempty"`
 	UploadPlan []UploadSlot `json:"upload_plan,omitempty"`
@@ -132,10 +142,13 @@ type FlowStep struct {
 	// Narration is what the band said, with <redacted> where it drew a
 	// box; StartMS and DurationMS place the step in one pass of the GIF
 	// and Phases its moments.
-	Labels     []string      `json:"labels,omitempty"`
-	Kind       string        `json:"kind,omitempty"`
-	Animate    string        `json:"animate,omitempty"`
-	Sources    []StepSource  `json:"sources,omitempty"`
+	Labels  []string     `json:"labels,omitempty"`
+	Kind    string       `json:"kind,omitempty"`
+	Animate string       `json:"animate,omitempty"`
+	Sources []StepSource `json:"sources,omitempty"`
+	// URL is the address an image step's browser frame shows: the
+	// author's statement, not read from the image.
+	URL        string        `json:"url,omitempty"`
 	Narration  []string      `json:"narration,omitempty"`
 	Marks      []MarkReport  `json:"marks,omitempty"`
 	StartMS    *int          `json:"start_ms,omitempty"`
@@ -145,7 +158,9 @@ type FlowStep struct {
 	Resolve *StepResolve `json:"resolve,omitempty"`
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
-	cites [][]string
+	// spoken is, per beat, what a voice says instead of the narration.
+	spoken []string
+	cites  [][]string
 	// lines is each beat's trace line, 0 for a beat that is no stop.
 	lines []int
 	// target ("POST /oauth2/token") and status
@@ -195,6 +210,13 @@ type ResolvedBeat struct {
 	Line         *int     `json:"line,omitempty"`
 	Vars         []string `json:"vars,omitempty"`
 	VarsAsserted bool     `json:"vars_asserted,omitempty"`
+}
+
+// SubtitlesReport is the narration's caption track: where it is and how
+// many cues (beats with words) it holds.
+type SubtitlesReport struct {
+	Path string `json:"path"`
+	Cues int    `json:"cues"`
 }
 
 // StepSource is one input file of a played step.
@@ -831,8 +853,11 @@ func (r *reporter) doneDrySize(w, h int) int {
 	kind := "PNG"
 	if r.rep.Mode == "flow" {
 		kind = "GIF"
-		if r.rep.Format == "webm" {
+		switch r.rep.Format {
+		case "webm":
 			kind = "WebM"
+		case "mp4":
+			kind = "MP4"
 		}
 	}
 	r.helpf("rerun without --dry-run to write the %s", kind)

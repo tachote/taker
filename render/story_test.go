@@ -106,6 +106,11 @@ func TestStoryFramesComeFromRenders(t *testing.T) {
 		ox, oy := (fr.Rect.Dx()-st.Final.Rect.Dx())/2, 0
 		if st.Card {
 			oy = cardMargin
+			if spare := lay.ContentH - st.Final.Rect.Dy() - 2*cardMargin; spare > 0 {
+				oy += int(float64(spare) * shortStepRise)
+			}
+		} else if spare := lay.ContentH - st.Final.Rect.Dy(); spare > 0 {
+			oy = int(float64(spare) * shortStepRise)
 		}
 		for y := flowBandH; y < flowBandH+lay.ContentH; y++ {
 			for x := 0; x < fr.Rect.Dx(); x++ {

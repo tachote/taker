@@ -83,6 +83,18 @@ func (st *storyStep) beatSpan(b int) (from, to float64) {
 	return from, to
 }
 
+// fxSpan is when beat b's effects may play: its span, starting no sooner
+// than its marks are on screen (a command's output still to be typed). A
+// focus or a zoom never opens on the place a mark will be. Empty when the
+// marks come after the beat.
+func (st *storyStep) fxSpan(b int) (from, to float64) {
+	from, to = st.beatSpan(b)
+	if st.stopOf(b) == nil && b < len(st.pulseAt) && st.pulseAt[b] > from {
+		from = st.pulseAt[b]
+	}
+	return from, to
+}
+
 // settleMS is how long before the end of its span beat b's effects are
 // all the way out: keySettleMS for the last beat of a stage (at most a
 // quarter of its span), none for a beat another follows in its stage.
@@ -125,8 +137,11 @@ func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 	if fx.Pin == 0 && !fx.Focus && !fx.Callout && !fx.Zoom {
 		return f
 	}
+	from, to := st.fxSpan(b)
+	if t < from || from >= to {
+		return f
+	}
 	f.beat = int8(b)
-	from, to := st.beatSpan(b)
 	end := to - s.settleMS(st, b)
 	// In over ms, held, and out by end: the last beat of a stage leaves
 	// its stage settled for a moment, the frame its key frame is cut from.
@@ -195,7 +210,7 @@ func (st *storyStep) lines(b int) image.Rectangle {
 	if stop := st.stopOf(b); stop != nil {
 		// The line whole, the pointer beside it and its values after it.
 		out := reg.Union(stop.ink).Union(stop.pill)
-		if st.hasArrow {
+		if st.arrowOn(b) {
 			out = out.Union(st.arrowRect(st.arrowTip, b))
 		}
 		return out
@@ -238,9 +253,18 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 	r := st.region(b).Add(off)
 	keep := st.lines(b).Add(off)
 	W, H := float64(s.lay.Width), float64(s.lay.ContentH)
-	z := math.Min(zoomMax, math.Min(W/float64(keep.Dx()+2*zoomPad), H/float64(keep.Dy()+2*zoomPad)))
+	// The watch panel stays at the right of the view: the code is framed
+	// in what is left of it.
+	hold := 0.0
+	if st.hasWatch && st.stopOf(b) != nil {
+		hold = watchW + 2*watchEdge
+	}
+	// A step framed closer already zooms in from there.
+	most := math.Max(zoomMax, s.baseView(st).z*fitZoomGain)
+	z := math.Min(most, math.Min((W-hold)/float64(keep.Dx()+2*zoomPad), H/float64(keep.Dy()+2*zoomPad)))
 	z = math.Max(1, z)
 	w, h = W/z, H/z
+	hold /= z
 	fit := func(c, w, lo, hi, total float64) float64 {
 		v := c - w/2
 		// The kept span in view, then the area's edges.
@@ -250,7 +274,7 @@ func (s *story) peak(st *storyStep, b int) (x, y, w, h float64) {
 	// Below a step shorter than the area is only surface: the view stops
 	// half a margin under the step, never showing the empty band.
 	bottom := math.Min(H, float64(st.oy+st.Final.Rect.Dy()+st.oy/2))
-	x = fit(float64(r.Min.X+r.Max.X)/2, w, float64(keep.Min.X), float64(keep.Max.X), W)
+	x = fit(float64(r.Min.X+r.Max.X)/2+hold/2, w, float64(keep.Min.X), float64(keep.Max.X)+hold, W)
 	x = st.snapPane(x, w, keep, W)
 	y = fit(float64(r.Min.Y+r.Max.Y)/2, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
 	y = st.snapTop(y, h, float64(keep.Min.Y), float64(keep.Max.Y), bottom)
@@ -306,22 +330,68 @@ func (st *storyStep) snapTop(y, h, keepMin, keepMax, total float64) float64 {
 type zoomView struct{ x, y, z float64 }
 
 func (s *story) viewAt(st *storyStep, f fxState) zoomView {
+	base := s.baseView(st)
 	if f.zoomK <= 0 {
-		return zoomView{z: 1}
+		return base
 	}
 	k := float64(f.zoomK) / float64(s.zoomSteps())
 	px, py, pw := s.window(st, f)
 	zmax := float64(s.lay.Width) / pw
-	if zmax <= 1+1e-9 {
+	if zmax <= base.z+1e-9 {
+		if base.z > 1 {
+			return base // the step's own framing is as close already
+		}
 		return zoomView{x: px * k, y: py * k, z: 1}
 	}
 	// A camera moving in on one point: the scale grows geometrically, so
-	// the speed of the zoom reads even, and the one point of the area that
-	// is in the same place in the whole view and in the peak stays still.
-	// Nothing drifts sideways on the way in.
-	z := math.Pow(zmax, k)
-	fx, fy := px*zmax/(zmax-1), py*zmax/(zmax-1)
-	return zoomView{x: fx * (1 - 1/z), y: fy * (1 - 1/z), z: z}
+	// the speed of the zoom reads even, and the window's corner moves in
+	// step with its size, so nothing drifts sideways on the way in.
+	z := base.z * math.Pow(zmax/base.z, k)
+	t := (1/base.z - 1/z) / (1/base.z - 1/zmax)
+	return zoomView{x: base.x + (px-base.x)*t, y: base.y + (py-base.y)*t, z: z}
+}
+
+// baseView is the view a step is shown in when no beat zooms: the whole
+// area, or, for a step much smaller than the area, a closer framing of the
+// step (see fitView). A key frame is always cut from the whole area.
+func (s *story) baseView(st *storyStep) zoomView {
+	if s.flat || st.fit.z <= 1 {
+		return zoomView{z: 1}
+	}
+	return st.fit
+}
+
+// fitZoomGain is how much closer than its framing a zoom may take a
+// small step.
+const fitZoomGain = 1.3
+
+const (
+	fitMax = 1.5  // the closest a small step is framed
+	fitMin = 1.15 // a framing closer than this is worth the resampling
+	fitPad = 30   // surface kept around the step in its framing
+)
+
+// fitView frames a step that is much smaller than the area: the flow's
+// canvas is as large as its largest step, and a short terminal or a small
+// exchange would sit in it as a stamp on a wall. The camera moves in on
+// it (up to fitMax); the step is scaled, never rendered again, and its key
+// frame stays the render at its own size.
+func (s *story) fitView(st *storyStep) zoomView {
+	if st.Card && st.Geo == nil {
+		return zoomView{z: 1}
+	}
+	W, H := float64(s.lay.Width), float64(s.lay.ContentH)
+	x0 := float64(st.ox - traceRoom(&st.StoryStep))
+	x1 := float64(st.ox + st.Final.Rect.Dx() + watchExt(&st.StoryStep))
+	y0, y1 := float64(st.oy), float64(st.oy+st.Final.Rect.Dy())
+	z := math.Min(fitMax, math.Min(W/(x1-x0+2*fitPad), H/(y1-y0+2*fitPad)))
+	if z < fitMin {
+		return zoomView{z: 1}
+	}
+	w, h := W/z, H/z
+	x := math.Max(0, math.Min(W-w, (x0+x1)/2-w/2))
+	y := math.Max(0, math.Min(H-h, (y0+y1)/2-h/2))
+	return zoomView{x: x, y: y, z: z}
 }
 
 func (v zoomView) rect(r image.Rectangle) image.Rectangle {
@@ -338,9 +408,17 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 	if v.z == 1 {
 		copy(dst.Pix, area.Pix)
 	} else {
-		// The composed pixels, scaled: the boxes are in them already.
-		aff := f64.Aff3{v.z, 0, -v.x * v.z, 0, v.z, -v.y * v.z}
-		draw.CatmullRom.Transform(dst, aff, area, area.Rect, draw.Src, nil)
+		// The composed pixels, scaled: the boxes are in them already. The
+		// same area in the same view is scaled once: while only the
+		// narration types, or an overlay moves, the pixels are a copy.
+		if c := &s.scaled; c.ok && c.v == v && c.of == area && len(c.pix) == len(dst.Pix) {
+			copy(dst.Pix, c.pix)
+		} else {
+			aff := f64.Aff3{v.z, 0, -v.x * v.z, 0, v.z, -v.y * v.z}
+			draw.CatmullRom.Transform(dst, aff, area, area.Rect, draw.Src, nil)
+			c.pix = append(c.pix[:0], dst.Pix...)
+			c.v, c.of, c.ok = v, area, true
+		}
 		if mask != nil {
 			for y := 0; y < dst.Rect.Dy(); y++ {
 				for x := 0; x < dst.Rect.Dx(); x++ {
@@ -367,7 +445,10 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			off := st.off()
 			band := v.rectF(float64(stop.band.Min.X+off.X), y0+float64(off.Y), float64(stop.band.Max.X+off.X), y1+float64(off.Y))
 			lit = band.Union(v.rect(stop.ink.Union(stop.pill).Add(off)))
-			if st.hasArrow {
+			if w := stop.watch; st.hasWatch && w != nil {
+				lit = lit.Union(s.watchRect(st, f, w))
+			}
+			if st.arrowOn(b) {
 				ar := st.arrowRect(st.arrowTip, b)
 				ar.Min.Y, ar.Max.Y = int(y0), int(y1)
 				lit = lit.Union(v.rect(ar.Add(off)))
@@ -607,14 +688,18 @@ type calloutPlace struct {
 
 // peakView is the view beat b is read in: its zoom's peak, or the area.
 func (s *story) peakView(st *storyStep, b int) zoomView {
+	base := s.baseView(st)
 	if !st.fx(b).Zoom {
-		return zoomView{z: 1}
+		return base
 	}
 	px, py, pw, _ := s.peak(st, b)
 	if w, ok := st.trWin[b]; ok {
 		px, py, pw = w[0], w[1], w[2]
 	}
-	return zoomView{x: px, y: py, z: float64(s.lay.Width) / pw}
+	if z := float64(s.lay.Width) / pw; z > base.z {
+		return zoomView{x: px, y: py, z: z}
+	}
+	return base
 }
 
 // occupied is a summed-area table of the evidence's taken pixels in view v:
@@ -666,7 +751,7 @@ func (s *story) occupancy(st *storyStep, v zoomView) *occupied {
 	}
 	for _, b := range st.stopBeats {
 		set(st.stops[b].pill.Inset(-6), true)
-		if st.hasArrow {
+		if st.arrowOn(b) {
 			set(st.arrowRect(st.arrowTip, b), true)
 		}
 	}

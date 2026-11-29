@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Every step ends up as tall as the tallest, its panes reaching the same
-// y; the rows above the repeated one are the render's own, unchanged, and
+// Every step but a window ends up as tall as the tallest, its panes
+// reaching the same y; the rows above the repeated one are the render's own, unchanged, and
 // the rows added are copies of a padding row.
 func TestEvenHeights(t *testing.T) {
 	steps := storySteps(t)
@@ -19,7 +19,7 @@ func TestEvenHeights(t *testing.T) {
 	}
 	steps[0].Card = true // a card counts with its margin
 	EvenHeights(steps)
-	grown := 0
+	grown, windows := 0, 0
 	for i, s := range steps {
 		want := h
 		if s.Card {
@@ -27,6 +27,11 @@ func TestEvenHeights(t *testing.T) {
 		}
 		if want < orig[i].Rect.Dy() {
 			want = orig[i].Rect.Dy()
+		}
+		if y := padRow(s.Geo, []*image.NRGBA{orig[i]}); !s.Card && y >= 0 && flatRow(orig[i], y) && !inPanel(s.Geo, y) {
+			// A window keeps its height: the story centres it.
+			want = orig[i].Rect.Dy()
+			windows++
 		}
 		if s.Final.Rect.Dy() != want || s.NoMarks.Rect != s.Final.Rect || s.Blank.Rect != s.Final.Rect {
 			t.Fatalf("step %d: %v / %v / %v, want height %d", i, s.Final.Rect, s.NoMarks.Rect, s.Blank.Rect, want)
@@ -50,7 +55,7 @@ func TestEvenHeights(t *testing.T) {
 			}
 		}
 	}
-	if grown < 2 {
-		t.Fatalf("%d steps grew, the fixture has two shorter ones", grown)
+	if grown+windows < 2 || grown < 1 {
+		t.Fatalf("%d steps grew and %d windows kept their height, the fixture has two shorter ones", grown, windows)
 	}
 }

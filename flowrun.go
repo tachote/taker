@@ -245,6 +245,11 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			}
 		}
 		pieces = append(pieces, pairs...)
+		for _, sp := range st.SaySpeak {
+			if sp != "" {
+				pieces = append(pieces, sp)
+			}
+		}
 		if code := split("say", pieces...); code != 0 {
 			return code
 		}
@@ -317,12 +322,27 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		if err := checkTrace(st, ss); err != nil {
 			return rep.fail(exitUsage, kindUsage, "%s", err)
 		}
+		ss.WatchInline = st.Watch == "inline"
+		ss.Morph = st.Morph
+		if st.Kind != "snap" {
+			// An exchange or a terminal has values, not variables.
+			ss.WatchTitle = "Values"
+			if ss.Lang == "es" {
+				ss.WatchTitle = "Valores"
+			}
+		}
 		ss.BeatVars = traceVars(st, func(v string) string { return tags.beat(rep, norm(v)) })
 		if ss.Geo != nil {
 			letters += len(ss.Geo.Pinnable())
 		}
-		for _, b := range ss.Beats {
+		for j, b := range ss.Beats {
 			fs.Narration = append(fs.Narration, reportNarration(b))
+			spoken := ""
+			if j < len(st.SaySpeak) && st.SaySpeak[j] != "" {
+				// Scrubbed like the words it stands for.
+				spoken = reportNarration(tags.beat(rep, norm(st.SaySpeak[j])))
+			}
+			fs.spoken = append(fs.spoken, spoken)
 		}
 		if st.Kind != "image" {
 			rendered++
@@ -370,17 +390,52 @@ func narrationNormalizer(lits []string, res []*regexp.Regexp) func(string) strin
 // the video and key frame flags. sp is nil in PNG mode.
 func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 	ext := filepath.Ext(cmd.Output)
-	if !strings.EqualFold(ext, ".gif") && !isWebM(cmd.Output) {
+	if !strings.EqualFold(ext, ".gif") && !isVideo(cmd.Output) {
 		stem := strings.TrimSuffix(cmd.Output, ext)
 		rep.helpf("taker flow ... -o %s", stem+".gif")
 		rep.helpf("taker flow ... -o %s", stem+".webm")
-		return rep.fail(exitUsage, kindUsage, "-o must end in .gif or .webm, got %q", cmd.Output)
+		rep.helpf("taker flow ... -o %s", stem+".mp4")
+		return rep.fail(exitUsage, kindUsage, "-o must end in .gif, .webm or .mp4, got %q", cmd.Output)
+	}
+	if isMP4(cmd.Output) && cmd.Lossless {
+		return rep.fail(exitUsage, kindUsage, "--webm-lossless applies to a .webm; an .mp4 is H.264 in yuv420p, which every player takes")
+	}
+	if cmd.Voice != "" {
+		if !isVideo(cmd.Output) {
+			return rep.fail(exitUsage, kindUsage, "--voice needs sound; give -o a .webm or .mp4")
+		}
+		if sp == nil {
+			return rep.fail(exitUsage, kindUsage, "--voice reads a spec's narration; give --spec")
+		}
+	}
+	if cmd.HTML != "" {
+		if !strings.EqualFold(filepath.Ext(cmd.HTML), ".html") {
+			return rep.fail(exitUsage, kindUsage, "--html must end in .html, got %q", cmd.HTML)
+		}
+		if !isVideo(cmd.Output) {
+			rep.helpf("taker flow ... -o %s --html %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".webm", cmd.HTML)
+			return rep.fail(exitUsage, kindUsage, "--html plays a video; give -o a .webm or .mp4")
+		}
+	}
+	if cmd.Storyboard != "" && !strings.EqualFold(filepath.Ext(cmd.Storyboard), ".png") {
+		return rep.fail(exitUsage, kindUsage, "--storyboard must end in .png, got %q", cmd.Storyboard)
+	}
+	if cmd.Subtitles != "" {
+		if err := subsPathOK(cmd.Subtitles); err != nil {
+			return rep.fail(exitUsage, kindUsage, "%v", err)
+		}
+		if sp == nil {
+			return rep.fail(exitUsage, kindUsage, "--subtitles captions a spec's narration; give --spec")
+		}
+	}
+	if !(cmd.Scale >= 0.25 && cmd.Scale <= 1) {
+		return rep.fail(exitUsage, kindUsage, "--scale must be 0.25 to 1, got %g", cmd.Scale)
 	}
 	if cmd.FPS < flowMinFPS || cmd.FPS > flowMaxFPS {
 		return rep.fail(exitUsage, kindUsage, "--fps must be %d to %d, got %d", flowMinFPS, flowMaxFPS, cmd.FPS)
 	}
-	if !isWebM(cmd.Output) && (cmd.Lossless || cmd.FPS != 30) {
-		rep.warn("--fps and --webm-lossless apply to a .webm output; the GIF ignores them")
+	if !isVideo(cmd.Output) && (cmd.Lossless || cmd.FPS != 30) {
+		rep.warn("--fps and --webm-lossless apply to a video output; the GIF ignores them")
 	}
 	var ins []string
 	if sp == nil {
@@ -499,6 +554,8 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		}
 		// The panes' chrome speaks the flow's language, as the band does.
 		b.cfg.Geometry, b.cfg.NoRedactNote, b.cfg.Lang = geo, true, o.lang
+		// The story frames the panes and shows the status in its live chip.
+		b.cfg.Frame, b.cfg.Badges = false, false
 		if final, _ = renderHTTP(b, sub); final == nil {
 			return fail()
 		}
@@ -600,6 +657,18 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 			rep.warn("spec redact does not apply to image step %d (%s); render it with --redact first", i+1, rec)
 		}
 		final = toNRGBA(in.img)
+		if st.URL != "" {
+			// The address is drawn as typed, where no box can go.
+			if rep.scrub(st.URL) != st.URL {
+				return nil, fs, rep.fail(exitUsage, kindUsage, "%s.url: holds a value that redact or redact_re hides; the address bar cannot box it", st.at)
+			}
+			framed, err := render.FrameBrowser(final, st.URL, o.theme)
+			if err != nil {
+				return nil, fs, rep.fail(exitFail, kindOutput, "%s: %v", st.at, err)
+			}
+			final = framed
+			fs.URL = st.URL
+		}
 		ss.Final, ss.Animate = final, render.AnimNone
 		fs.Path, fs.SHA256 = in.path, sha256Hex(in.data)
 		fs.Width, fs.Height = final.Rect.Dx(), final.Rect.Dy()
@@ -700,14 +769,33 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	if lay.Height > render.WarnImageSide {
 		rep.warn("the flow is %dpx tall; shorter steps make it readable", lay.Height)
 	}
+	// The voice reads the lines first: each beat then waits for its own.
+	var voiceClips []voiceClip
+	var voiceFloor func(step, beat int) float64
+	if cmd.Voice != "" && !cmd.DryRun {
+		clips, dir, vr, err := prepareVoice(cmd, o.lang, reports)
+		if errors.Is(err, errNoTTS) {
+			rep.helpf("install a speech program: macOS has say; elsewhere, espeak-ng (apt install espeak-ng)")
+			return rep.fail(exitFail, kindOutput, "--voice: no text-to-speech program (say, espeak-ng) is on PATH")
+		}
+		if err != nil {
+			return rep.fail(exitFail, kindOutput, "--voice: %v", err)
+		}
+		defer os.RemoveAll(dir)
+		voiceClips, voiceFloor, rep.rep.Voice = clips, voiceNeed(clips), vr
+	} else if cmd.Voice != "" {
+		rep.note("dry run: the voice was not recorded, so the beats are timed for reading; a real run holds each beat until its line is said")
+	}
 	cfg := &render.StoryConfig{
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
-		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "",
+		Scale: cmd.Scale, BeatNeedMS: voiceFloor,
+		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
 		Intro: o.intro, Outro: o.outro, Stamp: narrationScrubber(rep)(o.stamp),
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
-	webm := isWebM(cmd.Output)
+	webm := isVideo(cmd.Output)
+	vkind := videoKind(cmd.Output)
 	var (
 		timing    []render.StepTiming
 		keys      []render.Keyframe
@@ -719,16 +807,16 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	)
 	rep.rep.Format = "gif"
 	if webm {
-		rep.rep.Format, rep.rep.FPS = "webm", cmd.FPS
+		rep.rep.Format, rep.rep.FPS = strings.ToLower(vkind), cmd.FPS
 		if o.loop != 0 {
-			rep.warn("--loop applies to a GIF; a WebM's player decides whether it loops")
+			rep.warn("--loop applies to a GIF; a video's player decides whether it loops")
 		}
 		v, err := encodeWebM(cmd.Output, rep, cfg, cmd.Lossless, cmd.DryRun, webmMeta(o.title, flowProvenance(rep)))
 		if errors.Is(err, errNoFFmpeg) {
-			rep.helpf("install ffmpeg with libvpx-vp9 (brew install ffmpeg, apt install ffmpeg)")
+			rep.helpf("install ffmpeg with libvpx-vp9 and libx264 (brew install ffmpeg, apt install ffmpeg)")
 			rep.helpf("taker flow ... -o %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
 			rep.helpf("taker flow ... -o %s --keyframes DIR", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".gif")
-			return rep.fail(exitFail, kindOutput, "a .webm needs ffmpeg on PATH, and none was found; write a .gif, or --keyframes for still PNGs")
+			return rep.fail(exitFail, kindOutput, "a %s needs ffmpeg on PATH, and none was found; write a .gif, or --keyframes for still PNGs", strings.ToLower(filepath.Ext(cmd.Output)))
 		}
 		if v != nil {
 			timing, keys, w, h, frames, duration = v.Steps, v.Keyframes, v.Width, v.Height, v.Frames, v.DurationMS
@@ -826,10 +914,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		}
 		return rep.fail(exitUsage, kindUsage, "description: joining the beats forms a value that redact or redact_re hides; reword the beats around it")
 	}
-	kind := "GIF"
-	if webm {
-		kind = "WebM"
-	}
+	kind := vkind
 	if duration > storyWarnMS {
 		rep.warn("one pass of the %s lasts %.0f s; shorter beats, fewer steps or a higher speed keep it watchable",
 			kind, float64(duration)/1000)
@@ -844,7 +929,50 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 			return rep.fail(exitFail, kindOutput, "%v", err)
 		}
 	}
+	if cmd.Storyboard != "" {
+		if err := writeStoryboard(cmd.Storyboard, rep, o, keys, cmd.DryRun); err != nil {
+			if errors.Is(err, errOutUsage) {
+				return rep.fail(exitUsage, kindUsage, "%v", err)
+			}
+			return rep.fail(exitFail, kindOutput, "%v", err)
+		}
+	}
+	if cmd.Subtitles != "" {
+		if err := writeSubs(cmd.Subtitles, rep, rep.rep.Steps, cmd.DryRun); err != nil {
+			return rep.fail(exitUsage, kindUsage, "%v", err)
+		}
+	}
 	flowErgo(cmd, rep, o, cfg, timing, duration, beatAt)
+	chapters := flowChapters(rep.rep.Steps, duration)
+	if webm {
+		rep.rep.Chapters = chapters
+		if len(voiceClips) > 0 && !cmd.DryRun {
+			if err := mixVoice(cmd.Output, voiceClips, rep.rep.Steps); err != nil {
+				return rep.fail(exitFail, kindOutput, "--voice: %v", err)
+			}
+		}
+		if !cmd.DryRun {
+			if err := muxChapters(cmd.Output, chapters); err != nil {
+				// The video is whole without them: say so and go on.
+				rep.warn("the chapters were not written into the video: %v", err)
+			}
+		}
+	}
+	if cmd.HTML != "" {
+		abs, err := filepath.Abs(cmd.HTML)
+		if err != nil {
+			abs = cmd.HTML
+		}
+		rep.rep.HTML = abs
+		if !cmd.DryRun {
+			if err := writeHTML(cmd.HTML, cmd.Output, rep, o.title, chapters); err != nil {
+				if errors.Is(err, errOutUsage) {
+					return rep.fail(exitUsage, kindUsage, "%v", err)
+				}
+				return rep.fail(exitFail, kindOutput, "--html: %v", err)
+			}
+		}
+	}
 	if webm {
 		rep.rep.Width, rep.rep.Height = w, h
 		if cmd.DryRun {
@@ -852,8 +980,8 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 			return rep.doneDrySize(w, h)
 		}
 		if fi, err := os.Stat(cmd.Output); err == nil && fi.Size() > webmWarnMiB<<20 {
-			rep.warn("the WebM is %.1f MiB, past the %d MiB an evidence slot takes; fewer steps or a higher speed make it lighter",
-				float64(fi.Size())/(1<<20), webmWarnMiB)
+			rep.warn("the %s is %.1f MiB, past the %d MiB an evidence slot takes; fewer steps or a higher speed make it lighter",
+				vkind, float64(fi.Size())/(1<<20), webmWarnMiB)
 		}
 		return rep.done(cmd.Output)
 	}
@@ -930,10 +1058,7 @@ func markRange(letter0, n int) string {
 // box can go, so one that holds a needle is refused like a title — and
 // builds the cards and the stamp.
 func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) string, hides func(string) bool) int {
-	o.stamp = "Replay of a captured exchange"
-	if o.lang == "es" {
-		o.stamp = "Recreación de un intercambio capturado"
-	}
+	o.stamp = stampLine(o.lang, sp)
 	o.stamp += capturedNote(o.lang, sp.CapturedAt)
 	refuse := func(at string) int {
 		return rep.fail(exitUsage, kindUsage, "%s: holds a value that redact or redact_re hides; a card cannot box it, so reword it", at)
@@ -1006,6 +1131,32 @@ func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) strin
 		rep.warn("impact shows on the outro card; add \"outro\": true to show it")
 	}
 	return 0
+}
+
+// stampLine is the line at the foot of every frame: what the viewer is
+// looking at. A flow of exchanges only is a replay of one; code, a
+// terminal or an image beside them is evidence, not an exchange; a demo
+// says its data is made up.
+func stampLine(lang string, sp *flowSpec) string {
+	es := lang == "es"
+	if sp.Demo {
+		if es {
+			return "Demostración con datos inventados"
+		}
+		return "Demo with made-up data"
+	}
+	for _, st := range sp.Steps {
+		if st.Kind != "http" {
+			if es {
+				return "Recreación de evidencia capturada"
+			}
+			return "Replay of captured evidence"
+		}
+	}
+	if es {
+		return "Recreación de un intercambio capturado"
+	}
+	return "Replay of a captured exchange"
 }
 
 // footDate is an RFC 3339 time as "2026-11-28 17:49 UTC", the stamp's form;

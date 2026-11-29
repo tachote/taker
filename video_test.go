@@ -127,7 +127,8 @@ func TestFlowWebMFlags(t *testing.T) {
 	dir := specDir(t)
 	writeSpec(t, dir, "flow.json", goodSpec())
 	for _, args := range [][]string{
-		{"-o", "poc.mp4"},
+		{"-o", "poc.mov"},
+		{"-o", "poc.mp4", "--webm-lossless"},
 		{"-o", "poc.webm", "--fps", "5"},
 		{"-o", "poc.webm", "--fps", "120"},
 	} {
