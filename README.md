@@ -15,6 +15,7 @@ taker auth.py -m "cursor.execute" -c 4 -o code.png          # code, the marked l
 taker http -r request.http -s response.http -o http.png     # a request and its response
 taker term session.txt -m "4812 rows" -o term.png           # a terminal session
 taker frame page.png --url https://app.example.com/admin    # a screenshot in a browser window
+taker trace app.py --call 'login("ana")' -o step.json       # a Python call's real lines and values, as a flow step
 taker flow --example-spec > flow.json                       # a narrated video: start from the example
 taker flow --spec flow.json -o flow.webm --storyboard flow.png --subtitles flow.vtt
 ```
@@ -367,6 +368,30 @@ taker exec --timeout 5 -o port-open.png -- nc -nv 10.0.0.9 443
 taker term ./loot/nmap-scan.txt -m "open" -o ports.png
 ```
 
+### Trace a Python call
+
+```
+taker trace <file.py> --call '<call>' [flags]
+```
+
+`taker trace` runs a Python call under a tracer and writes the code step of a flow from what happened: the lines the call ran, in order (into a function it calls and back), each with the values it found new or changed, as a debugger's watch would show on arriving there. The values are read from the run, not typed.
+
+```bash
+taker trace cards.py --call 'get_cards(" 42 ")' -o step.json
+```
+
+The document holds `step` (a `snap` step: `file`, `lines`, and one silent beat per stop with its `line` and `vars`), the call's `result` and the number of `stops`. Give each beat its `text`, paste `step` into a flow's `steps`, and the trace plays with the Variables panel. What the traced code prints is not in the document.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--call` | | The call, as Python, evaluated in the file's namespace (required) |
+| `--max` | `30` | Most stops recorded (1 to 200); a loop is cut there, with a warning |
+| `--timeout` | `20` | Seconds before the run is killed |
+| `--python` | `python3` | The interpreter |
+| `-o` | `-` | Where to write the JSON; `-` is stdout |
+
+Like `taker exec`, it runs what you name, once, on your machine: trace code you trust. A flow spec still runs nothing, and once the values are in a spec they are text you can edit, so the flow's report marks them `vars_asserted` like any other. Other languages: write the stops by hand (`line`, `vars`).
+
 ### Browser frame
 
 ```
@@ -616,7 +641,7 @@ taker is for one job: evidence that explains itself. Other tools are better at t
 |------|---------------|----------------------------|-----------------------------|
 | [VHS](https://github.com/charmbracelet/vhs) | Terminal GIF, MP4, WebM from a `.tape` script | Drives a real terminal: keys, TUIs, waiting on output, recording a live session into a tape | Code and HTTP steps, marks, narration, captions, chapters, redaction, a report with hashes |
 | [webreel](https://github.com/chintan-projects/webreel) | Narrated demos of a browser, a terminal or an app | Drives a real browser (clicks, drags), several cloud and local voices, LLM script writing | Renders from files with no browser; code traced line by line; every frame cut from the same renders as the stills |
-| [visual-trace](https://github.com/tlyleung/visual-trace), [vardbg](https://github.com/CCExtractor/vardbg) | A Python function's run as a video | Runs the code and reads the real values; draws lists and dicts as cells | Any language (the values are written, and reported as written); HTTP and terminal beside the code |
+| [visual-trace](https://github.com/tlyleung/visual-trace), [vardbg](https://github.com/CCExtractor/vardbg) | A Python function's run as a video | Draws lists and dicts as cells; animates each read and write | `taker trace` reads a Python call's real lines and values too; other languages by hand; HTTP and terminal beside the code |
 | [traceplay](https://github.com/feresbr1/traceplay) | An interactive step-through of an algorithm | A player you scrub step by step; arrays, graphs and trees drawn | Video and still outputs for a report; real captured exchanges |
 | [mellow-lines](https://github.com/kostyniuk/mellow-lines) | Code morphing between versions | Token-level transitions from one version of the code to the next | Everything above; taker does not animate one version into another |
 
