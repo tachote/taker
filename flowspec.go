@@ -1009,9 +1009,17 @@ const exampleSpec = `{
       "kind": "snap",
       "file": "oauth/token.py",
       "mark": ["scope = request.form[\"scope\"]"],
-      "context": 3,
+      "lines": "10-18",
       "caption": "The granted scope is whatever the client asked for",
-      "say": "The token endpoint copies the requested scope without checking it.",
+      "taint": ["read:users write:admin"],
+      "say": [
+        "The token endpoint copies the requested scope without checking it.",
+        {"text": "The scope comes from the form as it was sent.", "line": 12, "pin": "B",
+         "vars": ["scope = read:users write:admin"]},
+        {"line": 13},
+        {"text": "It goes into the token unchanged.", "line": 16, "zoom": true,
+         "vars": ["token.scope = read:users write:admin"]}
+      ],
       "impact": "The scope is never checked."
     },
     {
@@ -1021,6 +1029,7 @@ const exampleSpec = `{
       "mark": ["\"role\": \"admin\""],
       "say": [
         {"text": "With that token, any client lists every admin account.", "at": "cmd:1"},
+        {"text": "The first account it returns is an administrator.", "line": 3},
         {"text": "Two of the accounts it returns have the admin role.", "at": "hold", "focus": true, "zoom": true}
       ],
       "impact": "Any client lists the admin accounts."
