@@ -225,7 +225,7 @@ func (s *story) watchSprite(rows []watchVar, title, at string, hidden int) *imag
 		for x := 0; x < full.Rect.Dx(); x++ {
 			d := roundRectDist(float64(x)+0.5, float64(y)+0.5-4, watchShadow, watchShadow, watchShadow+watchW, float64(watchShadow+h), 12)
 			if k := 1 - d/watchShadow; d > -2 && k > 0 {
-				sp.blend(x, y, color.NRGBA{0, 0, 0, 0xff}, 0.42*k*k)
+				sp.blend(x, y, color.NRGBA{0, 0, 0, 0xff}, 0.42*shadowK(s.ui)*k*k)
 			}
 		}
 	}
@@ -331,25 +331,18 @@ func (s *story) drawWatch(o overlay, st *storyStep, f fxState, a float64) {
 	if cur == nil {
 		cur, k = prev, 1
 	}
-	if prev != nil && prev != cur && k < 1 {
-		r := s.watchRect(st, f, prev)
-		// The panel before stays whole under the new one as it comes in:
-		// two half-faded panels would let the code show through both.
-		blendSprite(o, prev, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a)
+	if cur == nil {
+		return
 	}
-	if cur != nil {
-		r := s.watchRect(st, f, cur)
-		ka := k
-		if prev == nil || prev == cur {
-			ka = max(k, b2f(prev == cur))
+	// The first panel fades in with the stop's values. After it the panel
+	// is replaced at once: it is solid, and two panels half-faded over
+	// each other read as a fault; the bar on the changed rows is the cue.
+	if prev != nil {
+		if f.trPill == 0 {
+			cur = prev // the pointer is still on its way: the values before
 		}
-		blendSprite(o, cur, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a*ka)
+		k = 1
 	}
-}
-
-func b2f(b bool) float64 {
-	if b {
-		return 1
-	}
-	return 0
+	r := s.watchRect(st, f, cur)
+	blendSprite(o, cur, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a*k)
 }

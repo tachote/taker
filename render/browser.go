@@ -76,9 +76,9 @@ func FrameBrowser(shot *image.NRGBA, url string, theme *Theme) (*image.NRGBA, er
 	fillRect(out, page, ui.Bg)
 	at := image.Pt(page.Min.X+(w-b.Dx())/2, page.Min.Y)
 	draw.Draw(out, image.Rectangle{Min: at, Max: at.Add(b.Size())}, shot, b.Min, draw.Src)
-	drawShadow(out, win)
+	drawShadow(out, win, shadowK(ui))
 	roundCorners(out, win, chromeRadius, func(x, y int) color.NRGBA {
-		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y))
+		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y)*shadowK(ui))
 	}, ui.TabBorder)
 	return out, nil
 }

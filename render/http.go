@@ -1039,9 +1039,9 @@ func frameWindow(pane *image.NRGBA, ui UIColors) *image.NRGBA {
 	out := image.NewNRGBA(image.Rect(0, 0, win.Max.X+chromeMargin, win.Max.Y+chromeMargin))
 	fillRect(out, out.Rect, ui.ChromeBg)
 	draw.Draw(out, win, pane, b.Min, draw.Src)
-	drawShadow(out, win)
+	drawShadow(out, win, shadowK(ui))
 	roundCorners(out, win, chromeRadius, func(x, y int) color.NRGBA {
-		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y))
+		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y)*shadowK(ui))
 	}, ui.TabBorder)
 	return out
 }

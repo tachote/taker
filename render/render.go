@@ -913,9 +913,9 @@ func (c *snapCanvas) finish(cfg *Config, ui UIColors, m *metrics) *image.NRGBA {
 	// a light notch into the shadow at every rounded corner.
 	bg := func(x, y int) color.NRGBA { return ui.ChromeBg }
 	if cfg.Shadow {
-		drawShadow(c.out, c.win)
+		drawShadow(c.out, c.win, shadowK(ui))
 		bg = func(x, y int) color.NRGBA {
-			return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(c.win, x, y))
+			return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(c.win, x, y)*shadowK(ui))
 		}
 	}
 	roundCorners(c.out, c.win, chromeRadius, bg, ui.TabBorder)
@@ -1109,7 +1109,7 @@ func ellipsizeLeft(face font.Face, s string, maxWidth int) string {
 // repaints the corners from the background, so shading them was nine tenths
 // of the work for none of the output. Skipping them also means the shadow can
 // be laid after the panel is drawn in place.
-func drawShadow(img *image.NRGBA, win image.Rectangle) {
+func drawShadow(img *image.NRGBA, win image.Rectangle, k float64) {
 	shifted := win.Add(image.Pt(0, shadowOffsetY))
 	b := img.Bounds()
 	y0 := max(b.Min.Y, shifted.Min.Y-shadowSpread)
@@ -1123,11 +1123,20 @@ func drawShadow(img *image.NRGBA, win image.Rectangle) {
 				x = win.Max.X - 1 // jump to the right margin
 				continue
 			}
-			if t := shadowAlphaAt(win, x, y); t > 0 {
+			if t := shadowAlphaAt(win, x, y) * k; t > 0 {
 				img.SetNRGBA(x, y, mix(img.NRGBAAt(x, y), rgb(0, 0, 0), t))
 			}
 		}
 	}
+}
+
+// shadowK scales a shadow for the surface it falls on: on a light canvas
+// the same black reads as a heavy dark edge, so it is drawn much fainter.
+func shadowK(ui UIColors) float64 {
+	if luminance(ui.ChromeBg) > 0.4 {
+		return 0.38
+	}
+	return 1
 }
 
 // shadowAlphaAt is the shadow's opacity at (x, y) for a window at win, zero
