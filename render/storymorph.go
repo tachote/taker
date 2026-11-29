@@ -4,6 +4,8 @@ import (
 	"image"
 	"math"
 	"strings"
+
+	"golang.org/x/image/draw"
 )
 
 // A morph is the walk from one version of a piece of code to the next:
@@ -95,11 +97,26 @@ func (s *story) blankRows(frame *image.NRGBA, st *storyStep) *image.NRGBA {
 
 // drawMorph lays the rows of the walk on fr at u (0..1): the rows that go
 // leave first, the rows that stay travel, the new rows come last.
-func (s *story) drawMorph(fr *image.NRGBA, rows []morphRow, u float64) {
+func (s *story) drawMorph(fr *image.NRGBA, sa, sb *storyStep, rows []morphRow, u float64) {
 	move := easeInOutCubic(clamp01((u - 0.15) / 0.6))
 	out := 1 - clamp01(u/0.3)
 	in := clamp01((u - 0.7) / 0.3)
 	area := image.Rect(0, flowBandH, s.lay.Width, flowBandH+s.lay.ContentH)
+	// One window, growing from the old one's place and size to the new
+	// one's: the new pane, empty of rows, scaled into the rectangle
+	// between the two. Two windows cross-fading in different places read
+	// as a double exposure.
+	fillRect(fr, area, s.ui.ChromeBg)
+	ra, rb := sa.Final.Rect.Add(sa.off()), sb.Final.Rect.Add(sb.off())
+	lerp := func(a, b int) int { return int(math.Round(float64(a) + float64(b-a)*move)) }
+	win := image.Rect(lerp(ra.Min.X, rb.Min.X), lerp(ra.Min.Y, rb.Min.Y), lerp(ra.Max.X, rb.Max.X), lerp(ra.Max.Y, rb.Max.Y)).Add(image.Pt(0, flowBandH))
+	if win == rb.Add(image.Pt(0, flowBandH)) {
+		blit(fr, sb.Blank, sb.Blank.Rect, sb.off().Add(image.Pt(0, flowBandH)))
+	} else {
+		draw.CatmullRom.Scale(fr, win.Intersect(area), sb.Blank, sb.Blank.Rect, draw.Src, nil)
+	}
+	// The rows stay inside the window as it grows.
+	area = area.Intersect(win)
 	for _, r := range rows {
 		switch {
 		case r.from.Empty():

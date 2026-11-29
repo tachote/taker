@@ -1980,7 +1980,7 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 			s.drawCarry(fr, sa, sb, float64(k)/float64(frames))
 		}
 		if morph != nil {
-			s.drawMorph(fr, morph, float64(k)/float64(frames))
+			s.drawMorph(fr, sa, sb, morph, float64(k)/float64(frames))
 		}
 		// One badge leaves before the other comes: two lines of text in
 		// one place never read.

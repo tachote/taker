@@ -66,7 +66,7 @@ func TestMorphBetweenVersions(t *testing.T) {
 	}
 	// At the end of the walk the frame holds the new version's rows.
 	fr := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
-	s.drawMorph(fr, rows, 1)
+	s.drawMorph(fr, sa, sb, rows, 1)
 	for _, r := range rows {
 		if r.to.Empty() {
 			continue

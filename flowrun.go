@@ -245,6 +245,11 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			}
 		}
 		pieces = append(pieces, pairs...)
+		for _, sp := range st.SaySpeak {
+			if sp != "" {
+				pieces = append(pieces, sp)
+			}
+		}
 		if code := split("say", pieces...); code != 0 {
 			return code
 		}
@@ -330,8 +335,14 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		if ss.Geo != nil {
 			letters += len(ss.Geo.Pinnable())
 		}
-		for _, b := range ss.Beats {
+		for j, b := range ss.Beats {
 			fs.Narration = append(fs.Narration, reportNarration(b))
+			spoken := ""
+			if j < len(st.SaySpeak) && st.SaySpeak[j] != "" {
+				// Scrubbed like the words it stands for.
+				spoken = reportNarration(tags.beat(rep, norm(st.SaySpeak[j])))
+			}
+			fs.spoken = append(fs.spoken, spoken)
 		}
 		if st.Kind != "image" {
 			rendered++

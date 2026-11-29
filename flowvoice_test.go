@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,5 +87,38 @@ func TestVoiceFlagRefusals(t *testing.T) {
 	code, stdout, _ := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--voice", "auto", "--json")
 	if rep := decodeReport(t, stdout); code != exitUsage || rep.Error == nil || !strings.Contains(rep.Error.Message, "--voice needs sound") {
 		t.Fatalf("exit %d, %+v", code, rep.Error)
+	}
+}
+
+// A beat's "speak" is what the voice says instead of its text; it is
+// scrubbed like the text, and a secret in it is never said.
+func TestSpeakKey(t *testing.T) {
+	dir := traceDir(t)
+	s := traceSpec(nil)
+	say := s["steps"].([]any)[0].(obj)["say"].([]any)
+	say[1].(obj)["speak"] = "customer id comes from the address"
+	writeSpec(t, dir, "flow.json", s)
+	data, _ := os.ReadFile(filepath.Join(dir, "flow.json"))
+	sp, err := parseFlowSpec(data, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sp.Steps[0].SaySpeak; len(got) != 5 || got[1] != "customer id comes from the address" || got[0] != "" {
+		t.Fatalf("speak parsed as %q", got)
+	}
+	say[1].(obj)["speak"] = 7
+	writeSpec(t, dir, "bad.json", s)
+	code, stdout, _ := runTaker(t, dir, "flow", "--spec", "bad.json", "-o", "x.gif", "--json")
+	if rep := decodeReport(t, stdout); code != exitUsage || rep.Error == nil || !strings.Contains(rep.Error.Message, "steps[0].say[1].speak: must be a string") {
+		t.Fatalf("exit %d, %+v", code, rep.Error)
+	}
+	st := FlowStep{Narration: []string{"Written.", "Also written."}, spoken: []string{"", "Said instead."}}
+	if _, err := exec.LookPath("say"); err != nil {
+		t.Skip("no say on PATH")
+	}
+	e, _ := findTTS()
+	clips, err := speak(e, "", "en", []FlowStep{st}, t.TempDir())
+	if err != nil || len(clips) != 2 || clips[0].ms <= 0 {
+		t.Fatalf("clips %+v, %v", clips, err)
 	}
 }

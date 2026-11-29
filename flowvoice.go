@@ -149,6 +149,9 @@ func speak(e ttsEngine, voice, lang string, steps []FlowStep, dir string) ([]voi
 	var clips []voiceClip
 	for i, st := range steps {
 		for j, line := range st.Narration {
+			if j < len(st.spoken) && st.spoken[j] != "" {
+				line = st.spoken[j]
+			}
 			text := spokenText(line, lang)
 			if text == "" {
 				continue

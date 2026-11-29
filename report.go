@@ -158,7 +158,9 @@ type FlowStep struct {
 	Resolve *StepResolve `json:"resolve,omitempty"`
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
-	cites [][]string
+	// spoken is, per beat, what a voice says instead of the narration.
+	spoken []string
+	cites  [][]string
 	// lines is each beat's trace line, 0 for a beat that is no stop.
 	lines []int
 	// target ("POST /oauth2/token") and status
