@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"image/color"
 	"strconv"
 	"unicode/utf8"
 )
@@ -21,6 +22,7 @@ const (
 	watchMaxLines = 4  // a value longer than this many lines is shortened
 	watchEdge     = 18 // the panel's margin from the area's edge when zoomed
 	watchTitle    = "Variables"
+	watchShadow   = 16 // the sprite's margin, which holds the panel's shadow
 )
 
 // watches reports whether the step shows its trace values in the panel:
@@ -92,7 +94,7 @@ func (s *story) layoutWatch(st *storyStep) {
 		rows := scope
 		for {
 			stop.watch = s.watchSprite(rows, stop.line)
-			if stop.watch.Rect.Dy() <= maxH || len(rows) <= 1 {
+			if stop.watch.Rect.Dy()-2*watchShadow <= maxH || len(rows) <= 1 {
 				break
 			}
 			// Too tall: the oldest value the stop did not change goes.
@@ -119,45 +121,59 @@ func (s *story) wrapValue(v TraceVar, w int) []watchLine {
 	f := s.fonts.callout
 	rs := []rune(v.Value)
 	taint := taintMask(v, len(rs))
+	type cell struct {
+		r    rune
+		role int8
+		w    int
+	}
 	wrap := func(keep []int) []watchLine {
-		var lines []watchLine
-		var line watchLine
-		var run []rune
-		role := int8(-1)
-		x := 0
-		flush := func() {
-			if len(run) > 0 {
-				line = append(line, pillPiece{text: string(run), role: role})
-			}
-			run = nil
-		}
+		cells := make([]cell, 0, len(keep))
 		for _, k := range keep {
-			r, ro := ellipsis, int8(1)
+			c := cell{r: ellipsis, role: 1}
 			if k >= 0 {
-				r = rs[k]
+				c.r = rs[k]
 				if taint[k] {
-					ro = 2
+					c.role = 2
 				}
 			}
-			rw := f.runeW(r, ro == 2)
-			if x+rw > w && x > 0 {
-				flush()
-				lines = append(lines, line)
-				line, x = nil, 0
-				if r == ' ' {
-					continue // a line does not start with the space it broke at
-				}
-			}
-			if ro != role {
-				flush()
-				role = ro
-			}
-			run = append(run, r)
-			x += rw
+			c.w = f.runeW(c.r, c.role == 2)
+			cells = append(cells, c)
 		}
-		flush()
-		if len(line) > 0 {
-			lines = append(lines, line)
+		var lines []watchLine
+		emit := func(line []cell) {
+			var out watchLine
+			for a := 0; a < len(line); {
+				b := a
+				for b < len(line) && line[b].role == line[a].role {
+					b++
+				}
+				run := make([]rune, 0, b-a)
+				for _, c := range line[a:b] {
+					run = append(run, c.r)
+				}
+				out = append(out, pillPiece{text: string(run), role: line[a].role})
+				a = b
+			}
+			lines = append(lines, out)
+		}
+		for start := 0; start < len(cells); {
+			x, end := 0, start
+			for end < len(cells) && (x+cells[end].w <= w || end == start) {
+				x += cells[end].w
+				end++
+			}
+			if end < len(cells) {
+				// Break after the last space of the line's second half,
+				// so a word stays whole when it can.
+				for k := end - 1; k > start+(end-start)/2; k-- {
+					if cells[k].r == ' ' {
+						end = k + 1
+						break
+					}
+				}
+			}
+			emit(cells[start:end])
+			start = end
 		}
 		return lines
 	}
@@ -185,8 +201,20 @@ func (s *story) watchSprite(rows []watchVar, line int) *image.NRGBA {
 		h += lh + len(wrapped[i])*lh + watchRowGap
 	}
 	h += watchPad - watchRowGap
-	img := image.NewNRGBA(image.Rect(0, 0, watchW, h))
-	p := notePainter{img}
+	// The panel floats over the code when the camera zooms: a shadow
+	// under it and a solid surface keep it apart from the text behind.
+	full := image.NewNRGBA(image.Rect(0, 0, watchW+2*watchShadow, h+2*watchShadow))
+	sp := notePainter{full}
+	for y := 0; y < full.Rect.Dy(); y++ {
+		for x := 0; x < full.Rect.Dx(); x++ {
+			d := roundRectDist(float64(x)+0.5, float64(y)+0.5-4, watchShadow, watchShadow, watchShadow+watchW, float64(watchShadow+h), 12)
+			if k := 1 - d/watchShadow; d > -2 && k > 0 {
+				sp.blend(x, y, color.NRGBA{0, 0, 0, 0xff}, 0.42*k*k)
+			}
+		}
+	}
+	p := offsetPainter{sp, watchShadow, watchShadow}
+	box := image.Rect(0, 0, watchW, h)
 	bg := mix(s.narrBg(), strongText(s.narrBg()), 0.05)
 	strong := strongText(bg)
 	muted := mix(strong, bg, 0.45)
@@ -195,7 +223,7 @@ func (s *story) watchSprite(rows []watchVar, line int) *image.NRGBA {
 	if luminance(bg) < 0.35 {
 		taint = mix(taint, rgb(0xff, 0xff, 0xff), 0.25)
 	}
-	pill(p, img.Rect.Inset(1), 12, bg, mix(bg, strong, 0.22), 0.97, 1, 1.2)
+	pill(p, box.Inset(1), 12, bg, mix(bg, strong, 0.22), 1, 1, 1.2)
 	// The head: what the panel is, and the line the values are read at.
 	y := watchPad
 	f.draw(p, watchTitle, -1, watchPad, f.baseline(y, lh), muted, 1, true)
@@ -241,8 +269,16 @@ func (s *story) watchSprite(rows []watchVar, line int) *image.NRGBA {
 		}
 		y += watchRowGap
 	}
-	return img
+	return full
 }
+
+// offsetPainter paints through p, moved by (dx, dy).
+type offsetPainter struct {
+	p      painter
+	dx, dy int
+}
+
+func (o offsetPainter) blend(x, y int, c color.NRGBA, a float64) { o.p.blend(x+o.dx, y+o.dy, c, a) }
 
 // watchRect is where the panel is drawn in the frame for f: beside the
 // window, and at the area's right edge as the camera zooms in (the code
@@ -255,9 +291,9 @@ func (s *story) watchRect(st *storyStep, f fxState, spr *image.NRGBA) image.Rect
 	x0, y0 := float64(st.ox+st.watchAt.X), float64(st.oy+st.watchAt.Y)
 	x1, y1 := float64(s.lay.Width-watchW-watchEdge), float64(watchEdge)
 	x, y := x0+(x1-x0)*k, y0+(y1-y0)*k
-	y = min(y, float64(s.lay.ContentH-spr.Rect.Dy()-watchEdge))
+	y = min(y, float64(s.lay.ContentH-(spr.Rect.Dy()-2*watchShadow)-watchEdge))
 	y = max(y, float64(watchEdge))
-	return image.Rect(int(x), int(y), int(x)+spr.Rect.Dx(), int(y)+spr.Rect.Dy())
+	return image.Rect(int(x), int(y), int(x)+spr.Rect.Dx()-2*watchShadow, int(y)+spr.Rect.Dy()-2*watchShadow)
 }
 
 // drawWatch draws the panel for the stop f is at: the stop before's while
@@ -278,7 +314,7 @@ func (s *story) drawWatch(o overlay, st *storyStep, f fxState, a float64) {
 	}
 	if prev != nil && prev != cur && k < 1 {
 		r := s.watchRect(st, f, prev)
-		blendSprite(o, prev, float64(r.Min.X), float64(r.Min.Y), 1, a*(1-k))
+		blendSprite(o, prev, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a*(1-k))
 	}
 	if cur != nil {
 		r := s.watchRect(st, f, cur)
@@ -286,7 +322,7 @@ func (s *story) drawWatch(o overlay, st *storyStep, f fxState, a float64) {
 		if prev == nil || prev == cur {
 			ka = max(k, b2f(prev == cur))
 		}
-		blendSprite(o, cur, float64(r.Min.X), float64(r.Min.Y), 1, a*ka)
+		blendSprite(o, cur, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a*ka)
 	}
 }
 
