@@ -155,6 +155,10 @@ type StoryStep struct {
 	// WatchInline shows a stop's values in a pill after its line, not in
 	// the watch panel beside the code.
 	WatchInline bool
+	// Morph walks into this step from the step before by moving the rows
+	// the two share (see storymorph.go): one version of the code turning
+	// into the next. It then opens with its rows in place.
+	Morph bool
 	// WatchTitle is the watch panel's head; "" is "Variables".
 	WatchTitle string
 	// Redactions is how many boxes the step's evidence carries, shown
@@ -1380,6 +1384,9 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 			}
 		} else {
 			per := math.Max(18, math.Min(55, 850/math.Max(1, float64(len(rows)))))
+			if st.Morph && st.idx > 0 {
+				per = 0 // the morph brought the rows in: the step opens with them
+			}
 			for range rows {
 				tr.at = append(tr.at, t)
 				t += per
@@ -1924,8 +1931,17 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 			Rect: image.Rect(0, 0, s.lay.Width, s.lay.Height-flowBandH)}
 	}
 	var fade *fader
+	var morph []morphRow
 	if s.cfg.Transition == TransitionFade {
-		fade = newFader(below(a), below(b))
+		fa, fb := a, b
+		if s.morphs(sa, sb, dir) {
+			// The rows travel over the two panes emptied of them.
+			morph = morphRows(sa, sb)
+			fa, fb = s.blankRows(a, sa), s.blankRows(b, sb)
+			frames, ms = max(frames, int(math.Round(float64(frames)*morphMS/float64(ms)))), morphMS
+			delay = float64(ms) / float64(frames) / s.speed
+		}
+		fade = newFader(below(fa), below(fb))
 	}
 	total := 0.0
 	for k := 1; k < frames; k++ {
@@ -1963,6 +1979,9 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 		if s.carries(sa, sb, dir) {
 			s.drawCarry(fr, sa, sb, float64(k)/float64(frames))
 		}
+		if morph != nil {
+			s.drawMorph(fr, morph, float64(k)/float64(frames))
+		}
 		// One badge leaves before the other comes: two lines of text in
 		// one place never read.
 		if sa != nil {
@@ -1987,8 +2006,14 @@ func (s *story) carries(sa, sb *storyStep, dir int) bool {
 	if sa != nil && sb != nil && (sa.fit.z > 1 || sb.fit.z > 1) {
 		return false // a box flies between places at the area's own scale
 	}
+	if s.morphs(sa, sb, dir) {
+		return false // the rows themselves travel
+	}
 	return s.cfg.Transition == TransitionFade && dir > 0 && sa != nil && sb != nil && sb.carry != nil && sb.idx == sa.idx+1
 }
+
+// morphMS is how long a morph between two versions of a code pane takes.
+const morphMS = 1100
 
 // storyRisePx is how far below its place a scene after a card starts.
 // storyFadeMS is a fade between scenes: the old words out, then the new in.

@@ -72,6 +72,7 @@ type specStep struct {
 	SayPin    []string   // a pin given as a mark's letter, resolved once the marks are known
 	SayVars   [][]string // a trace stop's watch values, "name = value", one list per beat
 	Taint     []string   // values a trace's watch values show in the marks' colour
+	Morph     bool       // snap: walk in from the snap step before, row by row
 	URL       string     // image: the address its browser frame shows
 	Watch     string     // "panel" (default) or "inline": where a trace's values show
 	Impact    []string   // the outro's line for each stage
@@ -138,7 +139,7 @@ var (
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
 		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
-		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint", "watch"},
+		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint", "watch", "morph"},
 		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms", "taint", "watch"},
 		"term":  {"file", "title", "chrome", "shadow", "wrap_width", "taint", "watch"},
 		"image": {"file", "url"},
@@ -249,6 +250,15 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 			errs = append(errs, err)
 			sp.Steps = append(sp.Steps, st)
 		}
+		for i, st := range sp.Steps {
+			switch {
+			case !st.Morph:
+			case i == 0 || sp.Steps[i-1].Kind != "snap":
+				errs = append(errs, usageAt(st.at+".morph", "walks in from the snap step before it, and there is none; put it on the second of two snap steps"))
+			case sp.Transition != "" && sp.Transition != "fade":
+				errs = append(errs, usageAt(st.at+".morph", "plays in a fade between the two steps; drop \"transition\": %q", sp.Transition))
+			}
+		}
 	}
 	errs = append(errs, sp.topErgo(&g, top)...)
 	if err := joinSpecErrs(append(g.errs, errs...)...); err != nil {
@@ -353,6 +363,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	st.Impact = g.strs("impact")
 	st.Say, st.SayAt, st.SayFX, st.SayPin, st.SayVars = g.says("say")
 	st.Taint = g.strs("taint")
+	if _, ok := obj["morph"]; ok {
+		st.Morph = g.bool("morph")
+	}
 	if _, ok := obj["watch"]; ok {
 		st.Watch = g.str("watch")
 		if !g.bad["watch"] && st.Watch != "panel" && st.Watch != "inline" {
@@ -1126,6 +1139,10 @@ snap
   animate     auto | reveal | none
   taint       list of strings   none           values a trace stop's vars draw in the marks' red (the
                                                attacker's input as it flows through the code)
+  morph       boolean           false          walk in from the snap step before it by moving the lines the two
+                                               share: the ones that went fade out, the new ones fade in. For two
+                                               versions of the same code (before and after a fix). The step
+                                               then opens with its lines in place. Needs transition "fade"
   watch       panel | inline    panel          where a trace's vars show: a "Variables" panel beside the code
                                                (every value so far, whole, the stop's own lit), or a pill
                                                after each line (shortened to the room the line leaves)

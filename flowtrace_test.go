@@ -74,6 +74,7 @@ func TestTraceRefusals(t *testing.T) {
 		{"watch without stops", traceSpec(obj{"watch": "inline", "taint": nil, "say": []any{"Just words."}}),
 			`steps[0].watch: places the watch values of trace stops, and the step has none`},
 		{"bad watch", traceSpec(obj{"watch": "side"}), `steps[0].watch: must be "panel" or "inline", got "side"`},
+		{"morph on the first step", traceSpec(obj{"morph": true}), `steps[0].morph: walks in from the snap step before it, and there is none`},
 		{"pin off the line", traceSpec(say(obj{"text": "x", "line": 2, "pin": "A"})),
 			`steps[0].say[0].pin: the pinned mark is not on line 2, where the stop is`},
 		{"taint without stops", traceSpec(say("Just words.")),

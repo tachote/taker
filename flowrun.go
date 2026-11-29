@@ -318,6 +318,7 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			return rep.fail(exitUsage, kindUsage, "%s", err)
 		}
 		ss.WatchInline = st.Watch == "inline"
+		ss.Morph = st.Morph
 		if st.Kind != "snap" {
 			// An exchange or a terminal has values, not variables.
 			ss.WatchTitle = "Values"
