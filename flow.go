@@ -195,7 +195,7 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 
 	// A WebM or key frames come from the narrated player, which samples
 	// frames at a fixed rate; without --say it shows each image as it is.
-	if len(cmd.Say) > 0 || isVideo(cmd.Output) || cmd.Keyframes != "" {
+	if len(cmd.Say) > 0 || isVideo(cmd.Output) || cmd.Keyframes != "" || cmd.Storyboard != "" || cmd.Scale != 1 {
 		return sayFlow(cmd, rep, argv, steps, labels)
 	}
 	lay := render.LayoutFlow(steps)

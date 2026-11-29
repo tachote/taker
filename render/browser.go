@@ -53,9 +53,14 @@ func FrameBrowser(shot *image.NRGBA, url string, theme *Theme) (*image.NRGBA, er
 		host, path = rest[:i], rest[i:]
 	}
 	room := pr.Dx() - 2*16
-	for textWidth(m.uiFace, scheme+host+path) > room && len(path) > 1 {
-		r := []rune(path)
-		path = string(r[:len(r)-2]) + "…"
+	// The path loses runes from its end, down to the ellipsis alone.
+	full := []rune(path)
+	for n := len(full) - 1; n >= 0 && textWidth(m.uiFace, scheme+host+path) > room; n-- {
+		path = string(full[:n]) + "…"
+	}
+	if textWidth(m.uiFace, scheme+host+path) > room {
+		// Still too long: the host keeps its end, the registrable part.
+		host = ellipsizeLeft(m.uiFace, host, max(0, room-textWidth(m.uiFace, scheme+path)))
 	}
 	strong, muted := strongText(ui.TabBarBg), ui.LineNumFg
 	x, base := pr.Min.X+16, m.baselineUI(pr.Min.Y, browserPillH)

@@ -33,6 +33,19 @@ func TestFrameBrowserKeepsTheShot(t *testing.T) {
 	if out.NRGBAAt(2, 2) != DefaultTheme.UI.ChromeBg {
 		t.Error("the margin is not the canvas")
 	}
+	// A host wider than the bar, a path of one multi-byte rune, an address
+	// with no path: none panics, each is cut to fit.
+	narrow := image.NewNRGBA(image.Rect(0, 0, 425, 100))
+	for _, u := range []string{
+		"https://a-really-long-subdomain-name.internal.corp.example-company.com/login",
+		"https://a-really-long-subdomain-name.internal.corp.example-company.com/é",
+		"https://a-really-long-subdomain-name.internal.corp.example-company.com",
+		"no-scheme-at-all", "",
+	} {
+		if _, err := FrameBrowser(narrow, u, DefaultTheme); err != nil {
+			t.Fatalf("%q: %v", u, err)
+		}
+	}
 	// A very long address does not run out of the bar.
 	long := "https://app.example.com/" + string(make([]byte, 0)) + "a/very/long/path/that/goes/on/and/on/and/on/and/on/and/on/and/on/and/on/and/on?x=1"
 	if _, err := FrameBrowser(shot, long, DefaultTheme); err != nil {

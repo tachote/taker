@@ -92,6 +92,7 @@ func (s *story) layoutWatch(st *storyStep) {
 		}
 		stop := st.stops[b]
 		rows := scope
+		hidden := 0
 		for {
 			title := st.WatchTitle
 			if title == "" {
@@ -102,12 +103,15 @@ func (s *story) layoutWatch(st *storyStep) {
 				// Two panes number their lines apart: the head says which.
 				at = st.Geo.Panels[stop.panel].Title + " " + at
 			}
-			stop.watch = s.watchSprite(rows, title, at)
+			stop.watch = s.watchSprite(rows, title, at, hidden)
 			if stop.watch.Rect.Dy()-2*watchShadow <= maxH || len(rows) <= 1 {
 				break
 			}
-			// Too tall: the oldest value the stop did not change goes.
-			drop := 0
+			// Too tall: the oldest value the stop did not change goes; when
+			// the stop changed them all, the last. The panel says how many
+			// it leaves out.
+			drop := len(rows) - 1
+			hidden++
 			for i, r := range rows {
 				if !r.changed {
 					drop = i
@@ -199,7 +203,7 @@ func (s *story) wrapValue(v TraceVar, w int) []watchLine {
 }
 
 // watchSprite draws the panel for rows, at the stop on line.
-func (s *story) watchSprite(rows []watchVar, title, at string) *image.NRGBA {
+func (s *story) watchSprite(rows []watchVar, title, at string, hidden int) *image.NRGBA {
 	f := s.fonts.callout
 	lh := f.ascent + f.descent + 7
 	textW := watchW - 2*watchPad - 10
@@ -210,6 +214,9 @@ func (s *story) watchSprite(rows []watchVar, title, at string) *image.NRGBA {
 		h += lh + len(wrapped[i])*lh + watchRowGap
 	}
 	h += watchPad - watchRowGap
+	if hidden > 0 {
+		h += lh
+	}
 	// The panel floats over the code when the camera zooms: a shadow
 	// under it and a solid surface keep it apart from the text behind.
 	full := image.NewNRGBA(image.Rect(0, 0, watchW+2*watchShadow, h+2*watchShadow))
@@ -277,6 +284,10 @@ func (s *story) watchSprite(rows []watchVar, title, at string) *image.NRGBA {
 		}
 		y += watchRowGap
 	}
+	if hidden > 0 {
+		// Values left out for room: said, not silently dropped.
+		f.draw(p, "… +"+strconv.Itoa(hidden), -1, watchPad+10, f.baseline(y-watchRowGap+4, lh), muted, 1, false)
+	}
 	return full
 }
 
@@ -322,7 +333,9 @@ func (s *story) drawWatch(o overlay, st *storyStep, f fxState, a float64) {
 	}
 	if prev != nil && prev != cur && k < 1 {
 		r := s.watchRect(st, f, prev)
-		blendSprite(o, prev, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a*(1-k))
+		// The panel before stays whole under the new one as it comes in:
+		// two half-faded panels would let the code show through both.
+		blendSprite(o, prev, float64(r.Min.X-watchShadow), float64(r.Min.Y-watchShadow), 1, a)
 	}
 	if cur != nil {
 		r := s.watchRect(st, f, cur)

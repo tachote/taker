@@ -22,6 +22,22 @@ func TestSubtitles(t *testing.T) {
 	if len(cues) != 2 || cues[0].end != 3200 {
 		t.Fatalf("cues %+v", cues)
 	}
+	// A trace stop listed first plays last: cues come out in time order,
+	// none ending before it starts.
+	late := flowCues([]FlowStep{{
+		Narration: []string{"Stop.", "First.", "Second."},
+		Resolve: &StepResolve{Beats: []ResolvedBeat{
+			{StartMS: 3000, EndMS: 4000}, {StartMS: 0, EndMS: 3500}, {StartMS: 1500, EndMS: 3000},
+		}},
+	}})
+	if len(late) != 3 || late[0].text != "First." || late[2].text != "Stop." {
+		t.Fatalf("cues out of order: %+v", late)
+	}
+	for _, c := range late {
+		if c.end <= c.start {
+			t.Errorf("cue %+v ends before it starts", c)
+		}
+	}
 	vtt := renderSubs(cues, false)
 	for _, want := range []string{"WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.200\nFirst &lt;b&gt; &amp; co.\n", "2\n00:00:03.200 --> 01:02:03.001\nThird.\n"} {
 		if !strings.Contains(vtt, want) {
@@ -126,5 +142,32 @@ func TestScaleFlag(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(ffmpegArgs(1000, 700, 30, false, nil, "out.webm", 1), " "), "flags=lanczos,") {
 		t.Error("an unscaled video is resampled")
+	}
+}
+
+// A plain image flow honours --storyboard and --scale: they go through
+// the narrated player, as --keyframes does.
+func TestPNGFlowStoryboardAndScale(t *testing.T) {
+	dir := traceDir(t)
+	for _, n := range []string{"a.png", "b.png"} {
+		if code, _, stderr := runTaker(t, dir, "term", "session.txt", "-o", n); code != 0 {
+			t.Fatalf("%s: %s", n, stderr)
+		}
+	}
+	code, stdout, stderr := runTaker(t, dir, "flow", "a.png", "b.png", "-o", "full.gif", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	full := decodeReport(t, stdout)
+	code, stdout, stderr = runTaker(t, dir, "flow", "a.png", "b.png", "-o", "p.gif", "--storyboard", "sb.png", "--scale", "0.5", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	if _, err := os.Stat(filepath.Join(dir, "sb.png")); err != nil || rep.Storyboard == "" {
+		t.Errorf("no storyboard: %v, report %q", err, rep.Storyboard)
+	}
+	if rep.Width >= full.Width || rep.Width < full.Width/2-2 {
+		t.Errorf("scaled flow is %d wide, the full one %d", rep.Width, full.Width)
 	}
 }

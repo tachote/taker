@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -33,13 +34,20 @@ func flowCues(steps []FlowStep) []subCue {
 			cues = append(cues, subCue{b.StartMS, b.EndMS, st.Narration[j]})
 		}
 	}
-	// A cue never runs into the next: players stack overlapping cues.
-	for i := 0; i+1 < len(cues); i++ {
-		if cues[i].end > cues[i+1].start {
-			cues[i].end = cues[i+1].start
+	// In the order they play: a trace stop plays after the step's other
+	// beats wherever the spec lists it. A cue never runs into the next
+	// (players stack overlapping cues), and one left with no time is dropped.
+	slices.SortStableFunc(cues, func(a, b subCue) int { return a.start - b.start })
+	out := cues[:0]
+	for i, c := range cues {
+		if i+1 < len(cues) && c.end > cues[i+1].start {
+			c.end = cues[i+1].start
+		}
+		if c.end > c.start {
+			out = append(out, c)
 		}
 	}
-	return cues
+	return out
 }
 
 // subStamp is ms as "00:00:03.166" (WebVTT) or "00:00:03,166" (SubRip).
