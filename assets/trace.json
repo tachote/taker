@@ -1,0 +1,27 @@
+{
+  "title": "Inyección SQL en getCards",
+  "lang": "es",
+  "steps": [
+    {
+      "label": "Código",
+      "kind": "snap",
+      "file": "cards.mjs",
+      "lang": "javascript",
+      "title": "src/cards.mjs",
+      "mark": ["${customerId}"],
+      "taint": ["x'OR'1'='1"],
+      "say": [
+        "Seguimos customerId desde la petición hasta la consulta SQL.",
+        {"text": "customerId llega de la URL sin validar.", "line": 4,
+         "vars": ["customerId = x'OR'1'='1"]},
+        {"line": 5},
+        {"text": "Pasa tal cual a getCards.", "line": 8},
+        {"text": "getCards lo recibe como parámetro.", "line": 12,
+         "vars": ["customerId = x'OR'1'='1", "table = cards"]},
+        {"text": "Se pega dentro del WHERE con ${...}.", "line": 16, "zoom": true,
+         "vars": ["queryString = SELECT bin, last4, expiration_month FROM cards WHERE customer_id = 'x'OR'1'='1' AND bin IS NOT NULL"]},
+        {"text": "La consulta se ejecuta con la condición del atacante.", "line": 19, "zoom": true}
+      ]
+    }
+  ]
+}

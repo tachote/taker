@@ -146,6 +146,8 @@ type FlowStep struct {
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
 	cites [][]string
+	// lines is each beat's trace line, 0 for a beat that is no stop.
+	lines []int
 	// target ("POST /oauth2/token") and status
 	// ("200 OK") are an HTTP step's endpoint and answer, for the
 	// description; "" when a redaction touches them.
@@ -187,6 +189,12 @@ type ResolvedBeat struct {
 	Fallback bool          `json:"fallback,omitempty"`
 	StartMS  int           `json:"start_ms"`
 	EndMS    int           `json:"end_ms"`
+	// Line is a trace stop's source line; Vars its watch values, scrubbed,
+	// "name = value". VarsAsserted says the values are the author's, not
+	// read from a running program.
+	Line         *int     `json:"line,omitempty"`
+	Vars         []string `json:"vars,omitempty"`
+	VarsAsserted bool     `json:"vars_asserted,omitempty"`
 }
 
 // StepSource is one input file of a played step.

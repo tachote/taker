@@ -41,17 +41,24 @@ type fxState struct {
 	zoomK  int8 // 0..s.zoomSteps
 	pulseK int8 // -1 none, else 0..rippleSteps
 	hot    int8 // the climax's entrance: -1 none, else 0..rippleSteps
+	// The trace: the stop the pointer is at (-1 none), how far it has
+	// travelled there, its values' fade, and the whole trace's fade.
+	trBeat, trMove, trPill, trFade int8
 }
 
 // region is what beat b points at, in step coordinates: its pinned mark,
 // or every mark of the step. Empty when the step has no marks.
 func (st *storyStep) region(b int) image.Rectangle {
-	if st.Geo == nil || len(st.Geo.Marks) == 0 {
+	if st.Geo == nil || (len(st.Geo.Marks) == 0 && st.stopOf(b) == nil) {
 		return image.Rectangle{}
 	}
 	fx := st.fx(b)
 	if fx.Pin > 0 && fx.Pin <= len(st.pins) {
 		return st.Geo.Marks[st.pins[fx.Pin-1]].Rect
+	}
+	if stop := st.stopOf(b); stop != nil {
+		// A trace stop points at its line.
+		return stop.ink
 	}
 	// Every mark; a step with only whole-line highlights points at those.
 	var r image.Rectangle
@@ -103,6 +110,13 @@ const keySettleMS = 450.0
 
 // fxAt is the effects at t ms into the step, with beat b on screen.
 func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
+	f := s.beatFXAt(st, b, t)
+	s.traceAt(st, t, &f)
+	return f
+}
+
+// beatFXAt is the effects of beat b at t, the trace's left out.
+func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 	f := fxState{beat: -1, pulseK: -1, hot: -1}
 	if b < 0 || st.region(b).Empty() {
 		return f
@@ -116,9 +130,16 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 	end := to - s.settleMS(st, b)
 	// In over ms, held, and out by end: the last beat of a stage leaves
 	// its stage settled for a moment, the frame its key frame is cut from.
-	ramp := func(ms float64) float64 {
+	// A run of trace stops goes in once and out once.
+	rampOver := func(from, end, ms float64) float64 {
 		ms = math.Min(ms/s.speed, (end-from)/2)
 		return clamp01(math.Min((t-from)/ms, (end-t)/ms))
+	}
+	ramp := func(ms float64) float64 { return rampOver(from, end, ms) }
+	if st.stopOf(b) != nil {
+		lit := func(x BeatFX) bool { return x.Pin > 0 || x.Focus || x.Callout || x.Zoom }
+		rf, re := s.traceRun(st, b, lit)
+		ramp = func(ms float64) float64 { return rampOver(rf, re, ms) }
 	}
 	if peak := s.climaxPeak(st, b); s.isClimax(st, b) && t >= peak {
 		// The red stays to the outro.
@@ -126,7 +147,12 @@ func (s *story) fxAt(st *storyStep, b int, t float64) fxState {
 	}
 	f.spotK = int8(math.Round(easeInOut(ramp(spotMS)) * float64(s.spotSteps())))
 	if fx.Zoom {
-		f.zoomK = int8(math.Round(easeInOut(ramp(zoomMS)) * float64(s.zoomSteps())))
+		k := ramp(zoomMS)
+		if st.stopOf(b) != nil {
+			rf, re := s.traceRun(st, b, func(x BeatFX) bool { return x.Zoom })
+			k = rampOver(rf, re, zoomMS)
+		}
+		f.zoomK = int8(math.Round(easeInOut(k) * float64(s.zoomSteps())))
 	}
 	if fx.Pin > 0 || st.noted[b] {
 		at := from
@@ -165,6 +191,14 @@ func (st *storyStep) lines(b int) image.Rectangle {
 	reg := st.region(b)
 	if reg.Empty() {
 		return reg
+	}
+	if stop := st.stopOf(b); stop != nil {
+		// The line whole, the pointer beside it and its values after it.
+		out := reg.Union(stop.ink).Union(stop.pill)
+		if st.hasArrow {
+			out = out.Union(st.arrowRect(st.arrowTip, b))
+		}
+		return out
 	}
 	marked := map[[2]int]bool{} // panel, line
 	for _, r := range st.Geo.Rows {
@@ -276,7 +310,7 @@ func (s *story) viewAt(st *storyStep, f fxState) zoomView {
 		return zoomView{z: 1}
 	}
 	k := float64(f.zoomK) / float64(s.zoomSteps())
-	px, py, pw, _ := s.peak(st, int(f.beat))
+	px, py, pw := s.window(st, f)
 	zmax := float64(s.lay.Width) / pw
 	if zmax <= 1+1e-9 {
 		return zoomView{x: px * k, y: py * k, z: 1}
@@ -318,6 +352,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 	o := overlay{img: dst, mask: mask, maskDY: flowBandH}
 	defer s.drawBadges(o, st, v, badges)
 	if f.beat < 0 {
+		s.drawTrace(o, st, f, v)
 		return
 	}
 	b := int(f.beat)
@@ -326,6 +361,18 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 		// The light takes the marked lines whole, so the words around a
 		// mark still read, and the badges of the marks the beat names.
 		lit := reg.Union(v.rect(st.lines(b).Add(st.off())))
+		if stop := st.stopOf(b); stop != nil && int(f.trBeat) == b {
+			// The light follows the pointer.
+			y0, y1 := s.traceBand(st, f)
+			off := st.off()
+			band := v.rectF(float64(stop.band.Min.X+off.X), y0+float64(off.Y), float64(stop.band.Max.X+off.X), y1+float64(off.Y))
+			lit = band.Union(v.rect(stop.ink.Union(stop.pill).Add(off)))
+			if st.hasArrow {
+				ar := st.arrowRect(st.arrowTip, b)
+				ar.Min.Y, ar.Max.Y = int(y0), int(y1)
+				lit = lit.Union(v.rect(ar.Add(off)))
+			}
+		}
 		for _, j := range st.beatBadges(b) {
 			if badges&(1<<st.Geo.Marks[st.pins[j]].Panel) != 0 {
 				lit = lit.Union(st.badgeRect(j, v))
@@ -349,6 +396,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			}
 		}
 	}
+	s.drawTrace(o, st, f, v)
 	if f.pulseK >= 0 {
 		k := float64(f.pulseK) / rippleSteps
 		grow := 2 + (pulseMax-2)*easeOutQuart(k)
@@ -523,6 +571,9 @@ func (st *storyStep) beatBadges(b int) []int {
 	if p := st.fx(b).Pin; p > 0 && p <= len(st.pins) {
 		return []int{p - 1}
 	}
+	if st.fx(b).Line > 0 {
+		return st.lineMarks(b)
+	}
 	out := make([]int, len(st.pins))
 	for j := range out {
 		out[j] = j
@@ -560,6 +611,9 @@ func (s *story) peakView(st *storyStep, b int) zoomView {
 		return zoomView{z: 1}
 	}
 	px, py, pw, _ := s.peak(st, b)
+	if w, ok := st.trWin[b]; ok {
+		px, py, pw = w[0], w[1], w[2]
+	}
 	return zoomView{x: px, y: py, z: float64(s.lay.Width) / pw}
 }
 
@@ -609,6 +663,12 @@ func (s *story) occupancy(st *storyStep, v zoomView) *occupied {
 	}
 	for _, m := range st.Geo.Marks {
 		set(m.Rect.Inset(-4), true)
+	}
+	for _, b := range st.stopBeats {
+		set(st.stops[b].pill.Inset(-6), true)
+		if st.hasArrow {
+			set(st.arrowRect(st.arrowTip, b), true)
+		}
 	}
 	br := int(badgeR) + 3
 	for _, c := range st.badges {

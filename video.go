@@ -212,6 +212,16 @@ func flowStages(steps []FlowStep, lang string) []flowStage {
 			}
 		}
 		for j, n := range st.Narration {
+			if j < len(st.lines) && st.lines[j] > 0 {
+				// A trace stop says its line first, so the text can be
+				// followed in the code without the video.
+				word := "Line"
+				if lang == "es" {
+					word = "Línea"
+				}
+				n = strings.TrimSpace(word + " " + strconv.Itoa(st.lines[j]) + ": " + n)
+				n = strings.TrimSuffix(n, ":")
+			}
 			if j < len(st.cites) {
 				if c := render.CiteMarks(lang, st.cites[j]); c != "" {
 					n = strings.TrimRight(strings.TrimSpace(n), ".") + " " + c

@@ -66,10 +66,12 @@ type specStep struct {
 	Say       []string
 	SayAt     []string // the moment each beat starts at; "" plays it in order
 	SayFX     []render.BeatFX
-	SayPin    []string // a pin given as a mark's letter, resolved once the marks are known
-	Impact    []string // the outro's line for each stage
-	labelsKey bool     // the labels came as "labels", not "label"
-	sayList   bool     // "say" came as a list: messages index its beats
+	SayPin    []string   // a pin given as a mark's letter, resolved once the marks are known
+	SayVars   [][]string // a trace stop's watch values, "name = value", one list per beat
+	Taint     []string   // values a trace's watch values show in the marks' colour
+	Impact    []string   // the outro's line for each stage
+	labelsKey bool       // the labels came as "labels", not "label"
+	sayList   bool       // "say" came as a list: messages index its beats
 	Anim      string
 
 	File, Request, Response string
@@ -131,7 +133,7 @@ var (
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
 		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
-		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line"},
+		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint"},
 		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
 		"term":  {"file", "title", "chrome", "shadow", "wrap_width"},
 		"image": {"file"},
@@ -331,7 +333,8 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 		}
 	}
 	st.Impact = g.strs("impact")
-	st.Say, st.SayAt, st.SayFX, st.SayPin = g.says("say")
+	st.Say, st.SayAt, st.SayFX, st.SayPin, st.SayVars = g.says("say")
+	st.Taint = g.strs("taint")
 	_, sayStr := obj["say"].(string)
 	st.sayList = len(st.Say) > 0 && !sayStr
 	for j, a := range st.SayAt {
@@ -388,7 +391,8 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 		if st.SayAt[j] != "" {
 			where = fmt.Sprintf("%s.say[%d]", at, j)
 		}
-		if strings.TrimSpace(b) == "" {
+		if strings.TrimSpace(b) == "" && !(j < len(st.SayFX) && st.SayFX[j].Line > 0 && !st.SayFX[j].Callout) {
+			// Only a trace stop may be silent: a step over the line.
 			errs = append(errs, usageAt(where, "is empty"))
 		} else if strings.ContainsFunc(b, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r == render.RedactRune) }) {
 			errs = append(errs, usageAt(where, "holds a control or private-use character"))
@@ -620,63 +624,115 @@ func (g *getter) strs(k string) []string {
 var sayAtRe = regexp.MustCompile(`^(request|send|response|reveal|marks|show|hold|cmd:[1-9][0-9]*)$`)
 
 // says takes narration: a string, or a list whose items are strings (played
-// in order) or {"text": ..., "at": ...} objects tied to a moment.
-func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX, pins []string) {
+// in order) or {"text": ..., "at": ...} objects tied to a moment. A beat
+// object with "line" is a trace stop; its "vars" are the watch values there.
+func (g *getter) says(k string) (texts, ats []string, fxs []render.BeatFX, pins []string, vars [][]string) {
 	v, ok := g.obj[k]
 	if !ok || v == nil {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	if t, ok := v.(string); ok {
 		if t == "" {
 			g.fail(k, "is empty")
 		}
-		return []string{t}, []string{""}, []render.BeatFX{{}}, []string{""}
+		return []string{t}, []string{""}, []render.BeatFX{{}}, []string{""}, [][]string{nil}
 	}
 	list, ok := v.([]any)
 	if !ok {
 		g.fail(k, "must be a string or a list of beats, got %s", jsonKind(v))
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	for i, e := range list {
 		item := fmt.Sprintf("%s[%d]", k, i)
 		switch t := e.(type) {
 		case string:
-			texts, ats, fxs, pins = append(texts, t), append(ats, ""), append(fxs, render.BeatFX{}), append(pins, "")
+			texts, ats, fxs, pins, vars = append(texts, t), append(ats, ""), append(fxs, render.BeatFX{}), append(pins, ""), append(vars, nil)
 		case map[string]any:
 			if err := checkKeys(g.path(item), t, specSayKeys); err != nil {
 				g.add(k, err)
-				return nil, nil, nil, nil
+				return nil, nil, nil, nil, nil
 			}
 			text, _ := t["text"].(string)
 			at, isStr := t["at"].(string)
 			if _, ok := t["text"].(string); !ok {
-				g.fail(item+".text", "must be a string, got %s", jsonKind(t["text"]))
-				return nil, nil, nil, nil
+				if _, stop := t["line"]; !stop || t["text"] != nil {
+					g.fail(item+".text", "must be a string, got %s", jsonKind(t["text"]))
+					return nil, nil, nil, nil, nil
+				}
 			}
 			if _, given := t["at"]; given && !isStr {
 				g.fail(item+".at", "must be a string, got %s", jsonKind(t["at"]))
-				return nil, nil, nil, nil
+				return nil, nil, nil, nil, nil
 			}
 			if at != "" && !sayAtRe.MatchString(at) {
 				g.fail(item+".at", "must be request, send, response, reveal, marks, show, hold or cmd:N (the Nth \"$ \" command)")
-				return nil, nil, nil, nil
+				return nil, nil, nil, nil, nil
 			}
 			before := len(g.errs)
 			fx, pin := g.beatFX(item, t)
+			vs := g.traceVars(item, t, fx.Line > 0)
 			if len(g.errs) > before {
-				return nil, nil, nil, nil
+				return nil, nil, nil, nil, nil
 			}
-			texts, ats, fxs, pins = append(texts, text), append(ats, at), append(fxs, fx), append(pins, pin)
+			if text == "" && fx.Line == 0 {
+				g.fail(item+".text", "is empty; only a trace stop (\"line\") may be silent")
+				return nil, nil, nil, nil, nil
+			}
+			texts, ats, fxs, pins, vars = append(texts, text), append(ats, at), append(fxs, fx), append(pins, pin), append(vars, vs)
 		default:
 			g.fail(item, "must be a string or {\"text\": ..., \"at\": ...}, got %s", jsonKind(e))
-			return nil, nil, nil, nil
+			return nil, nil, nil, nil, nil
 		}
 	}
-	return texts, ats, fxs, pins
+	return texts, ats, fxs, pins, vars
+}
+
+// traceVars reads a trace stop's "vars": a list of "name = value" strings,
+// in the order the watch shows them.
+func (g *getter) traceVars(item string, t map[string]any, stop bool) []string {
+	v, given := t["vars"]
+	if !given || v == nil {
+		return nil
+	}
+	if !stop {
+		g.fail(item+".vars", "needs \"line\": watch values belong to a trace stop, the line they hold at")
+		return nil
+	}
+	list, ok := v.([]any)
+	if !ok {
+		g.fail(item+".vars", "must be a list of \"name = value\" strings, got %s", jsonKind(v))
+		return nil
+	}
+	var out []string
+	seen := map[string]int{}
+	for j, e := range list {
+		at := fmt.Sprintf("%s.vars[%d]", item, j)
+		s, ok := e.(string)
+		if !ok {
+			g.fail(at, "must be a \"name = value\" string, got %s", jsonKind(e))
+			return nil
+		}
+		name, _, found := strings.Cut(s, "=")
+		name = strings.TrimSpace(name)
+		switch {
+		case !found || name == "":
+			g.fail(at, "must read \"name = value\": a name, \"=\", then the value")
+			return nil
+		case strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Co, r) }):
+			g.fail(at, "holds a control or private-use character; a watch value is one line")
+			return nil
+		case seen[name] > 0:
+			g.fail(at, "has the name of vars[%d]; a stop shows each value once", seen[name]-1)
+			return nil
+		}
+		seen[name] = j + 1
+		out = append(out, s)
+	}
+	return out
 }
 
 // specSayKeys are the keys of a beat object.
-var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom"}
+var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "vars"}
 
 // beatFX reads how a beat points at the evidence: "pin" (a mark's letter,
 // returned to be resolved once the marks are known, or its number in the
@@ -693,7 +749,10 @@ func (g *getter) beatFX(item string, t map[string]any) (render.BeatFX, string) {
 		delete(t, "pin")
 		sub.obj = t
 	}
-	fx := render.BeatFX{Pin: sub.int("pin"), Focus: sub.bool("focus"), Zoom: sub.bool("zoom")}
+	fx := render.BeatFX{Pin: sub.int("pin"), Focus: sub.bool("focus"), Zoom: sub.bool("zoom"), Line: sub.int("line")}
+	if _, given := t["line"]; given && sub.err == nil && fx.Line < 1 {
+		sub.fail("line", "must be a source line number, 1 or more, got %d", fx.Line)
+	}
 	switch style := sub.str("style"); style {
 	case "", "footer":
 	case "callout":
@@ -1009,6 +1068,8 @@ snap
   file        path              (required)     the source file
   lines, first_line, context, hl, lang, title, chrome, shadow, wrap_width   as taker snap
   animate     auto | reveal | none
+  taint       list of strings   none           values a trace stop's vars draw in the marks' red (the
+                                               attacker's input as it flows through the code)
 
 image
   file        path              (required)     a finished PNG, shown as it is: no redact, mark or caption
@@ -1042,6 +1103,14 @@ Beats (a say item as an object)
                                                beat plays; a pin, a callout or a zoom dims the same way
   zoom        bool              false          ease in on the pinned mark (or all the marks) and back out; the
                                                image is scaled, never rendered again
+  line        integer           none           snap only: a trace stop, like a debugger paused on that source
+                                               line (as numbered in the file). A yellow pointer moves to it, the
+                                               line is lit behind the text, and past stops leave a dot. Must be
+                                               a line the snap shows. text may be "" or left out: a silent step.
+                                               Stops play after the reveal, in order; "at" is refused on them
+  vars        list of strings   none           with line: the values at that stop, "name = value", in a pill
+                                               after the line. A value that changed since the last stop is
+                                               bright, one that did not is muted; old pills fade out
   Card text, impact lines and callouts go through the same redaction as narration; a value that
   redact or redact_re hides is refused on a card, which draws one line and cannot box it.
 

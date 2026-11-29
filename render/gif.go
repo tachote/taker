@@ -118,6 +118,12 @@ type frameSink struct {
 	jobs   chan sinkJob
 	wg     sync.WaitGroup
 	mu     sync.Mutex
+	// pins are colours every frame that holds them keeps exact: the
+	// surfaces. Left to each frame's palette, a surface a few levels from
+	// another in its bucket comes out in one frame's shade or the other's,
+	// and text cleared off it leaves its shape behind. Set before the first
+	// frame.
+	pins map[uint32]bool
 }
 
 type sinkJob struct {
@@ -136,7 +142,7 @@ func newFrameSink(w, h int) *frameSink {
 		go func() {
 			defer s.wg.Done()
 			for j := range s.jobs {
-				p := quantize(j.img)
+				p := quantizePinned(j.img, s.pins)
 				s.mu.Lock()
 				s.out[j.i] = p
 				s.mu.Unlock()
@@ -346,7 +352,10 @@ func diffRect(a, b *image.NRGBA, r image.Rectangle) image.Rectangle {
 //
 // A pixel with alpha 0 is "unchanged" (see delta): it maps to a transparent
 // entry kept at the end of the palette, and the colours get one entry less.
-func quantize(img *image.NRGBA) *image.Paletted {
+func quantize(img *image.NRGBA) *image.Paletted { return quantizePinned(img, nil) }
+
+// quantizePinned is quantize with the pinned colours img holds kept exact.
+func quantizePinned(img *image.NRGBA, pins map[uint32]bool) *image.Paletted {
 	clear := hasClear(img)
 	size := 256
 	if clear {
@@ -357,7 +366,18 @@ func quantize(img *image.NRGBA) *image.Paletted {
 	}
 	var h histogram
 	h.add(img)
-	pal := h.palette(size)
+	pinAt := map[uint32]uint8{}
+	var pal color.Palette
+	for _, k := range present(img, pins) {
+		pinAt[k] = uint8(len(pal))
+		pal = append(pal, keyColor(k))
+	}
+	for _, c := range h.palette(size - len(pal)) {
+		n := c.(color.NRGBA)
+		if _, dup := pinAt[rgbKey(n.R, n.G, n.B)]; !dup {
+			pal = append(pal, c)
+		}
+	}
 	var lut [1 << 15]uint8
 	h.fillLUT(&lut, pal)
 	ti := uint8(len(pal))
@@ -367,6 +387,7 @@ func quantize(img *image.NRGBA) *image.Paletted {
 	out := image.NewPaletted(img.Rect, pal)
 	pix := img.Pix
 	b := img.Rect
+	last, li := uint32(1<<31), uint8(0)
 	for y := 0; y < b.Dy(); y++ {
 		src := pix[y*img.Stride : y*img.Stride+b.Dx()*4]
 		dst := out.Pix[y*out.Stride : y*out.Stride+b.Dx()]
@@ -376,9 +397,47 @@ func quantize(img *image.NRGBA) *image.Paletted {
 				dst[x] = ti
 				continue
 			}
-			dst[x] = lut[bucket(p[0], p[1], p[2])]
+			if k := rgbKey(p[0], p[1], p[2]); k != last {
+				last = k
+				if i, ok := pinAt[k]; ok {
+					li = i
+				} else {
+					li = lut[bucket(p[0], p[1], p[2])]
+				}
+			}
+			dst[x] = li
 		}
 	}
+	return out
+}
+
+// present is the pins img holds, in a fixed order.
+func present(img *image.NRGBA, pins map[uint32]bool) []uint32 {
+	if len(pins) == 0 {
+		return nil
+	}
+	found := map[uint32]bool{}
+	b := img.Rect
+	last := uint32(1 << 31)
+	for y := 0; y < b.Dy() && len(found) < len(pins); y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+b.Dx()*4]
+		for i := 0; i < len(row); i += 4 {
+			if row[i+3] == 0 {
+				continue
+			}
+			if k := rgbKey(row[i], row[i+1], row[i+2]); k != last {
+				last = k
+				if pins[k] {
+					found[k] = true
+				}
+			}
+		}
+	}
+	out := make([]uint32, 0, len(found))
+	for k := range found {
+		out = append(out, k)
+	}
+	slices.Sort(out)
 	return out
 }
 

@@ -233,8 +233,29 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			}
 			return rep.fail(exitUsage, kindUsage, "%s.%s: a value that redact or redact_re hides is split across beats or lines; no box can hide it, so reword it", st.at, key)
 		}
-		if code := split("say", st.Say...); code != 0 {
+		// A watch value is read beside the words and beside its name: check
+		// the values right after the beats, then each name with its value.
+		pieces := slices.Clone(st.Say)
+		var pairs []string
+		for _, vs := range st.SayVars {
+			for _, v := range vs {
+				name, value, _ := strings.Cut(v, "=")
+				pieces = append(pieces, strings.TrimSpace(value))
+				pairs = append(pairs, strings.TrimSpace(name), strings.TrimSpace(value))
+			}
+		}
+		pieces = append(pieces, pairs...)
+		if code := split("say", pieces...); code != 0 {
 			return code
+		}
+		// A watch value's name is drawn as typed, never boxed.
+		for j, vs := range st.SayVars {
+			for k, v := range vs {
+				name, _, _ := strings.Cut(v, "=")
+				if hides(norm(name)) {
+					return rep.fail(exitUsage, kindUsage, "%s.say[%d].vars[%d]: the name holds a value that redact or redact_re hides; only the value can be boxed, so rename it", st.at, j, k)
+				}
+			}
 		}
 		if code := split("caption", st.Caption); code != 0 {
 			return code
@@ -293,6 +314,10 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		if err := checkBeatFX(st, ss, letters); err != nil {
 			return rep.fail(exitUsage, kindUsage, "%s", err)
 		}
+		if err := checkTrace(st, ss); err != nil {
+			return rep.fail(exitUsage, kindUsage, "%s", err)
+		}
+		ss.BeatVars = traceVars(st, func(v string) string { return tags.beat(rep, norm(v)) })
 		if ss.Geo != nil {
 			letters += len(ss.Geo.Pinnable())
 		}
@@ -757,9 +782,26 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 			marks[m.Letter] = rm
 			res.Marks = append(res.Marks, rm)
 		}
-		for _, b := range t.Beats {
+		for j, b := range t.Beats {
 			reports[i].cites = append(reports[i].cites, b.Cites)
 			rb := ResolvedBeat{Moment: b.Moment, Marks: b.Cites, Style: b.Style, Fallback: b.Fallback, StartMS: b.StartMS, EndMS: b.EndMS}
+			if j < len(steps[i].BeatFX) && steps[i].BeatFX[j].Line > 0 {
+				line := steps[i].BeatFX[j].Line
+				rb.Line = &line
+				for len(reports[i].lines) < j {
+					reports[i].lines = append(reports[i].lines, 0)
+				}
+				reports[i].lines = append(reports[i].lines, line)
+				var vars []render.TraceVar
+				if j < len(steps[i].BeatVars) {
+					vars = steps[i].BeatVars[j]
+				}
+				for _, v := range vars {
+					rb.Vars = append(rb.Vars, reportNarration(v.Name+" = "+v.Value))
+				}
+				// The values are the author's, not read from a debugger.
+				rb.VarsAsserted = len(rb.Vars) > 0
+			}
 			if m, ok := marks[b.Pin]; ok {
 				rb.Pin = &m
 			}
@@ -851,6 +893,9 @@ func checkBeatFX(st *specStep, ss *render.StoryStep, letter0 int) error {
 		}
 		if fx == (render.BeatFX{}) && pin == "" {
 			continue
+		}
+		if fx.Line > 0 && fx.Pin == 0 && pin == "" {
+			continue // a trace stop points at its line (checkTrace)
 		}
 		at := fmt.Sprintf("%s.say[%d]", st.at, j)
 		switch {

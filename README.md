@@ -397,7 +397,7 @@ Every step takes these keys:
 | `kind` | `http`, `term`, `snap` or `image`. May be left out when a step has `request`/`response` (http) or a `.png` `file` (image) |
 | `label` | Name in the step band (default `Step N`, counting circles) |
 | `labels` | Instead of `label`, for a sent `http` step: two names, such as `["Request", "Response"]`. The step takes two circles: the band follows the request across and turns to the second in the frame the status chip shows the status, with the narration chip and the progress bar, which measures the current stage |
-| `say` | Narration: a string, or a list of beats. A beat is a string or an object (`text`, `at`, `pin`, `style`, `focus`, `zoom`; see below). A beat wraps to at most 2 lines of the narration card, or 3 of a callout; longer is refused with the advice to split it into beats |
+| `say` | Narration: a string, or a list of beats. A beat is a string or an object (`text`, `at`, `pin`, `style`, `focus`, `zoom`, `line`, `vars`; see below). A beat wraps to at most 2 lines of the narration card, or 3 of a callout; longer is refused with the advice to split it into beats |
 | `impact` | What the stage showed, one line on the outro card; a list of two on a two-label step (a single line goes with the second stage) |
 | `animate` | `auto` (default) or one of: `send`, `reveal`, `none` for `http`; `type`, `reveal`, `none` for `term`; `reveal`, `none` for `snap`; `none` for `image` |
 | `mark`, `mark_re`, `max_marks` | As `-m`, `--mark-re` and `--max-marks` |
@@ -410,7 +410,7 @@ And the keys of their own command:
 |------|------|---------|
 | `http` | `request`, `response` or `file` (a combined capture), or `har` (a HAR export) with `entry` (its index, from 0) or `match` (`{"method": "GET", "url": "<substring>"}`, exactly one entry; a selector that finds none or several lists the entries); `hr`, `hs`, `nr`, `ns`, `context`, `wrap_width`; `elapsed_ms` (the time on the status chip; it must be the measured value, such as the time the proxy recorded for the exchange, never a guess; left out, the chip shows only the status and the sending chip no count; taker warns when no chip shows it) | `taker http -r -s -f --hr --hs --nr --ns -c --wrap-width` |
 | `term` | `file` (a saved transcript), `title`, `chrome`, `shadow`, `wrap_width` | `taker term` |
-| `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line` | `taker <file> -n -c -H --lang ...` |
+| `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line`; `taint` (values a trace's `vars` draw in the marks' red, see [Code trace](#code-trace)) | `taker <file> -n -c -H --lang ...` |
 | `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
 
 A step's settled frame is the PNG its own command writes with the same keys, before GIF quantization; the tests compare them pixel for pixel. Three differences: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed; and every step sits on the background as a card with a soft shadow. A step shorter than the tallest is grown to its height by repeating a row of its own bottom padding, so the panes end at the same place in every step and nothing jumps between them. A code or terminal window is a card already; an HTTP step's panes, which have no window, are inset 24 px with their corners rounded. The card's corners and shadow are chrome over the render, as the badges are. In a Spanish flow (`"lang": "es"`) an HTTP pane's chrome is in Spanish too: `Petición`/`Respuesta`, and the tabs `Legible`, `Crudo`, `Hex`, `Vista`; the `taker http` PNG stays in Burp's English.
@@ -440,9 +440,34 @@ A beat object can also point at the evidence. Marks are lettered A, B, C, ... ac
 | `focus` | `false` | Dim everything but the pinned mark (or all the marks) and the lines it sits on while the beat plays: halfway toward black on a dark theme, toward the background on a light one, so the request line and host still read. A pin, a callout or a zoom dims the same way |
 | `zoom` | `false` | Ease in on the pinned mark (or all the marks), up to 1.6×, and back out before the beat ends. The scale moves at an even pace for the eye (log-scale) about a fixed point, so the mark does not drift, and a sliver of the neighbouring pane is cut from the view |
 
+| `line` | | `snap` only: a trace stop on that source line (see [Code trace](#code-trace)). `text` may then be left out or empty: a silent step |
+| `vars` | | With `line`: the values at the stop, a list of `"name = value"` strings |
+
 A pin past the step's marks, a letter of another step's mark, a pin on a step whose highlights are only whole lines, or a callout on a step without marks, is refused with the beat's path.
 
 A plain string beat starts at the next moment that opens a part of the step and has no beat yet: the request, the response, the first command, the reveal. Beats left over follow, each with a still pause of its own, before the step settles. A beat with `at` starts at that moment; one beat per moment, and a moment the step does not have is refused with the list of the ones it has. A beat stays up as long as it takes to type and read: when it needs longer than its moments last, the step waits; a beat about the request keeps the request on screen, marks up, until it is read, and only then is the request sent.
+
+#### Code trace
+
+A `snap` step can walk the code like a debugger paused on each line. A beat with `line` is a trace stop: a yellow pointer moves to that line in the margin, the line is lit behind its text (only where the code draws nothing, so no glyph is tinted), and each line passed keeps a small dot, so the path reads at a glance. The narration chip names the line (`Paso 1 · Código · L16`) and the description starts the beat with it (`Línea 16: ...`).
+
+```json
+"taint": ["x'OR'1'='1"],
+"say": [
+  "We follow customerId from the request to the SQL query.",
+  {"text": "customerId comes from the URL unchecked.", "line": 4, "vars": ["customerId = x'OR'1'='1"]},
+  {"line": 5},
+  {"text": "It is pasted into the WHERE clause.", "line": 16, "pin": "A", "zoom": true,
+   "vars": ["queryString = SELECT ... WHERE customer_id = 'x'OR'1'='1' ..."]},
+  {"text": "The query runs with the attacker's condition.", "line": 19}
+]
+```
+
+- **Order and timing.** Stops play after the code is revealed, in the order written; `at` is refused on them. The pointer travels 170 ms plus 14 ms per row (at most 380 ms), rests 120 ms, and only then does the text start. A silent stop (`{"line": 5}`) holds at least 650 ms. The trace fades out before the step settles, so its key frame is the clean evidence.
+- **Values.** `vars` show in a pill after the line's last character, in the narration's sans: a value new or changed since the last stop is bright, an unchanged one muted, and the `taint` strings in the marks' red. The last 3 stops' pills stay, faded. A long line puts its pill in the free row above or below it; a pill too wide for any room is shortened in the middle, always keeping the taint in view (`SELECT bi… = 'x'OR'1'='1' AN… NOT NULL`). With no free room at all, the stop plays without values and taker warns.
+- **With other keys.** `focus` dims all but the line; `zoom` eases in once for a run of zooming stops, pans from line to line (it keeps the view while the line stays inside it), and eases out once; `pin` must name a mark on the stop's line.
+- **Example.** [`assets/trace.json`](assets/trace.json) walks a synthetic handler ([`assets/cards.mjs`](assets/cards.mjs)) from the request to the query, with values, a silent stop and a zoom.
+- **Checks.** `line` must be a line the snap shows (else: `line 8 is not in the snap, which shows lines 1-4; widen "lines" or "context"`). Values are narration: scrubbed like it (a redacted value is its box, `<redacted S1>` in the report), checked with the beats for a secret split across them, and a name that holds a redacted value is refused. The report gives each stop's `line`, its `vars` and `vars_asserted: true`: the values are the author's statement, not read from a running program.
 
 #### How each kind plays
 

@@ -1,0 +1,152 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const traceCode = `export async function handler(req, res) {
+  const customerId = req.params.id;
+  const cards = await getCards(customerId);
+  res.json(cards);
+}
+
+async function getCards(customerId) {
+  const sql = "SELECT * FROM cards WHERE customer = '" + customerId + "'";
+  return db.query(sql);
+}
+`
+
+// traceSpec is a one-step flow that walks traceCode; say replaces its
+// beats when given.
+func traceSpec(step obj) obj {
+	st := obj{"label": "Code", "kind": "snap", "file": "cards.js", "lines": "1-9", "mark": "+ customerId +",
+		"taint": []any{"x'OR'1'='1"},
+		"say": []any{
+			"handler() passes the id to the query.",
+			obj{"text": "customerId comes from the URL.", "line": 2, "vars": []any{"customerId = x'OR'1'='1"}},
+			obj{"line": 3},
+			obj{"text": "It is pasted into the SQL.", "line": 8, "pin": "A",
+				"vars": []any{"customerId = x'OR'1'='1", "sql = SELECT * FROM cards WHERE customer = 'x'OR'1'='1'"}},
+			obj{"text": "And run as is.", "line": 9, "zoom": true},
+		}}
+	for k, v := range step {
+		st[k] = v
+	}
+	return obj{"title": "SQLi", "lang": "es", "redact": []any{specSecret}, "steps": []any{st}}
+}
+
+func traceDir(t *testing.T) string {
+	t.Helper()
+	dir := specDir(t)
+	writeFiles(t, dir, map[string]string{"cards.js": traceCode})
+	return dir
+}
+
+// A trace that cannot play is refused before anything renders, naming the
+// path and, for a line the snap does not show, the lines it does.
+func TestTraceRefusals(t *testing.T) {
+	dir := traceDir(t)
+	say := func(items ...any) obj { return obj{"say": items} }
+	for _, tc := range []struct {
+		name string
+		spec obj
+		want string
+	}{
+		{"line not shown", traceSpec(obj{"lines": "1-4", "say": []any{obj{"text": "x", "line": 8}}}),
+			`steps[0].say[0].line: line 8 is not in the snap, which shows lines 1-4; widen "lines" or "context"`},
+		{"line zero", traceSpec(say(obj{"text": "x", "line": 0})), `steps[0].say[0].line`},
+		{"at on a stop", traceSpec(say(obj{"text": "x", "line": 2, "at": "reveal"})),
+			`steps[0].say[0].at: a trace stop plays once the code is shown, in turn; drop "at"`},
+		{"line on a term step", obj{"steps": []any{obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "line": 1}}}}},
+			`steps[0].say[0].line: a trace steps through code; only a snap step has source lines to stop at`},
+		{"pin off the line", traceSpec(say(obj{"text": "x", "line": 2, "pin": "A"})),
+			`steps[0].say[0].pin: the pinned mark is not on line 2, where the stop is`},
+		{"taint without stops", traceSpec(say("Just words.")),
+			`steps[0].taint: colours the watch values of trace stops, and the step has none`},
+		{"vars without line", traceSpec(say(obj{"text": "x", "vars": []any{"a = 1"}})),
+			`steps[0].say[0].vars: needs "line"`},
+		{"vars not a list", traceSpec(say(obj{"text": "x", "line": 2, "vars": "a = 1"})),
+			`steps[0].say[0].vars: must be a list of "name = value" strings, got a string`},
+		{"var without =", traceSpec(say(obj{"text": "x", "line": 2, "vars": []any{"a 1 " + specSecret}})),
+			`steps[0].say[0].vars[0]: must read "name = value"`},
+		{"var without a name", traceSpec(say(obj{"text": "x", "line": 2, "vars": []any{" = 1"}})),
+			`steps[0].say[0].vars[0]: must read "name = value"`},
+		{"var on two lines", traceSpec(say(obj{"text": "x", "line": 2, "vars": []any{"a = 1\n2"}})),
+			`steps[0].say[0].vars[0]: holds a control or private-use character`},
+		{"var named twice", traceSpec(say(obj{"text": "x", "line": 2, "vars": []any{"a = 1", "a = 2"}})),
+			`steps[0].say[0].vars[1]: has the name of vars[0]`},
+		{"empty beat off a stop", traceSpec(say(obj{"text": ""})), `steps[0].say[0].text: is empty; only a trace stop ("line") may be silent`},
+		{"secret named", traceSpec(say(obj{"text": "x", "line": 2, "vars": []any{specSecret + " = 1"}})),
+			`steps[0].say[0].vars[0]: the name holds a value that redact or redact_re hides`},
+		{"secret split into a var", traceSpec(say(obj{"text": "The key starts sk_live_4xT9", "line": 2, "vars": []any{"rest = mK2pQrN8vW1"}})),
+			`steps[0].say: a value that redact or redact_re hides is split across beats or lines`},
+		{"secret split by a var's =", traceSpec(say(obj{"text": "x", "line": 2, "vars": []any{"sk_live_4xT9 = mK2pQrN8vW1"}})),
+			`steps[0].say: a value that redact or redact_re hides is split across beats or lines`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeSpec(t, dir, "bad.json", tc.spec)
+			code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "bad.json", "-o", "x.gif", "--json")
+			if code != exitUsage {
+				t.Fatalf("exit %d, want %d\n%s%s", code, exitUsage, stdout, stderr)
+			}
+			rep := decodeReport(t, stdout)
+			if rep.Error == nil || !strings.Contains(rep.Error.Message, tc.want) {
+				t.Fatalf("error = %+v, want it to contain %q", rep.Error, tc.want)
+			}
+			if strings.Contains(stdout+stderr, specSecret) {
+				t.Error("the refusal carries the spec's secret")
+			}
+		})
+	}
+}
+
+// A trace plays: the report names each stop's line and its values,
+// scrubbed and marked as the author's; the description says the lines.
+func TestTraceReport(t *testing.T) {
+	dir := traceDir(t)
+	s := traceSpec(nil)
+	say := s["steps"].([]any)[0].(obj)["say"].([]any)
+	say[1].(obj)["vars"] = []any{"customerId = x'OR'1'='1", "token = " + specSecret}
+	writeSpec(t, dir, "flow.json", s)
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	r := rep.Steps[0].Resolve
+	if r == nil || len(r.Beats) != 5 {
+		t.Fatalf("resolve %+v", r)
+	}
+	if b := r.Beats[0]; b.Line != nil || b.Vars != nil {
+		t.Errorf("the intro beat is a stop: %+v", b)
+	}
+	lines := []int{0, 2, 3, 8, 9}
+	for j, b := range r.Beats[1:] {
+		if b.Line == nil || *b.Line != lines[j+1] {
+			t.Errorf("beat %d line %v, want %d", j+1, b.Line, lines[j+1])
+		}
+		if b.StartMS < r.Beats[j].StartMS {
+			t.Errorf("beat %d starts before beat %d", j+1, j)
+		}
+	}
+	if b := r.Beats[1]; len(b.Vars) != 2 || b.Vars[0] != "customerId = x'OR'1'='1" || b.Vars[1] != "token = <redacted S1>" || !b.VarsAsserted {
+		t.Errorf("beat 1 vars %q asserted %v", b.Vars, b.VarsAsserted)
+	}
+	if b := r.Beats[3]; b.Pin == nil || b.Pin.Letter != "A" {
+		t.Errorf("the stop on line 8 does not pin A: %+v", b)
+	}
+	if b := r.Beats[2]; b.Vars != nil || b.VarsAsserted {
+		t.Errorf("a stop without values asserts some: %+v", b)
+	}
+	for _, want := range []string{"Línea 2: customerId comes from the URL.", "Línea 3.", "Línea 8: It is pasted into the SQL (marca A).", "Línea 9: And run as is."} {
+		if !strings.Contains(rep.Description, want) {
+			t.Errorf("description %q lacks %q", rep.Description, want)
+		}
+	}
+	raw, _ := json.Marshal(rep)
+	if strings.Contains(string(raw)+stderr, specSecret) {
+		t.Error("the report leaks the secret")
+	}
+}
