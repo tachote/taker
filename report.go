@@ -67,6 +67,8 @@ type Report struct {
 	FPS         int              `json:"fps,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
+	// Storyboard is the sheet of key frames written beside the flow.
+	Storyboard string `json:"storyboard,omitempty"`
 	// Subtitles is the caption track written beside the flow, if asked.
 	Subtitles *SubtitlesReport `json:"subtitles,omitempty"`
 	// Pacing (a dry run), UploadPlan and Notes are flowergo.go's.

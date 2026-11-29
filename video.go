@@ -335,6 +335,34 @@ func sentence(s string) string {
 
 // writeKeyframes writes one PNG per stage, and per card, into dir, each
 // with the metadata a taker PNG carries, and reports their paths.
+// writeStoryboard writes the flow's key frames on one sheet. The sheet
+// shows what the frames show, so it carries the flow's redaction count.
+func writeStoryboard(path string, rep *reporter, o *flowOpts, keys []render.Keyframe, dry bool) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	rep.rep.Storyboard = abs
+	if dry {
+		return nil
+	}
+	theme := o.theme
+	if theme == nil {
+		theme = render.DefaultTheme
+	}
+	img := render.Storyboard(keys, theme.UI.ChromeBg, theme.UI.TabBorder)
+	if img == nil {
+		return fmt.Errorf("--storyboard: the flow has no key frames")
+	}
+	meta := [][2]string{
+		{"taker:version", version},
+		{"taker:generated", rep.rep.Generated},
+		{"taker:mode", "flow-storyboard"},
+		{"taker:redactions", strconv.Itoa(rep.rep.Redactions)},
+	}
+	return writeOutput(path, ".png", rep, func() ([]byte, error) { return pngWithMeta(img, meta) })
+}
+
 func writeKeyframes(dir string, rep *reporter, keys []render.Keyframe, steps []FlowStep, dry bool) ([]KeyframeReport, error) {
 	if !dry {
 		if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {

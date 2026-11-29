@@ -381,6 +381,9 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 	if isMP4(cmd.Output) && cmd.Lossless {
 		return rep.fail(exitUsage, kindUsage, "--webm-lossless applies to a .webm; an .mp4 is H.264 in yuv420p, which every player takes")
 	}
+	if cmd.Storyboard != "" && !strings.EqualFold(filepath.Ext(cmd.Storyboard), ".png") {
+		return rep.fail(exitUsage, kindUsage, "--storyboard must end in .png, got %q", cmd.Storyboard)
+	}
 	if cmd.Subtitles != "" {
 		if err := subsPathOK(cmd.Subtitles); err != nil {
 			return rep.fail(exitUsage, kindUsage, "%v", err)
@@ -716,7 +719,7 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	cfg := &render.StoryConfig{
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
-		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "",
+		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
 		Intro: o.intro, Outro: o.outro, Stamp: narrationScrubber(rep)(o.stamp),
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
@@ -849,6 +852,14 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		kr, err := writeKeyframes(cmd.Keyframes, rep, keys, reports, cmd.DryRun)
 		rep.rep.Keyframes = kr
 		if err != nil {
+			if errors.Is(err, errOutUsage) {
+				return rep.fail(exitUsage, kindUsage, "%v", err)
+			}
+			return rep.fail(exitFail, kindOutput, "%v", err)
+		}
+	}
+	if cmd.Storyboard != "" {
+		if err := writeStoryboard(cmd.Storyboard, rep, o, keys, cmd.DryRun); err != nil {
 			if errors.Is(err, errOutUsage) {
 				return rep.fail(exitUsage, kindUsage, "%v", err)
 			}

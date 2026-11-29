@@ -37,6 +37,7 @@ type FlowCmd struct {
 	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
 	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`
 	Lossless   bool     `name:"webm-lossless" help:"WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it."`
+	Storyboard string   `name:"storyboard" placeholder:"FILE.png" help:"Also write every stage's key frame (and the cards) on one sheet: the whole flow in one PNG, for a README or a report."`
 	Subtitles  string   `name:"subtitles" placeholder:"FILE" help:"Also write the narration as a caption track, one cue per beat: FILE.vtt (WebVTT) or FILE.srt."`
 	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per stage of the band (its last settled frame), and the intro and outro cards, into DIR."`
 	DryRun     bool     `name:"dry-run" help:"Build the GIF and report without writing it."`

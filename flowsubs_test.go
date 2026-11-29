@@ -78,3 +78,22 @@ func TestMP4Args(t *testing.T) {
 		t.Error("video kinds")
 	}
 }
+
+// --storyboard writes one PNG with every key frame and the report names it.
+func TestStoryboardFlag(t *testing.T) {
+	dir := traceDir(t)
+	writeSpec(t, dir, "flow.json", traceSpec(nil))
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--storyboard", "board.png", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	fi, err := os.Stat(filepath.Join(dir, "board.png"))
+	if err != nil || fi.Size() == 0 || !strings.HasSuffix(rep.Storyboard, "board.png") {
+		t.Fatalf("board.png: %v, report %q", err, rep.Storyboard)
+	}
+	code, stdout, _ = runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--storyboard", "board.jpg", "--json")
+	if rep := decodeReport(t, stdout); code != exitUsage || rep.Error == nil || !strings.Contains(rep.Error.Message, "--storyboard must end in .png") {
+		t.Fatalf("exit %d, %+v", code, rep.Error)
+	}
+}
