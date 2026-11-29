@@ -1175,3 +1175,61 @@ func TestFXWaitsForMarks(t *testing.T) {
 		t.Error("the focus never plays once the marks are up")
 	}
 }
+
+// A step much smaller than the area is framed closer while it plays, and
+// its key frame is still the render at its own size: the evidence is never
+// the scaled picture.
+func TestSmallStepIsFramedAndKeyStaysTrue(t *testing.T) {
+	steps := storySteps(t)[2:] // the terminal
+	big := image.NewNRGBA(image.Rect(0, 0, steps[0].Final.Rect.Dx()*2, steps[0].Final.Rect.Dy()*3))
+	fillRect(big, big.Rect, DefaultTheme.UI.ChromeBg)
+	steps = append([]StoryStep{{Label: "Big", Final: big}}, steps...)
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 4, HoldMS: 200, LastHoldMS: 200, Keyframes: true}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[1]
+	if st.fit.z < fitMin || st.fit.z > fitMax {
+		t.Fatalf("the small step's framing is %+v, want a zoom of %v to %v", st.fit, fitMin, fitMax)
+	}
+	if s.steps[0].fit.z > 1 {
+		t.Errorf("the step that fills the area is framed: %+v", s.steps[0].fit)
+	}
+	// The framing keeps the whole step in view.
+	r := st.Final.Rect.Add(st.off())
+	v := st.fit
+	if got := v.rect(r); got.Min.X < 0 || got.Min.Y < 0 || got.Max.X > s.lay.Width || got.Max.Y > s.lay.ContentH {
+		t.Errorf("the framing cuts the step: %v in %dx%d", got, s.lay.Width, s.lay.ContentH)
+	}
+	scaledFrames := 0
+	cfg.observe = func(fr *image.NRGBA, mask *image.Alpha, info frameInfo) {
+		if info.step == 1 && !info.transition && mask.AlphaAt(5, flowBandH+5).A != 0 {
+			scaledFrames++
+		}
+	}
+	g, err := RenderStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scaledFrames == 0 {
+		t.Error("no frame of the small step was played in its framing")
+	}
+	k := g.Keyframes[len(g.Keyframes)-1]
+	if k.Step != 1 {
+		t.Fatalf("last key frame is of step %d", k.Step)
+	}
+	mask := image.NewAlpha(k.Image.Rect)
+	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
+	s.composeStill(area, st, s.settled(st), mask)
+	for y := 0; y < st.Final.Rect.Dy(); y++ {
+		for x := 0; x < st.Final.Rect.Dx(); x++ {
+			if mask.AlphaAt(x+st.ox, y+st.oy+flowBandH).A != 0 {
+				continue
+			}
+			if got, want := k.Image.NRGBAAt(x+st.ox, y+st.oy+flowBandH), st.Final.NRGBAAt(x, y); got != want {
+				t.Fatalf("key frame pixel %d,%d = %v, Final %v: the key frame is scaled", x, y, got, want)
+			}
+		}
+	}
+}

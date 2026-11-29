@@ -288,7 +288,7 @@ func (s *story) watchRect(st *storyStep, f fxState, spr *image.NRGBA) image.Rect
 	if f.zoomK > 0 {
 		k = easeInOut(float64(f.zoomK) / float64(s.zoomSteps()))
 	}
-	x0, y0 := float64(st.ox+st.watchAt.X), float64(st.oy+st.watchAt.Y)
+	x0, y0 := s.baseView(st).point(float64(st.ox+st.watchAt.X), float64(st.oy+st.watchAt.Y))
 	x1, y1 := float64(s.lay.Width-watchW-watchEdge), float64(watchEdge)
 	x, y := x0+(x1-x0)*k, y0+(y1-y0)*k
 	y = min(y, float64(s.lay.ContentH-(spr.Rect.Dy()-2*watchShadow)-watchEdge))

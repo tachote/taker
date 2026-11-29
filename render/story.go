@@ -621,6 +621,9 @@ type storyStep struct {
 	hasArrow  bool
 	lead      []float64
 	trWin     map[int][4]float64
+	// fit is the step's own framing when it is much smaller than the
+	// area (z 1 or less: the whole area).
+	fit zoomView
 	// watchAt is where the watch panel starts, in step coordinates.
 	watchAt  image.Point
 	hasWatch bool
@@ -752,6 +755,17 @@ func (st *StoryStep) stages() []string {
 }
 
 type story struct {
+	// scaled is the last area applyFX scaled, kept until the area is
+	// composed again.
+	scaled struct {
+		ok  bool
+		v   zoomView
+		of  *image.NRGBA
+		pix []byte
+	}
+	// flat plays a step in the whole area, its framing left out: how a
+	// key frame is cut.
+	flat   bool
 	cfg    *StoryConfig
 	lay    StoryLayout
 	f      *flow
@@ -1008,6 +1022,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		if st.Geo != nil && st.NoMarks != nil && st.Blank != nil && sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.badges = placeBadges(st)
 		}
+		st.fit = s.fitView(st)
 		s.layoutTrace(st)
 		for j, b := range st.Beats {
 			fx := st.fx(j)
@@ -1724,12 +1739,12 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			s.drawRedactBadge(buf, st, 1)
 			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
-			shown := st.shownBeat(n.beat, stage)
-			typed := shown < 0 || (n.chars >= st.chars(shown) && !n.caret)
+			shownB := st.shownBeat(n.beat, stage)
+			typed := shownB < 0 || (n.chars >= st.chars(shownB) && !n.caret)
 			calm := fx.spotK == 0 && fx.zoomK == 0 && fx.pulseK < 0 && fx.trFade <= 0
 			if s.lay.NarrH > 0 {
 				// A callout's bubble gone, its text settles in the card.
-				s.drawNarration(buf, st, n, c, shown >= 0 && st.fx(shown).Callout && typed && fx.spotK == 0)
+				s.drawNarration(buf, st, n, c, shownB >= 0 && st.fx(shownB).Callout && typed && fx.spotK == 0)
 			}
 			if fx.hot >= 0 {
 				// The climax: the band turns red; the evidence is untouched.
@@ -1742,6 +1757,14 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 						keys[stage] = image.NewNRGBA(buf.Rect)
 					}
 					copy(keys[stage].Pix, buf.Pix)
+					if s.baseView(st).z > 1 {
+						// The key frame is the evidence at its own size,
+						// not the framing the video shows it in.
+						s.flat = true
+						s.applyFX(shown, area, st, fx, n, nil, s.badgesUp(st, c))
+						s.flat = false
+						copy(keys[stage].Pix[flowBandH*buf.Stride:], shown.Pix)
+					}
 					keyAt[stage], settledKey[stage] = stepT, settled || settledKey[stage]
 				}
 			}
@@ -1791,7 +1814,15 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	buf := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	ph := st.phases[0]
-	s.composeStill(area, st, ph.motion(0), nil)
+	if s.baseView(st).z > 1 {
+		// The step opens in its framing, as it plays.
+		s.composeContent(area, st, ph.motion(0), nil)
+		shown := image.NewNRGBA(area.Rect)
+		s.applyFX(shown, area, st, fxState{beat: -1, pulseK: -1, hot: -1, trBeat: -1}, narrState{beat: -1}, nil, s.badgesUp(st, ph.motion(0)))
+		area = shown
+	} else {
+		s.composeStill(area, st, ph.motion(0), nil)
+	}
 	copy(buf.Pix, s.bandImage(s.stage[st.idx], 0).Pix)
 	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
@@ -1942,6 +1973,9 @@ func (s *story) transition(sink storySink, a, b *image.NRGBA, ia, ib int, sa, sb
 
 // carries says whether the walk from sa to sb flies a box over.
 func (s *story) carries(sa, sb *storyStep, dir int) bool {
+	if sa != nil && sb != nil && (sa.fit.z > 1 || sb.fit.z > 1) {
+		return false // a box flies between places at the area's own scale
+	}
 	return s.cfg.Transition == TransitionFade && dir > 0 && sa != nil && sb != nil && sb.carry != nil && sb.idx == sa.idx+1
 }
 
@@ -2035,6 +2069,7 @@ func (s *story) badgesUp(st *storyStep, c contentState) uint8 {
 // marks have popped — then the overlays. Only copies: no text is drawn here.
 // The mark badges are not in it: they go over the dimming (applyFX).
 func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState, mask *image.Alpha) {
+	s.scaled.ok = false
 	fillRect(area, area.Rect, s.ui.ChromeBg)
 	ov := overlay{img: area, mask: mask, dx: st.ox, dy: st.oy, maskDY: flowBandH}
 	if st.Animate == AnimNone {
