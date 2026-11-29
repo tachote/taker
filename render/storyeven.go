@@ -34,7 +34,10 @@ func EvenHeights(steps []StoryStep) {
 			continue
 		}
 		d := h - tall(s)
-		if d <= 0 {
+		if d <= 0 || d > tall(s)*evenMaxGrow/100 {
+			// As tall already, or so much shorter that growing it would
+			// leave a pane mostly empty: it keeps its height and the
+			// story sets it in the middle of the area.
 			continue
 		}
 		imgs := []*image.NRGBA{s.Final}
@@ -75,6 +78,9 @@ func EvenHeights(steps []StoryStep) {
 		s.Geo = &g
 	}
 }
+
+// evenMaxGrow is the most a step is grown, in percent of its own height.
+const evenMaxGrow = 40
 
 // padRow is the lowest row of imgs that equals the row above it in every
 // image and lies below all the evidence geo records; -1 if none.

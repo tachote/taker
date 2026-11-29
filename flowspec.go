@@ -378,7 +378,10 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	if _, ok := obj["first_line"]; ok {
 		st.FirstLine = g.int("first_line")
 	}
-	st.Shadow = g.bool("shadow")
+	st.Shadow = true // a window casts a shadow unless the step says otherwise
+	if _, ok := obj["shadow"]; ok {
+		st.Shadow = g.bool("shadow")
+	}
 	st.HR, st.HS, st.NR, st.NS = g.str("hr"), g.str("hs"), g.str("nr"), g.str("ns")
 	harErrs := parseHARKeys(&g, obj, &st)
 	if _, ok := obj["elapsed_ms"]; ok {

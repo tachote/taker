@@ -518,6 +518,8 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		}
 		// The panes' chrome speaks the flow's language, as the band does.
 		b.cfg.Geometry, b.cfg.NoRedactNote, b.cfg.Lang = geo, true, o.lang
+		// The story frames the panes and shows the status in its live chip.
+		b.cfg.Frame, b.cfg.Badges = false, false
 		if final, _ = renderHTTP(b, sub); final == nil {
 			return fail()
 		}

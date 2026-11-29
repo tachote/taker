@@ -182,6 +182,7 @@ func TestHTTPIsAlwaysBurp(t *testing.T) {
 }
 
 var httpConfigFields = []string{
+	"Frame", "Badges",
 	"Request", "Response", "RequestHL", "ResponseHL", "Mark", "MarkRe", "MaxMarks",
 	"Redact", "RedactRe", "RedactFrag", "RedactKeep", "RedactAsked", "Caption",
 	// A flow declares the redactions in its own band; the boxes are the same.
@@ -948,28 +949,6 @@ func TestUnreadableBodyWarns(t *testing.T) {
 	}
 }
 
-// Burp enables Render from the declared Content-Type. A JSON API that returns
-// markup inside a string is still JSON, which a browser does not render — and
-// for XSS evidence, the declared type is the point. Only an untyped body is
-// sniffed.
-func TestRenderTabFollowsContentType(t *testing.T) {
-	for msg, want := range map[string]bool{
-		"HTTP/1.1 200 OK\nContent-Type: application/json\n\n" + `{"tpl":"<html><body>hi</body></html>"}`: false,
-		"HTTP/1.1 200 OK\nContent-Type: text/plain\n\n<html><body>hi</body></html>":                      false,
-		"HTTP/1.1 200 OK\nContent-Type: text/html; charset=utf-8\n\n<p>x</p>":                            true,
-		"HTTP/1.1 200 OK\nContent-Type: application/xhtml+xml\n\n<p>x</p>":                               true,
-		"HTTP/1.1 200 OK\n\n<!DOCTYPE html>\n<p>x</p>":                                                   true,
-		"HTTP/1.1 200 OK\nServer: x\n\n<html>":                                                           true,
-		"HTTP/1.1 100 Continue\n\nHTTP/1.1 200 OK\nContent-Type: text/html\n\n<p>x</p>":                  true,
-		"HTTP/1.1 200 OK\nX-Note: <html>\n\n{}":                                                          false,
-	} {
-		tabs := burpTabs("Response", msg, paneWordsFor(""))
-		if got := !tabs[len(tabs)-1].disabled; got != want {
-			t.Errorf("Render enabled = %v, want %v for %q", got, want, msg)
-		}
-	}
-}
-
 // Burp paints markup delimiters as plain text and only the names in the tag
 // colour. chroma's XML lexer folds the brackets and the attribute '=' into its
 // tag tokens ("<user", "id=", "</name><email>"), and the HTML lexer leaves
@@ -1053,8 +1032,7 @@ func TestHTTPLineCountMatchesTheTokenizer(t *testing.T) {
 // Burp's English, the Geometry keeps the pane's role as its Name.
 func TestHTTPSpanishChrome(t *testing.T) {
 	en, es := paneWordsFor(""), paneWordsFor("es")
-	if en.request != "Request" || en.pretty != "Pretty" || es.request != "Petición" || es.response != "Respuesta" ||
-		es.pretty != "Legible" || es.raw != "Crudo" || es.hex != "Hex" || es.render != "Vista" {
+	if en.request != "Request" || en.response != "Response" || es.request != "Petición" || es.response != "Respuesta" {
 		t.Fatalf("words: en %+v, es %+v", en, es)
 	}
 	req, res := "GET / HTTP/1.1\nHost: example.com\n", "HTTP/1.1 200 OK\nContent-Type: text/plain\n\nok\n"

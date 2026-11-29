@@ -228,11 +228,8 @@ func TestGeometryDiffersByMode(t *testing.T) {
 	if burp.lineMul >= snap.lineMul {
 		t.Errorf("http line height %v should be tighter than snap %v", burp.lineMul, snap.lineMul)
 	}
-	if burp.headerH <= snap.headerH {
-		t.Errorf("http header %d should be taller than snap %d (title + tabs)", burp.headerH, snap.headerH)
-	}
-	if burp.headerH != burpTitleH+burpTabRowH {
-		t.Errorf("http header %d != title %d + tabs %d", burp.headerH, burpTitleH, burpTabRowH)
+	if burp.headerH != burpTitleH+burpTabBorderH {
+		t.Errorf("http header %d != title %d + its border %d", burp.headerH, burpTitleH, burpTabBorderH)
 	}
 	// Burp reserves less room around the numbers than an editor does, even
 	// though its line numbers start further in from the pane edge (18px, where
@@ -241,64 +238,6 @@ func TestGeometryDiffersByMode(t *testing.T) {
 	if burp.gutterL+burp.gutterR >= snap.gutterL+snap.gutterR {
 		t.Errorf("Burp's gutter %d is not tighter than an editor's %d",
 			burp.gutterL+burp.gutterR, snap.gutterL+snap.gutterR)
-	}
-}
-
-func TestBurpTabs(t *testing.T) {
-	req := burpTabs("Request", "GET / HTTP/1.1\nHost: x\n", paneWordsFor(""))
-	res := burpTabs("Response", "HTTP/1.1 200 OK\n", paneWordsFor(""))
-	if req[0].label != "Pretty" || res[0].label != "Pretty" {
-		t.Error("Pretty must be first; the header underlines index 0 as active")
-	}
-	if req[0].disabled || res[0].disabled {
-		t.Error("the active tab must not be dimmed")
-	}
-	if len(res) <= len(req) {
-		t.Error("the response panel has an extra view (Render)")
-	}
-	if !res[len(res)-1].disabled {
-		t.Error("Render is dimmed for a JSON body, like Burp")
-	}
-
-	// Burp adds an editor tab per detected payload type.
-	withJWT := burpTabs("Request",
-		"GET / HTTP/1.1\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig\n", paneWordsFor(""))
-	if len(withJWT) != len(req)+1 || withJWT[len(withJWT)-1].label != "JSON Web Token" {
-		t.Errorf("a request bearing a JWT should gain the JWT tab, got %+v", withJWT)
-	}
-	// Not every base64 blob is a JWT: both segments must decode to an object.
-	if got := burpTabs("Request", "Authorization: Basic Zm9vOmJhcg==\n", paneWordsFor("")); len(got) != len(req) {
-		t.Errorf("Basic auth must not add a JWT tab, got %+v", got)
-	}
-
-	// Burp only enables Render for markup.
-	html := burpTabs("Response", "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html></html>", paneWordsFor(""))
-	if html[len(html)-1].disabled {
-		t.Error("Render should be enabled for an HTML body")
-	}
-}
-
-func TestIsHTML(t *testing.T) {
-	yes := []string{
-		"HTTP/1.1 200 OK\nContent-Type: text/html; charset=utf-8\n",
-		"HTTP/1.1 200 OK\nCONTENT-TYPE: TEXT/HTML\n",
-		"HTTP/1.1 200 OK\n\n<!DOCTYPE html>\n",
-		"HTTP/1.1 200 OK\n\n<html lang=\"en\">",
-	}
-	no := []string{
-		"HTTP/1.1 200 OK\nContent-Type: application/json\n\n{}",
-		"HTTP/1.1 204 No Content\n",
-		"HTTP/1.1 200 OK\nContent-Type: text/plain\n\nnot <html-ish",
-	}
-	for _, m := range yes {
-		if !isHTML(m) {
-			t.Errorf("isHTML should be true for %q", m)
-		}
-	}
-	for _, m := range no {
-		if isHTML(m) {
-			t.Errorf("isHTML should be false for %q", m)
-		}
 	}
 }
 

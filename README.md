@@ -59,7 +59,7 @@ go build -o taker .
 - **VS Code Dark+ aesthetics** — window chrome with rounded corners, tab bar, gutter, syntax highlighting
 - **Brand-colored file icons** — 260+ extensions and filenames (`Dockerfile`, `go.mod`, `.env`, `pom.xml`), each a real Nerd Fonts logo in its language color
 - **11 built-in themes** — VS Code Dark+, Dracula, Nord, Catppuccin Mocha, GitHub Dark, GitHub Light, Gruvbox, One Dark, Monokai, Solarized Dark, Rosé Pine
-- **Window chrome and shadow** — `--chrome window` adds a title bar with traffic lights and the file name centred; `--shadow` lifts the pane off the canvas
+- **Window chrome and shadow** — `--chrome window` adds a title bar with traffic lights and the file name centred; a soft shadow lifts the window off the canvas (`--no-shadow` for a flat one)
 - **Line selection** — render only the lines you need (`1,5,10-20,30-40`), with gap bands stating how many lines were skipped
 - **Context mode** — automatically include N lines around highlighted lines (`--context 5`)
 - **Point at the finding, not the line** — mark a column range (`-H "7:63-85"`), paste the value itself (`-m "sk_live_4xT9mK2pQrN8vW1"`), or match a shape (`--mark-re "eyJ[A-Za-z0-9_-]+"`)
@@ -105,7 +105,7 @@ taker [file] [flags]
 | `--title` | `-t` | file name | Title shown in the tab bar |
 | `--theme` | `-T` | `vscode-dark` | Color theme. `burp` is refused here (exit 2): it is for `taker http` only |
 | `--chrome` | | `editor` | Window style: `editor` (bare pane) or `window` (title bar + traffic lights) |
-| `--shadow` | | false | Drop shadow under the window |
+| `--shadow` | | true | Drop shadow under the window; `--no-shadow` leaves it out |
 | `--output` | `-o` | `output.png` | Output PNG path. Written atomically (temp file, then rename). A new file gets `0644` under your umask; an overwritten one keeps its mode. A directory that does not exist is a usage error (exit 2), and so is the input file itself, a symlink to it, or another spelling of its path |
 | `--dry-run` | | | Validate and report without writing the PNG |
 | `--list-themes` | | | Print available themes and exit |
@@ -196,7 +196,7 @@ taker settings.py -n "1-14" -m "DEBUG = True" -T catppuccin-mocha -o example-cat
 taker http [-r <request-file>] [-s <response-file>] | -f <capture-file> [flags]
 ```
 
-Renders a side-by-side Request / Response pane built to look like Burp Suite's message editor: title strip, `Pretty | Raw | Hex` view tabs with the active one underlined, dense line spacing, a gutter with no rule, and wrapped rows left unnumbered the way Burp does it. Headers are near-monochrome with only the JSON body colored, matching Burp's Pretty view.
+Renders a side-by-side Request / Response pair in one window, in the palette of a proxy's message editor: each pane has a title with a badge (the request's method; the response's status, green for 2xx, amber for 1xx and 3xx, red for 4xx and 5xx), numbered lines with room to breathe, and wrapped rows left unnumbered. Headers are near-monochrome with only the body colored. The window has rounded corners and a soft shadow, like a code or terminal shot. There are no view tabs (`Pretty | Raw | Hex`): they said nothing about the evidence. `--flat` writes the bare panes, with no window and no badges, as a flow shows them.
 
 | Flag | Description |
 |------|-------------|
@@ -216,12 +216,13 @@ Renders a side-by-side Request / Response pane built to look like Burp Suite's m
 | `--ns` | Lines to include from the response, e.g. `1-30` |
 | `-c` | Include N context lines around each highlighted line; in a panel with highlights it overrides `--nr`/`--ns`, with a warning |
 | `--wrap-width` | Columns per panel (default: 90, minimum 20) |
+| `--flat` | The bare panes: no window frame or shadow, no method and status badges |
 | `-o` | Output PNG path (default: `output.png`); never one of the input files (exit 2) |
 | `--dry-run` | Validate and report without writing the PNG |
 | `--json` | Machine-readable report on stdout; human messages stay on stderr |
 | `--toon` | Same document in TOON — typically 25-40% fewer tokens than `--json` |
 
-There is no `-T` here. HTTP evidence always renders in the Burp palette: a reader recognises a proxy capture at a glance, and a Dracula-tinted pane labelled *Request / Response / Pretty / Raw / Hex* is a screenshot of an application that does not exist.
+There is no `-T` here. HTTP evidence always renders in the Burp palette: a reader recognises a proxy capture at a glance, and a Dracula-tinted *Request / Response* pair would read as another tool's.
 
 `-c` only applies to a panel that has highlights, so a response-only finding still renders its request in full.
 
@@ -321,7 +322,7 @@ The prompt line is the argv shell-quoted, so it pastes back as the same command 
 | `--theme` | `-T` | `vscode-dark` | Color theme (`burp` is refused) |
 | `--title` | `-t` | `Terminal` | Title shown in the window bar |
 | `--chrome` | | `window` | Window style: `window` (title bar, like a terminal) or `editor` |
-| `--shadow` | | false | Drop shadow under the window |
+| `--shadow` | | true | Drop shadow under the window; `--no-shadow` leaves it out |
 | `--dry-run` | | | Run the command and validate without writing the PNG |
 | `--json` | | | Machine-readable report on stdout |
 | `--toon` | | | Same document in TOON — typically 25-40% fewer tokens than `--json` |
@@ -414,7 +415,7 @@ And the keys of their own command:
 | `snap` | `file`, `lines`, `context`, `hl`, `lang`, `title`, `chrome`, `shadow`, `wrap_width`, `first_line`; `taint` (values a trace's `vars` draw in the marks' red) and `watch` (`panel` or `inline`), see [Code trace](#code-trace) | `taker <file> -n -c -H --lang ...` |
 | `image` | `file`: a PNG shown as it is. It takes no `mark`, `redact` or `caption`: render it with those first | — |
 
-A step's settled frame is the PNG its own command writes with the same keys, before GIF quantization; the tests compare them pixel for pixel. Three differences: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed; and every step sits on the background as a card with a soft shadow. A step shorter than the tallest is grown to its height by repeating a row of its own bottom padding, so the panes end at the same place in every step and nothing jumps between them. A code or terminal window is a card already; an HTTP step's panes, which have no window, are inset 24 px with their corners rounded. The card's corners and shadow are chrome over the render, as the badges are. In a Spanish flow (`"lang": "es"`) an HTTP pane's chrome is in Spanish too: `Petición`/`Respuesta`, and the tabs `Legible`, `Crudo`, `Hex`, `Vista`; the `taker http` PNG stays in Burp's English.
+A step's settled frame is the PNG its own command writes with the same keys (`taker http --flat` for an HTTP step), before GIF quantization; the tests compare them pixel for pixel. Three differences: the render's footnote (`1 region redacted`) is left out, and the band states the count instead (`1 region redacted` / `1 región redactada`), so it stays readable while the step is zoomed or dimmed; and every step sits on the background as a card with a soft shadow. A step a little shorter than the tallest (up to 40% of its own height) is grown to its height by repeating a row of its own bottom padding, so the panes end at the same place and nothing jumps between them; a much shorter one keeps its height and sits a little above the middle of the area. A code or terminal window is a card already; an HTTP step's panes, which have no window, are inset 24 px with their corners rounded. The card's corners and shadow are chrome over the render, as the badges are. In a Spanish flow (`"lang": "es"`) an HTTP pane's chrome is in Spanish too: `Petición`/`Respuesta`, and the tabs `Legible`, `Crudo`, `Hex`, `Vista`; the `taker http` PNG stays in Burp's English.
 
 #### Moments and beats
 

@@ -991,6 +991,9 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		}
 		if st.Card {
 			st.oy = cardMargin
+			if spare := lay.ContentH - st.Final.Rect.Dy() - 2*cardMargin; spare > 0 {
+				st.oy += int(float64(spare) * shortStepRise)
+			}
 		} else if spare := lay.ContentH - st.Final.Rect.Dy(); spare > 0 {
 			// A step shorter than the flow's tallest sits a little above
 			// the middle of the area, not at its top with the room under

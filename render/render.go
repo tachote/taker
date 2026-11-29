@@ -44,12 +44,11 @@ const (
 	// the face's own line box with no added leading, as in Burp's editor: the
 	// multiplier stays under 1 to mean exactly that, because a row taller than
 	// its font is what made the panel look airy next to a real capture.
-	burpLineHeightMul = 0.98
-	burpTitleH        = 84
-	burpTabRowH       = 46
-	burpTabUnderlineH = 6
+	burpLineHeightMul = 1.16
+	burpTitleH        = 64
 	burpTabBorderH    = 2
-	burpPadY          = 4
+	burpPadY          = 14
+	burpCanvasPadR    = 22 // room between the longest row and the pane's right edge
 	burpGutterPadL    = 18
 	burpGutterPadR    = 12
 	burpCodeGutterGap = 10
@@ -161,8 +160,12 @@ type Config struct {
 	// Geometry, when non-nil, receives the layout this render drew.
 	Geometry *Geometry
 
-	httpTabs  []burpTab // view strip for an HTTP panel
-	httpTitle string    // the HTTP panel's title as drawn, when not Title
+	httpTitle string // the HTTP panel's title as drawn, when not Title
+	// httpBadge is a pill after the pane's title: the request's method or
+	// the response's status. httpTone colours it: 0 neutral, 1 success, 2
+	// redirect or informational, 3 client or server error.
+	httpBadge string
+	httpTone  int
 
 	noWarn bool // tests silence warnings with it; nothing in the CLI sets it
 }
@@ -370,12 +373,12 @@ func geometryFor(httpMode bool) geom {
 	if httpMode {
 		return geom{
 			lineMul:    burpLineHeightMul,
-			headerH:    burpTitleH + burpTabRowH,
+			headerH:    burpTitleH + burpTabBorderH,
 			padY:       burpPadY,
 			gutterL:    burpGutterPadL,
 			gutterR:    burpGutterPadR,
 			codeGap:    burpCodeGutterGap,
-			canvasPadR: burpGutterPadR,
+			canvasPadR: burpCanvasPadR,
 		}
 	}
 	return geom{
@@ -388,6 +391,22 @@ func geometryFor(httpMode bool) geom {
 		canvasPadR: paddingX,
 	}
 }
+
+// geomOf is the spacing a config renders with. A terminal in a window has
+// no tab row: the window's bar already carries its title, and a tab that
+// says it again under the bar is a second header for nothing.
+func geomOf(cfg *Config) geom {
+	g := geometryFor(cfg.HTTPMode)
+	if cfg.Terminal && cfg.WindowChrome {
+		g.headerH = 0
+		g.padY = termWindowPadY
+	}
+	return g
+}
+
+// termWindowPadY is the room above and below a terminal's text when the
+// window bar is its only header.
+const termWindowPadY = 18
 
 // gutterMetrics sizes the line-number gutter from the highest line number.
 func gutterMetrics(lines []highlight.LineTokens, charW int, padL, padR int) (digits, gutterW int) {
@@ -402,7 +421,7 @@ func gutterMetrics(lines []highlight.LineTokens, charW int, padL, padR int) (dig
 }
 
 func buildLayout(cfg *Config, m *metrics, vlines []visualLine, digits, gutterW int) *layout {
-	g := geometryFor(cfg.HTTPMode)
+	g := geomOf(cfg)
 	lineH := int(float64(m.ascent+m.descent) * g.lineMul)
 
 	contentX := gutterW + 1
@@ -467,11 +486,11 @@ func buildLayout(cfg *Config, m *metrics, vlines []visualLine, digits, gutterW i
 // for an HTTP panel that is the tab row, which is wider than the title.
 func headerWidth(m *metrics, cfg *Config) int {
 	if cfg.HTTPMode {
-		tab := 0
-		for _, t := range cfg.httpTabs {
-			tab += textWidth(m.uiFace, t.label) + burpTabPitch
+		title := cfg.Title
+		if cfg.httpTitle != "" {
+			title = cfg.httpTitle
 		}
-		return tab + burpTitleX
+		return 2*burpTitleX + textWidth(m.face, title)
 	}
 	return tabPad + m.iconW + tabIconGap + textWidth(m.face, cfg.Title) +
 		tabCloseGap + textWidth(m.iconFace, string(gClose)) + tabPad
@@ -519,7 +538,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := geometryFor(cfg.HTTPMode)
+	g := geomOf(cfg)
 	digits, gutterW := 0, 0
 	if !cfg.Terminal {
 		digits, gutterW = gutterMetrics(cfg.Lines, m.charWidth, g.gutterL, g.gutterR)
@@ -623,7 +642,7 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	// Pass 2: header
 	if cfg.HTTPMode {
 		drawHTTPPanelHeader(img, l, cfg, ui)
-	} else {
+	} else if l.codeAreaY > 0 {
 		drawTabBar(img, l, cfg.Title, ui)
 	}
 

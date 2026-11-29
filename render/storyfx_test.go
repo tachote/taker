@@ -254,7 +254,7 @@ func TestZoomTopCutsNoRow(t *testing.T) {
 		}
 		_, y, _, _ := s.peak(st, 0)
 		for _, r := range st.Geo.Rows {
-			if !r.Gap && float64(r.Rect.Min.Y)+0.5 < y && y < float64(r.Rect.Max.Y)-0.5 {
+			if top, bot := float64(r.Rect.Min.Y+st.oy), float64(r.Rect.Max.Y+st.oy); !r.Gap && top+0.5 < y && y < bot-0.5 {
 				t.Errorf("step %d: the view top %.1f cuts row %v", st.idx, y, r.Rect)
 			}
 		}
@@ -744,8 +744,8 @@ func TestInsetCard(t *testing.T) {
 		s.composeStill(area, st, s.settled(st), mask)
 		r := st.Final.Rect.Add(st.off())
 		if st.Card {
-			if st.oy != cardMargin || r.Min.X != cardMargin {
-				t.Fatalf("step %d at %v, want a %dpx margin", i, r.Min, cardMargin)
+			if st.oy < cardMargin || r.Min.X != cardMargin {
+				t.Fatalf("step %d at %v, want a margin of %dpx or more", i, r.Min, cardMargin)
 			}
 			// The corner pixel is the shaded surface, not the render.
 			if got := area.NRGBAAt(r.Min.X, r.Min.Y); luminance(got) > luminance(s.ui.ChromeBg) || mask.AlphaAt(r.Min.X, r.Min.Y+flowBandH).A == 0 {
