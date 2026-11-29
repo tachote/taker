@@ -418,3 +418,30 @@ func TestNewFlowRefuses(t *testing.T) {
 		t.Error("a canvas past MaxImageSide was accepted")
 	}
 }
+
+// Two pinned surfaces a few levels apart share a bucket; past 256 colours
+// each still maps to itself, so clearing text on one never leaves its
+// shape in the other's shade. A pin the frame lacks takes no entry.
+func TestQuantizeKeepsSurfaces(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 400, 200))
+	pane, card := color.NRGBA{0x1e, 0x1e, 0x1e, 0xff}, color.NRGBA{0x1b, 0x1b, 0x1b, 0xff}
+	if bucket(pane.R, pane.G, pane.B) != bucket(card.R, card.G, card.B) {
+		t.Fatal("the surfaces must share a bucket")
+	}
+	fillRect(img, image.Rect(0, 0, 400, 120), pane)
+	fillRect(img, image.Rect(0, 120, 400, 200), card)
+	for i := range 2000 { // a gradient strip: far more than 256 colours
+		img.SetNRGBA(i%400, 40+i/400, color.NRGBA{uint8(i * 7), uint8(i * 13 >> 2), uint8(i >> 3), 0xff})
+	}
+	pins := map[uint32]bool{rgbKey(pane.R, pane.G, pane.B): true, rgbKey(card.R, card.G, card.B): true, rgbKey(1, 2, 3): true}
+	if got := present(img, pins); len(got) != 2 {
+		t.Errorf("present = %v, want the two surfaces", got)
+	}
+	p := quantizePinned(img, pins)
+	for _, pt := range []image.Point{{10, 10}, {10, 150}} {
+		want := img.NRGBAAt(pt.X, pt.Y)
+		if got := p.Palette[p.ColorIndexAt(pt.X, pt.Y)].(color.NRGBA); got != want {
+			t.Errorf("surface at %v quantized to %v, want %v", pt, got, want)
+		}
+	}
+}

@@ -99,8 +99,13 @@ type BeatFX struct {
 	// Focus dims everything but the marks while the beat plays; a pin or
 	// a callout focuses too.
 	Focus bool
-	// Zoom eases in on the marks, holds, and eases back out.
+	// Zoom eases in on the marks, holds, and eases back out. On a trace
+	// stop the camera follows the execution pointer instead.
 	Zoom bool
+	// Line makes the beat a trace stop: the execution pointer of a
+	// paused debugger rests on this source line (as numbered in the
+	// file) while the beat plays. 0 for none.
+	Line int
 }
 
 // StoryStep is one step of a story.
@@ -141,6 +146,9 @@ type StoryStep struct {
 	Lang string
 	// BeatFX, one per beat (a short slice leaves the rest plain).
 	BeatFX []BeatFX
+	// BeatVars are a trace stop's watch values, one list per beat, already
+	// scrubbed (see TraceVar).
+	BeatVars [][]TraceVar
 	// Redactions is how many boxes the step's evidence carries, shown
 	// in the band while it plays; with RedactAsked, a count of 0 is shown
 	// too, so the step does not pass for an unmasked capture.
@@ -365,6 +373,8 @@ func (st *StoryStep) cardCites(b int) int {
 	switch {
 	case fx.Pin > 0 && fx.Pin <= n:
 		return 1
+	case fx.Line > 0:
+		return min(len(st.lineMarks(b)), maxCardBadges)
 	case !fx.Focus && !fx.Zoom && !fx.Callout, n > maxCardBadges:
 		return 0
 	}
@@ -396,6 +406,12 @@ func stageChip(lang string, n int, label string) string {
 		return head
 	}
 	return head + " · " + label
+}
+
+// lineChip is a stage chip while a trace stop speaks: the line it is at,
+// as a debugger names it.
+func lineChip(chip string, line int) string {
+	return chip + " · L" + strconv.Itoa(line)
 }
 
 // beatMS is how long a beat needs: typed, then held to finish reading.
@@ -430,6 +446,11 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 		if s.Card {
 			b = b.Inset(-cardMargin)
 		}
+		if m := traceRoom(&s); m > 0 {
+			// Room beside the window for the trace's pointer.
+			b.Min.X -= m
+			b.Max.X += m
+		}
 		lay.Width, lay.ContentH = max(lay.Width, b.Dx()), max(lay.ContentH, b.Dy())
 		narrates = narrates || len(s.Beats) > 0
 	}
@@ -446,6 +467,11 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 		for _, l := range s.stages() {
 			stage++
 			chipW = max(chipW, f.chip.width(stageChip(s.Lang, stage, l), true)+2*chipPadX)
+			for _, fx := range s.BeatFX {
+				if fx.Line > 0 {
+					chipW = max(chipW, f.chip.width(lineChip(stageChip(s.Lang, stage, l), fx.Line), true)+2*chipPadX)
+				}
+			}
 		}
 	}
 	lay.NarrX = chromeMargin + chipW + narrChipGap
@@ -559,6 +585,16 @@ type storyStep struct {
 	// carry is the box that flies in from the step before; it waits at
 	// its place until the row it is in is shown.
 	carry *carry
+	// stops are the trace's stops by beat, stopBeats their beats in order;
+	// the pointer's tip sits at arrowTip when hasArrow. lead is how long
+	// each beat's words wait (a stop's pointer travel and landing), trWin
+	// the camera's window at each stop of a zooming run.
+	stops     map[int]*traceStop
+	stopBeats []int
+	arrowTip  int
+	hasArrow  bool
+	lead      []float64
+	trWin     map[int][4]float64
 }
 
 // pulseTimes is when each beat's ring may play: its start, or the first
@@ -625,12 +661,39 @@ func (st *storyStep) cites(b int) []string {
 	if fx.Pin > 0 && fx.Pin <= len(st.pins) {
 		return []string{st.letter(fx.Pin - 1)}
 	}
+	if fx.Line > 0 {
+		// A trace stop speaks of the marks on its line.
+		var out []string
+		for _, j := range st.lineMarks(b) {
+			out = append(out, st.letter(j))
+		}
+		return out
+	}
 	if !fx.Focus && !fx.Zoom && !fx.Callout {
 		return nil
 	}
 	var out []string
 	for j := range st.pins {
 		out = append(out, st.letter(j))
+	}
+	return out
+}
+
+// lineMarks is the pinnable marks (as indices into Pinnable) on trace
+// stop b's line.
+func (st *StoryStep) lineMarks(b int) []int {
+	n := st.fx(b).Line
+	if n <= 0 || st.Geo == nil {
+		return nil
+	}
+	var out []int
+	for j, m := range st.Geo.Pinnable() {
+		for _, r := range st.Geo.Rows {
+			if !r.Gap && r.Line == n && r.Rect.Overlaps(st.Geo.Marks[m].Rect) {
+				out = append(out, j)
+				break
+			}
+		}
 	}
 	return out
 }
@@ -689,6 +752,7 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 		return nil, err
 	}
 	fs := newFrameSink(s.lay.Width, s.lay.Height)
+	fs.pins = s.surfaces()
 	timing, _ := s.run(gifSink{fs})
 	g, err := fs.encode(cfg.Loop)
 	if err != nil {
@@ -897,6 +961,7 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		if st.Geo != nil && st.NoMarks != nil && st.Blank != nil && sameRect(st.Final, st.NoMarks, st.Blank) {
 			st.badges = placeBadges(st)
 		}
+		s.layoutTrace(st)
 		for j, b := range st.Beats {
 			fx := st.fx(j)
 			lines := fonts.lines(b, maxW, fx.Callout, st.cardCites(j))
@@ -1012,6 +1077,11 @@ func (s *story) plan(st *storyStep, last bool) error {
 		if at(b) != "" {
 			continue
 		}
+		if st.stopOf(b) != nil {
+			// A stop plays once the code is all shown, and every beat
+			// after it in turn.
+			next = len(phases)
+		}
 		for next < len(phases) && (phases[next].follow || phases[next].beat >= 0) {
 			next++
 		}
@@ -1048,7 +1118,11 @@ func (s *story) plan(st *storyStep, last bool) error {
 				end = j
 			}
 		}
-		if need := beatMS(st.Beats[phases[i].beat], s.speed); need > span {
+		need := beatMS(st.Beats[phases[i].beat], s.speed)
+		if st.stopOf(phases[i].beat) != nil {
+			need = s.traceNeed(st, phases[i].beat)
+		}
+		if need > span {
 			phases[end].dur += need - span
 		}
 	}
@@ -1072,6 +1146,10 @@ func (s *story) plan(st *storyStep, last bool) error {
 	}
 	st.phases = phases
 	st.dur = t
+	st.lead = make([]float64, len(st.Beats))
+	for b := range st.lead {
+		st.lead[b] = s.traceLead(st, b)
+	}
 	st.pulseAt = s.pulseTimes(st)
 	st.switchAt = t
 	for _, ph := range phases {
@@ -1501,6 +1579,12 @@ func (st *storyStep) narrAt(t, speed float64) narrState {
 		total += utf8.RuneCountInString(l)
 	}
 	typed := t - st.beatAt[ns.beat]
+	if ns.beat < len(st.lead) {
+		// A trace stop's words wait for the pointer to land.
+		if typed -= st.lead[ns.beat]; typed < 0 {
+			return ns
+		}
+	}
 	ns.chars = min(total, int(typed*narrCPS*speed/1000))
 	ns.caret = ns.chars < total
 	if !ns.caret {
@@ -1595,7 +1679,7 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
 			shown := st.shownBeat(n.beat, stage)
 			typed := shown < 0 || (n.chars >= st.chars(shown) && !n.caret)
-			calm := fx.spotK == 0 && fx.zoomK == 0 && fx.pulseK < 0
+			calm := fx.spotK == 0 && fx.zoomK == 0 && fx.pulseK < 0 && fx.trFade <= 0
 			if s.lay.NarrH > 0 {
 				// A callout's bubble gone, its text settles in the card.
 				s.drawNarration(buf, st, n, c, shown >= 0 && st.fx(shown).Callout && typed && fx.spotK == 0)
@@ -2472,6 +2556,9 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		n.beat = b
 	}
 	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
+	if stop := st.stopOf(n.beat); stop != nil && alpha == 1 {
+		chip = lineChip(chip, stop.line)
+	}
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2
 	cr := image.Rect(chromeMargin, cy, chromeMargin+f.chip.width(chip, true)+2*chipPadX, cy+ch)
@@ -2532,6 +2619,24 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 // narrBg is the narration card's surface: between the evidence's surface
 // and the band's, so the card, the band and the stamp read as three things.
 func (s *story) narrBg() color.NRGBA { return mix(s.ui.ChromeBg, s.ui.TabBarBg, 0.55) }
+
+// surfaces is the flat colours a story's frames are built on: the
+// canvas, the band, the narration card and each step's panes. A GIF keeps
+// them exact in every frame (see frameSink.pins).
+func (s *story) surfaces() map[uint32]bool {
+	out := map[uint32]bool{}
+	add := func(cs ...color.NRGBA) {
+		for _, c := range cs {
+			out[rgbKey(c.R, c.G, c.B)] = true
+		}
+	}
+	add(s.ui.Bg, s.ui.ChromeBg, s.ui.TabBarBg, s.ui.ActiveTab, s.narrBg())
+	for _, st := range s.steps {
+		u := st.Theme.UI
+		add(u.Bg, u.ChromeBg, u.TabBarBg, u.ActiveTab, u.GapBg, u.HighlightBg)
+	}
+	return out
+}
 
 // narrStripe is the width of the accent stripe at the narration card's left.
 const narrStripe = 4
