@@ -56,6 +56,9 @@ type flowSpec struct {
 	// CapturedAt is when the exchange was captured (UTC), zero when not
 	// given: the stamp on every frame and the outro's provenance say it.
 	CapturedAt time.Time
+	// Demo is "stamp": "demo": the evidence is made up, and every frame
+	// says so.
+	Demo bool
 }
 
 type specStep struct {
@@ -127,7 +130,7 @@ func usageAt(at, format string, args ...any) error {
 
 var (
 	specTopKeys = []string{"title", "theme", "transition", "speed", "lang", "redact", "redact_re",
-		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance", "captured_at", "target_s"}
+		"hold", "last_hold", "loop", "steps", "intro", "outro", "provenance", "captured_at", "target_s", "stamp"}
 	specIntroKeys  = []string{"summary"}
 	specOutroKeys  = []string{"verdict"}
 	specCommonKeys = []string{"kind", "label", "labels", "say", "animate", "caption", "mark", "mark_re",
@@ -204,6 +207,19 @@ func parseFlowSpec(data []byte, dir string) (*flowSpec, error) {
 			} else {
 				sp.CapturedAt = t.UTC()
 			}
+		}
+	}
+	if _, ok := top["stamp"]; ok {
+		raw := g.str("stamp")
+		switch {
+		case g.bad["stamp"]:
+		case raw == "demo":
+			sp.Demo = true
+			if !sp.CapturedAt.IsZero() {
+				errs = append(errs, usageAt("stamp", "\"demo\" says the data is made up, and captured_at says when it was captured; drop one"))
+			}
+		case raw != "capture":
+			errs = append(errs, usageAt("stamp", "must be \"capture\" or \"demo\", got %q", raw))
 		}
 	}
 	if sp.Lang != "" && sp.Lang != "en" && sp.Lang != "es" {
@@ -1018,6 +1034,10 @@ Top level
   captured_at string            none           when the exchange was captured, RFC 3339 UTC
                                                ("2026-11-27T14:03:00Z"): the stamp on every frame ("Replay of
                                                a captured exchange · captured 2026-11-27 14:03 UTC") says it
+  stamp       string            capture        the line at the foot of every frame and card. capture: "Replay
+                                               of a captured exchange" (of "captured evidence" when a step is
+                                               code, a terminal or an image). demo: "Demo with made-up data",
+                                               for training material; refused with captured_at
   target_s    number            none           seconds one pass should stay under (1 to 600): taker warns
                                                when the video runs longer; it always warns past 45 s
 

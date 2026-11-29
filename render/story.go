@@ -952,6 +952,11 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		st.ox = (lay.Width - st.Final.Rect.Dx()) / 2
 		if st.Card {
 			st.oy = cardMargin
+		} else if spare := lay.ContentH - st.Final.Rect.Dy(); spare > 0 {
+			// A step shorter than the flow's tallest sits a little above
+			// the middle of the area, not at its top with the room under
+			// it. It is moved, never scaled: the text keeps its size.
+			st.oy = int(float64(spare) * shortStepRise)
 		}
 		st.BeatFX = slices.Clone(st.BeatFX)
 		st.callouts, st.noted = map[int]calloutPlace{}, map[int]bool{}
@@ -2574,7 +2579,12 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		d := float64(f.narr.ascent + f.narr.descent)
 		for j, l := range st.cites(n.beat)[:k] {
 			cx := float64(x0) + d/2 + float64(j)*(d+badgeGap)
-			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, alpha)
+			a := alpha
+			if need := st.markPanels(n.beat); s.badgesUp(st, c)&need != need {
+				// The mark is not on screen yet: its letter waits, faint.
+				a *= pendingCiteA
+			}
+			s.drawMarkBadge(p, cx, float64(lineTop)+float64(f.narr.lineH)/2, d/2, l, st.Theme.UI.HighlightBorder, a)
 		}
 		x0 += f.badgesW(k)
 	}
@@ -2615,6 +2625,15 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		}
 	}
 }
+
+// shortStepRise is where a step shorter than the area sits: the share of
+// the spare height above it (0.5 is the middle; a little less reads
+// centred, as the narration card weighs the foot down).
+const shortStepRise = 0.42
+
+// pendingCiteA is how faint a mark's letter is on the card while its mark
+// is still to come.
+const pendingCiteA = 0.3
 
 // narrBg is the narration card's surface: between the evidence's surface
 // and the band's, so the card, the band and the stamp read as three things.

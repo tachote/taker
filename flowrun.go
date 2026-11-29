@@ -930,10 +930,7 @@ func markRange(letter0, n int) string {
 // box can go, so one that holds a needle is refused like a title — and
 // builds the cards and the stamp.
 func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) string, hides func(string) bool) int {
-	o.stamp = "Replay of a captured exchange"
-	if o.lang == "es" {
-		o.stamp = "Recreación de un intercambio capturado"
-	}
+	o.stamp = stampLine(o.lang, sp)
 	o.stamp += capturedNote(o.lang, sp.CapturedAt)
 	refuse := func(at string) int {
 		return rep.fail(exitUsage, kindUsage, "%s: holds a value that redact or redact_re hides; a card cannot box it, so reword it", at)
@@ -1006,6 +1003,32 @@ func specCards(sp *flowSpec, o *flowOpts, rep *reporter, norm func(string) strin
 		rep.warn("impact shows on the outro card; add \"outro\": true to show it")
 	}
 	return 0
+}
+
+// stampLine is the line at the foot of every frame: what the viewer is
+// looking at. A flow of exchanges only is a replay of one; code, a
+// terminal or an image beside them is evidence, not an exchange; a demo
+// says its data is made up.
+func stampLine(lang string, sp *flowSpec) string {
+	es := lang == "es"
+	if sp.Demo {
+		if es {
+			return "Demostración con datos inventados"
+		}
+		return "Demo with made-up data"
+	}
+	for _, st := range sp.Steps {
+		if st.Kind != "http" {
+			if es {
+				return "Recreación de evidencia capturada"
+			}
+			return "Replay of captured evidence"
+		}
+	}
+	if es {
+		return "Recreación de un intercambio capturado"
+	}
+	return "Replay of a captured exchange"
 }
 
 // footDate is an RFC 3339 time as "2026-11-28 17:49 UTC", the stamp's form;

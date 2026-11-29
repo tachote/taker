@@ -292,7 +292,7 @@ func TestShortenValueKeepsTaint(t *testing.T) {
 	if got := show(q, taint, 40); !strings.HasPrefix(got, "SELECT") || !strings.HasSuffix(got, "NULL") {
 		t.Errorf("no head or tail: %q", got)
 	}
-	if got := show(q, taint, 8); len([]rune(got)) > 8 || !strings.Contains(got, "…") {
+	if got := show(q, taint, 8); len([]rune(got)) > 8 || !strings.Contains(got, "…") || !strings.Contains(got, "x'OR") {
 		t.Errorf("taint wider than the room: %q", got)
 	}
 	if got := show("abcdefghij", nil, 7); got != "abc…hij" {

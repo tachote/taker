@@ -387,7 +387,8 @@ A JSON object. Unknown keys are refused with their path and the closest valid ke
 | `intro` | | `true` or `{"summary": "..."}`: a card before the first step with the title, a summary of up to two lines, and the stages. Needs `title` |
 | `outro` | | `true` or `{"verdict": "..."}`: a card after the last step, one row per stage with its `impact` line, and the verdict in a red block under them |
 | `provenance` | `true` | The outro card's muted footnote `Generated with taker <version> · <UTC>`, at the left of the stamp strip (`Generado con taker` in Spanish), the same version and time the file's metadata records; `false` leaves it out. The GIF comment, the WebM tags and each key frame's PNG text keep the version, the UTC time and the sha256 of every input either way |
-| `captured_at` | none | When the exchange was captured, in RFC 3339 UTC (`2026-11-27T14:03:00Z`). Every frame and key frame carries a small muted stamp at its foot, `Replay of a captured exchange` (`Recreación de un intercambio capturado` in Spanish); with `captured_at` it ends ` · captured 2026-11-27 14:03 UTC` (` · captura ...`), and the outro's footnote ends the same way |
+| `stamp` | `capture` | The small muted line at the foot of every frame, card and key frame. `capture`: `Replay of a captured exchange` when every step is HTTP, `Replay of captured evidence` when a step is code, a terminal or an image (`Recreación de ...` in Spanish). `demo`: `Demo with made-up data` (`Demostración con datos inventados`), for training material; refused together with `captured_at` |
+| `captured_at` | none | When the exchange was captured, in RFC 3339 UTC (`2026-11-27T14:03:00Z`). With it the stamp ends ` · captured 2026-11-27 14:03 UTC` (` · captura ...`), and the outro's footnote ends the same way |
 | `target_s` | | Seconds one pass should stay under (1 to 600): taker warns when the video runs longer. It warns past 45 s either way |
 
 Every step takes these keys:

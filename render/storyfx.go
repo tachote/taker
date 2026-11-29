@@ -83,6 +83,18 @@ func (st *storyStep) beatSpan(b int) (from, to float64) {
 	return from, to
 }
 
+// fxSpan is when beat b's effects may play: its span, starting no sooner
+// than its marks are on screen (a command's output still to be typed). A
+// focus or a zoom never opens on the place a mark will be. Empty when the
+// marks come after the beat.
+func (st *storyStep) fxSpan(b int) (from, to float64) {
+	from, to = st.beatSpan(b)
+	if st.stopOf(b) == nil && b < len(st.pulseAt) && st.pulseAt[b] > from {
+		from = st.pulseAt[b]
+	}
+	return from, to
+}
+
 // settleMS is how long before the end of its span beat b's effects are
 // all the way out: keySettleMS for the last beat of a stage (at most a
 // quarter of its span), none for a beat another follows in its stage.
@@ -125,8 +137,11 @@ func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 	if fx.Pin == 0 && !fx.Focus && !fx.Callout && !fx.Zoom {
 		return f
 	}
+	from, to := st.fxSpan(b)
+	if t < from || from >= to {
+		return f
+	}
 	f.beat = int8(b)
-	from, to := st.beatSpan(b)
 	end := to - s.settleMS(st, b)
 	// In over ms, held, and out by end: the last beat of a stage leaves
 	// its stage settled for a moment, the frame its key frame is cut from.

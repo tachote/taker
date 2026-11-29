@@ -446,8 +446,8 @@ const traceTaintCtx = 4
 // shortenValue picks the runes of v shown in n runes, an ellipsis counted
 // for each cut: the taint first (the input the trace follows must stay in
 // view), a little around it, then the value's head and tail, so a value
-// reads "SELECT … = 'x'OR'1'='1' … NULL". Without a taint, the head and
-// the tail. A box is never shown without its tag, nor a tag without its
+// reads "SELECT … = 'x'OR'1'='1' … NULL". A taint longer than the room
+// keeps its start. Without a taint, the head and the tail. A box is never shown without its tag, nor a tag without its
 // box. The result indexes v; -1 is an ellipsis.
 func shortenValue(v []rune, taint [][2]int, n int) []int {
 	L := len(v)
@@ -513,10 +513,13 @@ func shortenValue(v []rune, taint [][2]int, n int) []int {
 	}
 	for k, i := range order {
 		if !add(i) {
-			if k < tainted {
-				// Not even the taint fits: the value's head and tail.
+			if k == 0 {
+				// Not one rune of the taint fits: the value's head and tail.
 				return shortenValue(v, nil, n)
 			}
+			// Past here the room is spent. When the taint itself is longer
+			// than the room, its start stays: "…q3; curl…" still shows, in
+			// red, that the attacker's input is in the value.
 			break
 		}
 	}

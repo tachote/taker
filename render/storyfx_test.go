@@ -288,10 +288,10 @@ func TestKeyframesStandAlone(t *testing.T) {
 		s.composeStill(area, st, s.settled(st), mask)
 		for y := 0; y < st.Final.Rect.Dy(); y++ {
 			for x := 0; x < st.Final.Rect.Dx(); x++ {
-				if mask.AlphaAt(x+st.ox, y+flowBandH).A != 0 {
+				if mask.AlphaAt(x+st.ox, y+st.oy+flowBandH).A != 0 {
 					continue
 				}
-				if got, want := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Final.NRGBAAt(x, y); got != want {
+				if got, want := k.Image.NRGBAAt(x+st.ox, y+st.oy+flowBandH), st.Final.NRGBAAt(x, y); got != want {
 					t.Fatalf("%s: pixel %d,%d = %v, Final %v", k.Name, x, y, got, want)
 				}
 			}
@@ -545,7 +545,7 @@ func TestStageKeyframes(t *testing.T) {
 			}
 			for y := r.Rect.Min.Y; y < r.Rect.Max.Y; y++ {
 				for x := r.Rect.Min.X; x < r.Rect.Max.X; x++ {
-					got, b, f := k.Image.NRGBAAt(x+st.ox, y+flowBandH), st.Blank.NRGBAAt(x, y), st.Final.NRGBAAt(x, y)
+					got, b, f := k.Image.NRGBAAt(x+st.ox, y+st.oy+flowBandH), st.Blank.NRGBAAt(x, y), st.Final.NRGBAAt(x, y)
 					if b == f {
 						continue
 					}
@@ -1142,5 +1142,36 @@ func TestPulseWaitsForMarks(t *testing.T) {
 	}
 	if !waited {
 		t.Log("no beat had to wait for its marks")
+	}
+}
+
+// A typed step's focus, zoom and ring wait for the marks: while the
+// commands are still being typed there is nothing to point at, so no
+// effect opens on the place a mark will be.
+func TestFXWaitsForMarks(t *testing.T) {
+	steps := storySteps(t)
+	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
+	s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 1200, LastHoldMS: 1200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[2]
+	up := st.pulseAt[0]
+	if math.IsInf(up, 0) || up <= st.beatAt[0] {
+		t.Fatalf("marks up at %v, beat at %v: the fixture's marks must come after the beat starts", up, st.beatAt[0])
+	}
+	for tm := st.beatAt[0]; tm < up; tm += s.tick {
+		if f := s.fxAt(st, 0, tm); f.beat >= 0 || f.spotK != 0 || f.zoomK != 0 {
+			t.Fatalf("t=%v, marks up at %v: effects %+v before the marks", tm, up, f)
+		}
+	}
+	seen := false
+	for tm := up; tm < st.dur; tm += s.tick {
+		if f := s.fxAt(st, 0, tm); int(f.spotK) == s.spotSteps() {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Error("the focus never plays once the marks are up")
 	}
 }
