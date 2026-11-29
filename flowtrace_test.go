@@ -61,8 +61,6 @@ func TestTraceRefusals(t *testing.T) {
 			`steps[0].say[0].at: a trace stop plays once the step is all shown, in turn; drop "at"`},
 		{"term line not shown", obj{"steps": []any{obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "line": 99}}}}},
 			`steps[0].say[0].line: line 99 is not in the transcript, which shows lines 1-`},
-		{"vars on a term step", obj{"steps": []any{obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "line": 1, "vars": []any{"a = 1"}}}}}},
-			`steps[0].say[0].vars: watch values belong to code; only a snap step's stops take them`},
 		{"pane on a snap", traceSpec(say(obj{"text": "x", "line": 2, "pane": "request"})),
 			`steps[0].say[0].pane: names a pane of an http step; a snap step has one`},
 		{"pane without line", traceSpec(say(obj{"text": "x", "pane": "request"})),
@@ -176,7 +174,7 @@ func TestTraceOnTermAndHTTP(t *testing.T) {
 				obj{"text": "The request line.", "line": 1, "pane": "request"},
 				obj{"text": "The status line.", "line": 1, "pane": "response", "zoom": true}}},
 		obj{"label": "Effect", "kind": "term", "file": "session.txt",
-			"say": []any{"The command runs.", obj{"text": "Its first line.", "line": 1}, obj{"line": 2}}},
+			"say": []any{"The command runs.", obj{"text": "Its first line.", "line": 1, "vars": []any{"rows = 3"}}, obj{"line": 2}}},
 	}})
 	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
 	if code != 0 {
@@ -196,6 +194,9 @@ func TestTraceOnTermAndHTTP(t *testing.T) {
 	}
 	if got := lines(1); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Errorf("term stops %v", got)
+	}
+	if b := rep.Steps[1].Resolve.Beats[1]; len(b.Vars) != 1 || b.Vars[0] != "rows = 3" || !b.VarsAsserted {
+		t.Errorf("a terminal stop's values: %+v", b)
 	}
 	for _, want := range []string{"Line 1: The request line.", "Line 1: Its first line."} {
 		if !strings.Contains(rep.Description, want) {

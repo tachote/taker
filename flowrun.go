@@ -318,6 +318,13 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			return rep.fail(exitUsage, kindUsage, "%s", err)
 		}
 		ss.WatchInline = st.Watch == "inline"
+		if st.Kind != "snap" {
+			// An exchange or a terminal has values, not variables.
+			ss.WatchTitle = "Values"
+			if ss.Lang == "es" {
+				ss.WatchTitle = "Valores"
+			}
+		}
 		ss.BeatVars = traceVars(st, func(v string) string { return tags.beat(rep, norm(v)) })
 		if ss.Geo != nil {
 			letters += len(ss.Geo.Pinnable())

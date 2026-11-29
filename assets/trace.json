@@ -79,6 +79,14 @@
           "at": "response"
         },
         {
+          "text": "Decodificado, customerId es la condición.",
+          "line": 1,
+          "pane": "request",
+          "vars": [
+            "customerId (decodificado) = x'OR'1'='1"
+          ]
+        },
+        {
           "text": "El mismo identificador de petición vuelve en la respuesta.",
           "line": 4,
           "pane": "response"
@@ -94,6 +102,9 @@
       "impact": [
         "La condición viaja en la URL.",
         "La consulta encuentra tarjetas."
+      ],
+      "taint": [
+        "x'OR'1'='1"
       ]
     },
     {

@@ -93,7 +93,16 @@ func (s *story) layoutWatch(st *storyStep) {
 		stop := st.stops[b]
 		rows := scope
 		for {
-			stop.watch = s.watchSprite(rows, stop.line)
+			title := st.WatchTitle
+			if title == "" {
+				title = watchTitle
+			}
+			at := "L" + strconv.Itoa(stop.line)
+			if len(st.Geo.Panels) > 1 && stop.panel < len(st.Geo.Panels) {
+				// Two panes number their lines apart: the head says which.
+				at = st.Geo.Panels[stop.panel].Title + " " + at
+			}
+			stop.watch = s.watchSprite(rows, title, at)
 			if stop.watch.Rect.Dy()-2*watchShadow <= maxH || len(rows) <= 1 {
 				break
 			}
@@ -190,7 +199,7 @@ func (s *story) wrapValue(v TraceVar, w int) []watchLine {
 }
 
 // watchSprite draws the panel for rows, at the stop on line.
-func (s *story) watchSprite(rows []watchVar, line int) *image.NRGBA {
+func (s *story) watchSprite(rows []watchVar, title, at string) *image.NRGBA {
 	f := s.fonts.callout
 	lh := f.ascent + f.descent + 7
 	textW := watchW - 2*watchPad - 10
@@ -226,8 +235,7 @@ func (s *story) watchSprite(rows []watchVar, line int) *image.NRGBA {
 	pill(p, box.Inset(1), 12, bg, mix(bg, strong, 0.22), 1, 1, 1.2)
 	// The head: what the panel is, and the line the values are read at.
 	y := watchPad
-	f.draw(p, watchTitle, -1, watchPad, f.baseline(y, lh), muted, 1, true)
-	at := "L" + strconv.Itoa(line)
+	f.draw(p, title, -1, watchPad, f.baseline(y, lh), muted, 1, true)
 	f.draw(p, at, -1, watchW-watchPad-f.width(at, true), f.baseline(y, lh), mix(arrow, bg, 0.15), 1, true)
 	y += lh + 5
 	for x := watchPad; x < watchW-watchPad; x++ {

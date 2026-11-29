@@ -22,8 +22,6 @@ func checkTrace(st *specStep, ss *render.StoryStep) error {
 		switch {
 		case st.Kind != "snap" && st.Kind != "term" && st.Kind != "http":
 			return fmt.Errorf("%s.line: a trace stops at a line of text; an image step has none (use a snap, term or http step)", at)
-		case st.Kind != "snap" && j < len(st.SayVars) && len(st.SayVars[j]) > 0:
-			return fmt.Errorf("%s.vars: watch values belong to code; only a snap step's stops take them", at)
 		case st.Kind != "http" && fx.Pane != 0:
 			return fmt.Errorf("%s.pane: names a pane of an http step; a %s step has one", at, st.Kind)
 		case j < len(st.SayAt) && st.SayAt[j] != "":

@@ -138,8 +138,8 @@ var (
 		"max_marks", "redact", "redact_re", "redact_keep", "impact"}
 	specKindKeys = map[string][]string{
 		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint", "watch"},
-		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms"},
-		"term":  {"file", "title", "chrome", "shadow", "wrap_width"},
+		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms", "taint", "watch"},
+		"term":  {"file", "title", "chrome", "shadow", "wrap_width", "taint", "watch"},
 		"image": {"file"},
 	}
 	specAnimations = map[string][]string{
@@ -1168,7 +1168,7 @@ Beats (a say item as an object)
                                                order; "at" is refused on them
   pane        string            none           http, with line: request or response, the pane the line is
                                                read in; required when the step shows both
-  vars        list of strings   none           snap, with line: the values at that stop, "name = value", in the
+  vars        list of strings   none           with line: the values at that stop, "name = value", in the
                                                step's watch panel (or a pill after the line: see "watch"). A
                                                value that changed at this stop is bright and barred, the
                                                others muted

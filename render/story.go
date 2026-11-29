@@ -155,6 +155,8 @@ type StoryStep struct {
 	// WatchInline shows a stop's values in a pill after its line, not in
 	// the watch panel beside the code.
 	WatchInline bool
+	// WatchTitle is the watch panel's head; "" is "Variables".
+	WatchTitle string
 	// Redactions is how many boxes the step's evidence carries, shown
 	// in the band while it plays; with RedactAsked, a count of 0 is shown
 	// too, so the step does not pass for an unmasked capture.
