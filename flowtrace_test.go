@@ -245,3 +245,39 @@ func TestImageStepBrowserFrame(t *testing.T) {
 		}
 	}
 }
+
+// taker frame sets a PNG in a browser window: larger by the frame, the
+// PNG's redaction count carried over, the address said to be the caller's;
+// it refuses an address with a space, a missing --url and its own input as
+// the output.
+func TestFrameCommand(t *testing.T) {
+	dir := traceDir(t)
+	if code, _, stderr := runTaker(t, dir, "term", "session.txt", "-o", "shot.png"); code != 0 {
+		t.Fatalf("shot: %s", stderr)
+	}
+	code, stdout, stderr := runTaker(t, dir, "frame", "shot.png", "--url", "https://app.example.com/admin", "-o", "framed.png", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	if rep.Mode != "frame" || rep.Width == 0 || !strings.HasSuffix(rep.Output, "framed.png") {
+		t.Errorf("report %+v", rep)
+	}
+	if !strings.Contains(stdout+stderr, "the address in the bar is the caller's statement") {
+		t.Error("the report does not say whose the address is")
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"frame", "shot.png", "--url", "https://a b", "-o", "x.png"}, "--url must be an address"},
+		{[]string{"frame", "shot.png", "-o", "x.png"}, "--url"},
+		{[]string{"frame", "shot.png", "--url", "https://a.example", "-o", "shot.png"}, "-o names the input"},
+		{[]string{"frame", "session.txt", "--url", "https://a.example", "-o", "x.png"}, "is not a PNG"},
+	} {
+		code, stdout, _ := runTaker(t, dir, append(tc.args, "--json")...)
+		if rep := decodeReport(t, stdout); code == 0 || rep.Error == nil || !strings.Contains(rep.Error.Message, tc.want) {
+			t.Errorf("%v: exit %d, %+v", tc.args, code, rep.Error)
+		}
+	}
+}

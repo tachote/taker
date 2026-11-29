@@ -14,6 +14,7 @@ One JSON spec plays the whole finding: the code stepped through like a debugger 
 taker auth.py -m "cursor.execute" -c 4 -o code.png          # code, the marked lines with context
 taker http -r request.http -s response.http -o http.png     # a request and its response
 taker term session.txt -m "4812 rows" -o term.png           # a terminal session
+taker frame page.png --url https://app.example.com/admin    # a screenshot in a browser window
 taker flow --example-spec > flow.json                       # a narrated video: start from the example
 taker flow --spec flow.json -o flow.webm --storyboard flow.png --subtitles flow.vtt
 ```
@@ -363,6 +364,24 @@ taker exec --timeout 5 -o port-open.png -- nc -nv 10.0.0.9 443
 # Render a transcript captured during the test window
 taker term ./loot/nmap-scan.txt -m "open" -o ports.png
 ```
+
+### Browser frame
+
+```
+taker frame <screenshot.png> --url <address> [flags]
+```
+
+A screenshot of a page says little without its address. `taker frame` sets a PNG in a browser window with the address in its bar (the host strong, the scheme and the path muted; a long one is cut to fit). The PNG's pixels are copied as they are. The address is your statement of where the page was: taker does not read it from the image, and the report says so. A taker PNG's redaction count carries over to the frame; another PNG gets a warning that taker did not check it.
+
+| Flag | Description |
+|------|-------------|
+| `--url` | The address the bar shows (required; no spaces or control characters) |
+| `-T` / `--theme` | Theme of the window (default: `vscode-dark`) |
+| `-o` | Output PNG path (default: `output.png`); never the input (exit 2) |
+| `--dry-run` | Validate and report without writing the PNG |
+| `--json` / `--toon` | Machine-readable report |
+
+In a flow, an `image` step takes `url` for the same frame.
 
 ### Flow (animated evidence)
 

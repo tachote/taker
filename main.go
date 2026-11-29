@@ -132,12 +132,13 @@ type TermCmd struct {
 }
 
 var cli struct {
-	Snap    SnapCmd `cmd:"" default:"withargs" help:"Render a code file as a PNG screenshot."`
-	HTTP    HTTPCmd `cmd:"http" help:"Render HTTP request/response evidence."`
-	Exec    ExecCmd `cmd:"exec" help:"Run a command and render its terminal output as evidence. Example: taker exec -o out.png -- id"`
-	Term    TermCmd `cmd:"term" help:"Render a saved terminal transcript as evidence."`
-	Flow    FlowCmd `cmd:"flow" help:"Play a narrated walk-through of the evidence from a JSON spec: taker flow --spec poc.json writes poc.webm next to it (taker flow --example-spec > poc.json to start). Without --spec, stitch rendered taker PNGs into a GIF: taker flow req.png res.png -s Request -s Response -o poc.gif"`
-	Version bool    `short:"v" name:"version" help:"Print version and exit."`
+	Snap    SnapCmd  `cmd:"" default:"withargs" help:"Render a code file as a PNG screenshot."`
+	HTTP    HTTPCmd  `cmd:"http" help:"Render HTTP request/response evidence."`
+	Exec    ExecCmd  `cmd:"exec" help:"Run a command and render its terminal output as evidence. Example: taker exec -o out.png -- id"`
+	Term    TermCmd  `cmd:"term" help:"Render a saved terminal transcript as evidence."`
+	Frame   FrameCmd `cmd:"frame" help:"Set a screenshot (a PNG) in a browser window with its address in the bar. Example: taker frame page.png --url https://app.example.com/admin -o framed.png"`
+	Flow    FlowCmd  `cmd:"flow" help:"Play a narrated walk-through of the evidence from a JSON spec: taker flow --spec poc.json writes poc.webm next to it (taker flow --example-spec > poc.json to start). Without --spec, stitch rendered taker PNGs into a GIF: taker flow req.png res.png -s Request -s Response -o poc.gif"`
+	Version bool     `short:"v" name:"version" help:"Print version and exit."`
 }
 
 // version is set by GoReleaser via -ldflags "-X main.version=..."; init
@@ -279,6 +280,8 @@ func main() {
 		mode, jsonOut, toonOut = "exec", cli.Exec.JSON, cli.Exec.TOON
 	case strings.HasPrefix(sel, "term"):
 		mode, jsonOut, toonOut = "term", cli.Term.JSON, cli.Term.TOON
+	case strings.HasPrefix(sel, "frame"):
+		mode, jsonOut, toonOut = "frame", cli.Frame.JSON, cli.Frame.TOON
 	case strings.HasPrefix(sel, "flow"):
 		mode, jsonOut, toonOut = "flow", cli.Flow.JSON, cli.Flow.TOON
 	}
@@ -298,9 +301,9 @@ func main() {
 		redactLits, redactRes = cli.Exec.Redact, cli.Exec.RedactRe
 	case "term":
 		redactLits, redactRes = cli.Term.Redact, cli.Term.RedactRe
-	case "flow":
+	case "flow", "frame":
 		// Nothing to redact: the steps were redacted when they were rendered,
-		// and a flow never re-renders them.
+		// and a flow never re-renders them; a frame copies its PNG as it is.
 	default:
 		redactLits, redactRes = cli.Snap.Redact, cli.Snap.RedactRe
 	}
@@ -327,6 +330,8 @@ func main() {
 		code = runExec(&cli.Exec, rep)
 	case strings.HasPrefix(sel, "term"):
 		code = runTerm(&cli.Term, rep)
+	case strings.HasPrefix(sel, "frame"):
+		code = runFrame(&cli.Frame, rep)
 	case strings.HasPrefix(sel, "flow"):
 		code = runFlow(&cli.Flow, rep)
 	default:
