@@ -67,6 +67,8 @@ type Report struct {
 	FPS         int              `json:"fps,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
+	// Subtitles is the caption track written beside the flow, if asked.
+	Subtitles *SubtitlesReport `json:"subtitles,omitempty"`
 	// Pacing (a dry run), UploadPlan and Notes are flowergo.go's.
 	Pacing     *FlowPacing  `json:"pacing,omitempty"`
 	UploadPlan []UploadSlot `json:"upload_plan,omitempty"`
@@ -195,6 +197,13 @@ type ResolvedBeat struct {
 	Line         *int     `json:"line,omitempty"`
 	Vars         []string `json:"vars,omitempty"`
 	VarsAsserted bool     `json:"vars_asserted,omitempty"`
+}
+
+// SubtitlesReport is the narration's caption track: where it is and how
+// many cues (beats with words) it holds.
+type SubtitlesReport struct {
+	Path string `json:"path"`
+	Cues int    `json:"cues"`
 }
 
 // StepSource is one input file of a played step.
@@ -831,8 +840,11 @@ func (r *reporter) doneDrySize(w, h int) int {
 	kind := "PNG"
 	if r.rep.Mode == "flow" {
 		kind = "GIF"
-		if r.rep.Format == "webm" {
+		switch r.rep.Format {
+		case "webm":
 			kind = "WebM"
+		case "mp4":
+			kind = "MP4"
 		}
 	}
 	r.helpf("rerun without --dry-run to write the %s", kind)

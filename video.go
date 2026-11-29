@@ -35,10 +35,31 @@ var errNoFFmpeg = errors.New("ffmpeg not found")
 // isWebM reports whether path asks for a WebM.
 func isWebM(path string) bool { return strings.EqualFold(filepath.Ext(path), ".webm") }
 
+// isMP4 reports whether path asks for an MP4 (H.264): the format a README,
+// a chat or a slide deck plays everywhere. An evidence slot takes WebM.
+func isMP4(path string) bool { return strings.EqualFold(filepath.Ext(path), ".mp4") }
+
+// isVideo reports whether path asks for a video, which ffmpeg encodes.
+func isVideo(path string) bool { return isWebM(path) || isMP4(path) }
+
+// videoKind is how messages name path's format.
+func videoKind(path string) string {
+	switch {
+	case isMP4(path):
+		return "MP4"
+	case isWebM(path):
+		return "WebM"
+	}
+	return "GIF"
+}
+
 // ffmpegArgs is the encoder's command line: raw RGBA on stdin, VP9 out.
 // Text is what the viewer reads, so the quality is set for crisp glyph
 // edges rather than a small file: constant quality, no bitrate cap.
 func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out string) []string {
+	if isMP4(out) {
+		return mp4Args(w, h, fps, meta, out)
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostats",
 		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
@@ -61,6 +82,27 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 		args = append(args, "-metadata", kv[0]+"="+kv[1])
 	}
 	return append(args, "-f", "webm", "-y", out)
+}
+
+// mp4Args is the encoder's command line for an MP4: H.264 in yuv420p, the
+// one profile every player, browser and chat preview decodes. H.264 takes
+// even sizes only, so an odd canvas gets one more row or column of its own
+// edge. faststart puts the index first: the file plays while it loads.
+func mp4Args(w, h int, fps float64, meta [][2]string, out string) []string {
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostats",
+		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
+		"-framerate", strconv.FormatFloat(fps, 'f', -1, 64), "-i", "pipe:0",
+		"-an", "-c:v", "libx264",
+		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+		"-pix_fmt", "yuv420p", "-profile:v", "high", "-preset", "medium", "-tune", "animation", "-crf", "18",
+		"-g", strconv.Itoa(max(1, int(2*fps))), "-movflags", "+faststart",
+	}
+	for _, kv := range meta {
+		args = append(args, "-metadata", kv[0]+"="+kv[1])
+	}
+	return append(args, "-f", "mp4", "-y", out)
 }
 
 // webmMeta is the provenance a WebM carries: a title and a comment that
@@ -90,7 +132,7 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 		return nil, errNoFFmpeg
 	}
 	var v *render.StoryVideo
-	err = writeOutputFile(path, ".webm", rep, func(tmp string) error {
+	err = writeOutputFile(path, strings.ToLower(filepath.Ext(path)), rep, func(tmp string) error {
 		var cmd *exec.Cmd
 		var stdin io.WriteCloser
 		var stderr bytes.Buffer
