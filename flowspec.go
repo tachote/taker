@@ -755,7 +755,7 @@ func (g *getter) traceVars(item string, t map[string]any, stop bool) []string {
 }
 
 // specSayKeys are the keys of a beat object.
-var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "vars"}
+var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "pane", "vars"}
 
 // beatFX reads how a beat points at the evidence: "pin" (a mark's letter,
 // returned to be resolved once the marks are known, or its number in the
@@ -775,6 +775,19 @@ func (g *getter) beatFX(item string, t map[string]any) (render.BeatFX, string) {
 	fx := render.BeatFX{Pin: sub.int("pin"), Focus: sub.bool("focus"), Zoom: sub.bool("zoom"), Line: sub.int("line")}
 	if _, given := t["line"]; given && sub.err == nil && fx.Line < 1 {
 		sub.fail("line", "must be a source line number, 1 or more, got %d", fx.Line)
+	}
+	if _, given := t["pane"]; given {
+		switch pane := sub.str("pane"); {
+		case sub.err != nil:
+		case fx.Line == 0:
+			sub.fail("pane", "says which pane \"line\" is read in; needs \"line\"")
+		case pane == "request":
+			fx.Pane = 1
+		case pane == "response":
+			fx.Pane = 2
+		default:
+			sub.fail("pane", "must be request or response, got %q", pane)
+		}
 	}
 	switch style := sub.str("style"); style {
 	case "", "footer":
@@ -1133,12 +1146,17 @@ Beats (a say item as an object)
                                                beat plays; a pin, a callout or a zoom dims the same way
   zoom        bool              false          ease in on the pinned mark (or all the marks) and back out; the
                                                image is scaled, never rendered again
-  line        integer           none           snap only: a trace stop, like a debugger paused on that source
-                                               line (as numbered in the file). A yellow pointer moves to it, the
-                                               line is lit behind the text, and past stops leave a dot. Must be
-                                               a line the snap shows. text may be "" or left out: a silent step.
-                                               Stops play after the reveal, in order; "at" is refused on them
-  vars        list of strings   none           with line: the values at that stop, "name = value", in the
+  line        integer           none           a trace stop, like a debugger paused on that line: a yellow
+                                               pointer (or a bar, in a pane with no room beside it) moves to
+                                               it, the line is lit behind the text, and past stops leave a
+                                               dot. snap: the source line, as numbered in the file. term: the
+                                               transcript's line. http: the line as numbered in its pane (see
+                                               "pane"). Must be a line the step shows. text may be "" or left
+                                               out: a silent step. Stops play once the step is all shown, in
+                                               order; "at" is refused on them
+  pane        string            none           http, with line: request or response, the pane the line is
+                                               read in; required when the step shows both
+  vars        list of strings   none           snap, with line: the values at that stop, "name = value", in the
                                                step's watch panel (or a pill after the line: see "watch"). A
                                                value that changed at this stop is bright and barred, the
                                                others muted

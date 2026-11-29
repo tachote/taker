@@ -210,7 +210,7 @@ func (st *storyStep) lines(b int) image.Rectangle {
 	if stop := st.stopOf(b); stop != nil {
 		// The line whole, the pointer beside it and its values after it.
 		out := reg.Union(stop.ink).Union(stop.pill)
-		if st.hasArrow {
+		if st.arrowOn(b) {
 			out = out.Union(st.arrowRect(st.arrowTip, b))
 		}
 		return out
@@ -392,7 +392,7 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			if w := stop.watch; st.hasWatch && w != nil {
 				lit = lit.Union(s.watchRect(st, f, w))
 			}
-			if st.hasArrow {
+			if st.arrowOn(b) {
 				ar := st.arrowRect(st.arrowTip, b)
 				ar.Min.Y, ar.Max.Y = int(y0), int(y1)
 				lit = lit.Union(v.rect(ar.Add(off)))
@@ -691,7 +691,7 @@ func (s *story) occupancy(st *storyStep, v zoomView) *occupied {
 	}
 	for _, b := range st.stopBeats {
 		set(st.stops[b].pill.Inset(-6), true)
-		if st.hasArrow {
+		if st.arrowOn(b) {
 			set(st.arrowRect(st.arrowTip, b), true)
 		}
 	}

@@ -58,9 +58,24 @@ func TestTraceRefusals(t *testing.T) {
 			`steps[0].say[0].line: line 8 is not in the snap, which shows lines 1-4; widen "lines" or "context"`},
 		{"line zero", traceSpec(say(obj{"text": "x", "line": 0})), `steps[0].say[0].line`},
 		{"at on a stop", traceSpec(say(obj{"text": "x", "line": 2, "at": "reveal"})),
-			`steps[0].say[0].at: a trace stop plays once the code is shown, in turn; drop "at"`},
-		{"line on a term step", obj{"steps": []any{obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "line": 1}}}}},
-			`steps[0].say[0].line: a trace steps through code; only a snap step has source lines to stop at`},
+			`steps[0].say[0].at: a trace stop plays once the step is all shown, in turn; drop "at"`},
+		{"term line not shown", obj{"steps": []any{obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "line": 99}}}}},
+			`steps[0].say[0].line: line 99 is not in the transcript, which shows lines 1-`},
+		{"vars on a term step", obj{"steps": []any{obj{"kind": "term", "file": "session.txt", "say": []any{obj{"text": "x", "line": 1, "vars": []any{"a = 1"}}}}}},
+			`steps[0].say[0].vars: watch values belong to code; only a snap step's stops take them`},
+		{"pane on a snap", traceSpec(say(obj{"text": "x", "line": 2, "pane": "request"})),
+			`steps[0].say[0].pane: names a pane of an http step; a snap step has one`},
+		{"pane without line", traceSpec(say(obj{"text": "x", "pane": "request"})),
+			`steps[0].say[0].pane: says which pane "line" is read in; needs "line"`},
+		{"bad pane", traceSpec(say(obj{"text": "x", "line": 2, "pane": "left"})),
+			`steps[0].say[0].pane: must be request or response, got "left"`},
+		{"http line without pane", obj{"steps": []any{obj{"kind": "http", "request": "req.http", "response": "res.http", "say": []any{obj{"text": "x", "line": 1}}}}},
+			`steps[0].say[0].pane: the step shows a request and a response, each numbered from 1; say which`},
+		{"http line not shown", obj{"steps": []any{obj{"kind": "http", "request": "req.http", "response": "res.http", "say": []any{obj{"text": "x", "line": 99, "pane": "response"}}}}},
+			`steps[0].say[0].line: line 99 is not in that pane, which shows lines 1-`},
+		{"watch without stops", traceSpec(obj{"watch": "inline", "taint": nil, "say": []any{"Just words."}}),
+			`steps[0].watch: places the watch values of trace stops, and the step has none`},
+		{"bad watch", traceSpec(obj{"watch": "side"}), `steps[0].watch: must be "panel" or "inline", got "side"`},
 		{"pin off the line", traceSpec(say(obj{"text": "x", "line": 2, "pin": "A"})),
 			`steps[0].say[0].pin: the pinned mark is not on line 2, where the stop is`},
 		{"taint without stops", traceSpec(say("Just words.")),
@@ -148,5 +163,43 @@ func TestTraceReport(t *testing.T) {
 	raw, _ := json.Marshal(rep)
 	if strings.Contains(string(raw)+stderr, specSecret) {
 		t.Error("the report leaks the secret")
+	}
+}
+
+// A trace also walks a terminal's lines and an exchange's, pane by pane:
+// the report gives each stop's line and the description says them.
+func TestTraceOnTermAndHTTP(t *testing.T) {
+	dir := traceDir(t)
+	writeSpec(t, dir, "flow.json", obj{"lang": "en", "steps": []any{
+		obj{"labels": []any{"Request", "Response"}, "kind": "http", "request": "req.http", "response": "res.http",
+			"say": []any{"The client asks.", "The server answers.",
+				obj{"text": "The request line.", "line": 1, "pane": "request"},
+				obj{"text": "The status line.", "line": 1, "pane": "response", "zoom": true}}},
+		obj{"label": "Effect", "kind": "term", "file": "session.txt",
+			"say": []any{"The command runs.", obj{"text": "Its first line.", "line": 1}, obj{"line": 2}}},
+	}})
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+	}
+	rep := decodeReport(t, stdout)
+	lines := func(i int) (out []int) {
+		for _, b := range rep.Steps[i].Resolve.Beats {
+			if b.Line != nil {
+				out = append(out, *b.Line)
+			}
+		}
+		return out
+	}
+	if got := lines(0); len(got) != 2 || got[0] != 1 || got[1] != 1 {
+		t.Errorf("http stops %v", got)
+	}
+	if got := lines(1); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Errorf("term stops %v", got)
+	}
+	for _, want := range []string{"Line 1: The request line.", "Line 1: Its first line."} {
+		if !strings.Contains(rep.Description, want) {
+			t.Errorf("description %q lacks %q", rep.Description, want)
+		}
 	}
 }

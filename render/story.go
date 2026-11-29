@@ -106,6 +106,9 @@ type BeatFX struct {
 	// paused debugger rests on this source line (as numbered in the
 	// file) while the beat plays. 0 for none.
 	Line int
+	// Pane is the pane Line is read in, from 1 (a request and response
+	// each number their lines from 1); 0 is the step's only or first pane.
+	Pane int
 }
 
 // StoryStep is one step of a story.
@@ -413,8 +416,23 @@ func stageChip(lang string, n int, label string) string {
 
 // lineChip is a stage chip while a trace stop speaks: the line it is at,
 // as a debugger names it.
-func lineChip(chip string, line int) string {
+func lineChip(chip string, line int, pane string) string {
+	if pane != "" {
+		return chip + " · " + pane + " L" + strconv.Itoa(line)
+	}
 	return chip + " · L" + strconv.Itoa(line)
+}
+
+// linePane is the pane a stop's chip names: the title of the pane its
+// line is in, when the step has two and the stage's label is the other.
+func (st *StoryStep) linePane(fx BeatFX, label string) string {
+	if st.Geo == nil || len(st.Geo.Panels) < 2 || fx.Pane < 1 || fx.Pane > len(st.Geo.Panels) {
+		return ""
+	}
+	if t := st.Geo.Panels[fx.Pane-1].Title; t != label {
+		return t
+	}
+	return ""
 }
 
 // beatMS is how long a beat needs: typed, then held to finish reading.
@@ -473,7 +491,7 @@ func LayoutStory(steps []StoryStep) (StoryLayout, error) {
 			chipW = max(chipW, f.chip.width(stageChip(s.Lang, stage, l), true)+2*chipPadX)
 			for _, fx := range s.BeatFX {
 				if fx.Line > 0 {
-					chipW = max(chipW, f.chip.width(lineChip(stageChip(s.Lang, stage, l), fx.Line), true)+2*chipPadX)
+					chipW = max(chipW, f.chip.width(lineChip(stageChip(s.Lang, stage, l), fx.Line, s.linePane(fx, l)), true)+2*chipPadX)
 				}
 			}
 		}
@@ -696,7 +714,7 @@ func (st *StoryStep) lineMarks(b int) []int {
 	var out []int
 	for j, m := range st.Geo.Pinnable() {
 		for _, r := range st.Geo.Rows {
-			if !r.Gap && r.Line == n && r.Rect.Overlaps(st.Geo.Marks[m].Rect) {
+			if !r.Gap && r.Line == n && onPane(r, st.fx(b).Pane) && r.Rect.Overlaps(st.Geo.Marks[m].Rect) {
 				out = append(out, j)
 				break
 			}
@@ -2574,7 +2592,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 	}
 	chip := stageChip(st.Lang, stage+k+1, labels[min(k, len(labels)-1)])
 	if stop := st.stopOf(n.beat); stop != nil && alpha == 1 {
-		chip = lineChip(chip, stop.line)
+		chip = lineChip(chip, stop.line, st.linePane(st.fx(n.beat), labels[min(k, len(labels)-1)]))
 	}
 	ch := f.chip.ascent + f.chip.descent + 14
 	cy := lineTop + (f.narr.lineH-ch)/2
