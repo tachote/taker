@@ -202,6 +202,10 @@ type StoryConfig struct {
 	Warn func(msg string)
 	// Intro and Outro are the optional title and recap cards.
 	Intro, Outro *StoryCard
+	// Scale shrinks the frames written (0 or 1: as rendered; 0.5: half
+	// the width and height): a lighter file for a README or a chat. Key
+	// frames stay at full size: they are the evidence.
+	Scale float64
 	// Stamp is a small muted line at the foot of every frame and key frame
 	// ("Replay of a captured exchange"); "" leaves the foot out.
 	Stamp string
@@ -776,9 +780,14 @@ func RenderStory(cfg *StoryConfig) (*StoryGIF, error) {
 	if err != nil {
 		return nil, err
 	}
-	fs := newFrameSink(s.lay.Width, s.lay.Height)
+	w, h := ScaledSize(s.lay.Width, s.lay.Height, cfg.Scale)
+	fs := newFrameSink(w, h)
 	fs.pins = s.surfaces()
-	timing, _ := s.run(gifSink{fs})
+	var sink storySink = gifSink{fs}
+	if w != s.lay.Width || h != s.lay.Height {
+		sink = scaleSink{to: sink, w: w, h: h}
+	}
+	timing, _ := s.run(sink)
 	g, err := fs.encode(cfg.Loop)
 	if err != nil {
 		return nil, err

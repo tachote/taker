@@ -392,6 +392,9 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 			return rep.fail(exitUsage, kindUsage, "--subtitles captions a spec's narration; give --spec")
 		}
 	}
+	if !(cmd.Scale >= 0.25 && cmd.Scale <= 1) {
+		return rep.fail(exitUsage, kindUsage, "--scale must be 0.25 to 1, got %g", cmd.Scale)
+	}
 	if cmd.FPS < flowMinFPS || cmd.FPS > flowMaxFPS {
 		return rep.fail(exitUsage, kindUsage, "--fps must be %d to %d, got %d", flowMinFPS, flowMaxFPS, cmd.FPS)
 	}
@@ -719,7 +722,8 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	cfg := &render.StoryConfig{
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
-		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
+		Scale: cmd.Scale,
+		FPS:   cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
 		Intro: o.intro, Outro: o.outro, Stamp: narrationScrubber(rep)(o.stamp),
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}

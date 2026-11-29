@@ -4,6 +4,8 @@ import (
 	"image"
 	"io"
 	"math"
+
+	"golang.org/x/image/draw"
 )
 
 // storySink is where a story's frames go: a GIF (frames of any length, the
@@ -14,6 +16,30 @@ type storySink interface {
 	// extend keeps the last frame on screen ms longer.
 	extend(ms float64)
 }
+
+// ScaledSize is a w x h canvas at scale (0 or 1 or more: unchanged), never
+// under 2 px a side.
+func ScaledSize(w, h int, scale float64) (int, int) {
+	if scale <= 0 || scale >= 1 {
+		return w, h
+	}
+	return max(2, int(math.Round(float64(w)*scale))), max(2, int(math.Round(float64(h)*scale)))
+}
+
+// scaleSink shrinks each frame before it goes on: the pixels shown are
+// the composed frame's, resampled, never drawn again.
+type scaleSink struct {
+	to   storySink
+	w, h int
+}
+
+func (s scaleSink) frame(img *image.NRGBA, ms float64, key bool) {
+	out := image.NewNRGBA(image.Rect(0, 0, s.w, s.h))
+	draw.CatmullRom.Scale(out, out.Rect, img, img.Rect, draw.Src, nil)
+	s.to.frame(out, ms, key)
+}
+
+func (s scaleSink) extend(ms float64) { s.to.extend(ms) }
 
 // gifSink plays a story into a frameSink.
 type gifSink struct{ s *frameSink }

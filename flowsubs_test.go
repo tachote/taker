@@ -62,7 +62,7 @@ func TestSubtitlesFlag(t *testing.T) {
 
 // An MP4 is H.264 in yuv420p with an even size and the index first.
 func TestMP4Args(t *testing.T) {
-	args := ffmpegArgs(1001, 701, 30, false, [][2]string{{"title", "T"}}, "out.mp4")
+	args := ffmpegArgs(1001, 701, 30, false, [][2]string{{"title", "T"}}, "out.mp4", 1)
 	for _, want := range []string{"libx264", "yuv420p", "+faststart", "title=T", "mp4"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("mp4 args lack %q: %v", want, args)
@@ -71,7 +71,7 @@ func TestMP4Args(t *testing.T) {
 	if i := slices.Index(args, "-vf"); i < 0 || !strings.HasPrefix(args[i+1], "pad=ceil(iw/2)*2:ceil(ih/2)*2") {
 		t.Errorf("an odd canvas is not padded to an even one: %v", args)
 	}
-	if slices.Contains(ffmpegArgs(10, 10, 30, false, nil, "out.webm"), "libx264") {
+	if slices.Contains(ffmpegArgs(10, 10, 30, false, nil, "out.webm", 1), "libx264") {
 		t.Error("a WebM is encoded as H.264")
 	}
 	if videoKind("a.MP4") != "MP4" || videoKind("a.webm") != "WebM" || videoKind("a.gif") != "GIF" || !isVideo("x.mp4") || isVideo("x.gif") {
@@ -95,5 +95,36 @@ func TestStoryboardFlag(t *testing.T) {
 	code, stdout, _ = runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--storyboard", "board.jpg", "--json")
 	if rep := decodeReport(t, stdout); code != exitUsage || rep.Error == nil || !strings.Contains(rep.Error.Message, "--storyboard must end in .png") {
 		t.Fatalf("exit %d, %+v", code, rep.Error)
+	}
+}
+
+// --scale writes smaller frames; key frames keep their size; the video
+// filter scales to an even size.
+func TestScaleFlag(t *testing.T) {
+	dir := traceDir(t)
+	writeSpec(t, dir, "flow.json", traceSpec(nil))
+	size := func(args ...string) (int, int) {
+		code, stdout, stderr := runTaker(t, dir, append([]string{"flow", "--spec", "flow.json", "--json", "--dry-run"}, args...)...)
+		if code != 0 {
+			t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+		}
+		rep := decodeReport(t, stdout)
+		return rep.Width, rep.Height
+	}
+	w, h := size("-o", "poc.gif")
+	sw, sh := size("-o", "poc.gif", "--scale", "0.5")
+	if sw != (w+1)/2 && sw != w/2 || sh != (h+1)/2 && sh != h/2 {
+		t.Errorf("scaled GIF %dx%d of %dx%d", sw, sh, w, h)
+	}
+	code, stdout, _ := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--scale", "2", "--json")
+	if rep := decodeReport(t, stdout); code != exitUsage || rep.Error == nil || !strings.Contains(rep.Error.Message, "--scale must be 0.25 to 1") {
+		t.Fatalf("exit %d, %+v", code, rep.Error)
+	}
+	args := ffmpegArgs(1001, 701, 30, false, nil, "out.webm", 0.5)
+	if i := slices.Index(args, "-vf"); i < 0 || !strings.HasPrefix(args[i+1], "scale=502:352:flags=lanczos,") {
+		t.Errorf("scaled video filter: %v", args)
+	}
+	if strings.Contains(strings.Join(ffmpegArgs(1000, 700, 30, false, nil, "out.webm", 1), " "), "flags=lanczos,") {
+		t.Error("an unscaled video is resampled")
 	}
 }

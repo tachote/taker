@@ -38,7 +38,7 @@ cd "$assets"
 # taker warns before it overwrites a file, and shot treats any warning as a
 # failure, so clear the old images first. git still has them if a shot fails.
 rm -f example-highlight-context.png example-dracula.png example-catppuccin.png example-http.png \
-	example-flow.gif
+	example-flow.gif example-trace.gif
 
 # shot runs one README command and refuses an image that came with a
 # warning: a caveat on a README example means the picture does not show what
@@ -75,4 +75,8 @@ shot http -r request.http -s response.http --hr 7 --hs 7 -o example-http.png
 # spec's redaction, and every frame is cut from those renders.
 shot flow --spec flow.json -o example-flow.gif
 
-echo "regen.sh: wrote 4 PNGs and 1 GIF with taker $version"
+# The trace example: code walked with the Variables panel, an exchange and
+# a terminal walked line by line, at half size to keep the README light.
+shot flow --spec trace.json --scale 0.5 -o example-trace.gif
+
+echo "regen.sh: wrote 4 PNGs and 2 GIFs with taker $version"

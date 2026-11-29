@@ -451,6 +451,12 @@ A plain string beat starts at the next moment that opens a part of the step and 
 
 #### Code trace
 
+![A code trace: the pointer walks the handler, the Variables panel shows each value, then the exchange and the server's log are walked line by line](assets/example-trace.gif)
+
+```sh
+taker flow --spec trace.json --scale 0.5 -o example-trace.gif
+```
+
 A `snap` step can walk the code like a debugger paused on each line. A beat with `line` is a trace stop: a yellow pointer moves to that line in the margin, the line is lit behind its text (only where the code draws nothing, so no glyph is tinted), and each line passed keeps a small dot, so the path reads at a glance. The narration chip names the line (`Paso 1 · Código · L16`) and the description starts the beat with it (`Línea 16: ...`).
 
 ```json
@@ -505,6 +511,7 @@ A GIF frame holds at most 256 colours, so each frame gets its own palette, built
 | `--example-spec` | | | Print a complete example spec and exit |
 | `--spec-help` | | | Print every key a spec takes (top level and per kind), with types and defaults, and exit |
 | `--say` | | | PNG mode: narration of the next image, in order. More than images, or an empty one, is refused (exit 2) |
+| `--scale` | | `1` | Size of the frames written, `0.25` to `1`: `0.5` writes the flow half as wide and tall, a lighter file for a README or a chat. Frames are resampled, never drawn again. Key frames and the storyboard stay at full size |
 | `--speed` | | `1` | Playback speed of a narrated flow (0.25 to 4). Overrides the spec's `speed` |
 | `--title` | | | Title at the left of the band of a narrated flow. Overrides the spec's `title`, and is refused the same way when a needle matches it |
 | `--step` | `-s` | `Step N` | PNG mode: label of the next step, in order; a comma is part of it. More labels than images, or an empty label, is refused (exit 2) |

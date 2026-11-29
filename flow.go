@@ -33,6 +33,7 @@ type FlowCmd struct {
 	Loop       int      `name:"loop" default:"0" help:"Times the GIF plays; 0 loops forever."`
 	Theme      string   `short:"T" default:"vscode-dark" help:"Color theme of the step band. Use --list-themes to see options."`
 	Say        []string `name:"say" sep:"none" help:"Narration for the next image, in order; repeat --say per image."`
+	Scale      float64  `name:"scale" default:"1" help:"Size of the frames written, 0.25 to 1: 0.5 writes a flow half as wide and tall, a lighter file for a README or a chat. Key frames and the storyboard stay at full size."`
 	Speed      float64  `name:"speed" default:"1" help:"Playback speed of a narrated flow: 2 plays twice as fast (0.25 to 4)."`
 	Title      string   `name:"title" help:"Title at the left of the step band of a narrated flow."`
 	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`

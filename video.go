@@ -56,9 +56,9 @@ func videoKind(path string) string {
 // ffmpegArgs is the encoder's command line: raw RGBA on stdin, VP9 out.
 // Text is what the viewer reads, so the quality is set for crisp glyph
 // edges rather than a small file: constant quality, no bitrate cap.
-func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out string) []string {
+func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out string, scale float64) []string {
 	if isMP4(out) {
-		return mp4Args(w, h, fps, meta, out)
+		return mp4Args(w, h, fps, meta, out, scale)
 	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostats",
@@ -68,7 +68,7 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 		// RGB to BT.709 with accurate rounding and full chroma
 		// interpolation, tagged as such, so browsers convert it back to the
 		// colours taker drew.
-		"-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-vf", shrinkFilter(w, h, scale) + "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
 		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
 		"-g", strconv.Itoa(max(1, int(2*fps))), "-row-mt", "1", "-tile-columns", "2",
 		"-deadline", "good", "-cpu-used", "4",
@@ -88,13 +88,13 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 // one profile every player, browser and chat preview decodes. H.264 takes
 // even sizes only, so an odd canvas gets one more row or column of its own
 // edge. faststart puts the index first: the file plays while it loads.
-func mp4Args(w, h int, fps float64, meta [][2]string, out string) []string {
+func mp4Args(w, h int, fps float64, meta [][2]string, out string, scale float64) []string {
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostats",
 		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
 		"-framerate", strconv.FormatFloat(fps, 'f', -1, 64), "-i", "pipe:0",
 		"-an", "-c:v", "libx264",
-		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-vf", shrinkFilter(w, h, scale) + "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
 		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
 		"-pix_fmt", "yuv420p", "-profile:v", "high", "-preset", "medium", "-tune", "animation", "-crf", "18",
 		"-g", strconv.Itoa(max(1, int(2*fps))), "-movflags", "+faststart",
@@ -103,6 +103,23 @@ func mp4Args(w, h int, fps float64, meta [][2]string, out string) []string {
 		args = append(args, "-metadata", kv[0]+"="+kv[1])
 	}
 	return append(args, "-f", "mp4", "-y", out)
+}
+
+// videoSize is the size a w x h video is written at for scale: scaled,
+// then even, as yuv420p needs.
+func videoSize(w, h int, scale float64) (int, int) {
+	sw, sh := render.ScaledSize(w, h, scale)
+	return sw + sw%2, sh + sh%2
+}
+
+// shrinkFilter is the ffmpeg filter (with its comma) that scales a w x h
+// video down for scale, "" when it is written as rendered.
+func shrinkFilter(w, h int, scale float64) string {
+	sw, sh := videoSize(w, h, scale)
+	if sw >= w && sh >= h {
+		return ""
+	}
+	return "scale=" + strconv.Itoa(sw) + ":" + strconv.Itoa(sh) + ":flags=lanczos,"
 }
 
 // webmMeta is the provenance a WebM carries: a title and a comment that
@@ -125,7 +142,11 @@ func webmMeta(title string, prov [][2]string) [][2]string {
 // temporary file. With dry, nothing runs: the frames are counted only.
 func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, dry bool, meta [][2]string) (*render.StoryVideo, error) {
 	if dry {
-		return render.RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
+		v, err := render.RenderStoryVideo(cfg, func(int, int, float64) (io.Writer, error) { return nil, nil })
+		if v != nil {
+			v.Width, v.Height = videoSize(v.Width, v.Height, cfg.Scale)
+		}
+		return v, err
 	}
 	bin, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -137,7 +158,7 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 		var stdin io.WriteCloser
 		var stderr bytes.Buffer
 		v, err = render.RenderStoryVideo(cfg, func(w, h int, fps float64) (io.Writer, error) {
-			cmd = exec.Command(bin, ffmpegArgs(w, h, fps, lossless, meta, tmp)...)
+			cmd = exec.Command(bin, ffmpegArgs(w, h, fps, lossless, meta, tmp, cfg.Scale)...)
 			cmd.Stdout = io.Discard
 			cmd.Stderr = &stderr
 			in, err := cmd.StdinPipe()
@@ -167,6 +188,9 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 		}
 		return err
 	})
+	if v != nil {
+		v.Width, v.Height = videoSize(v.Width, v.Height, cfg.Scale)
+	}
 	return v, err
 }
 
