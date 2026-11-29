@@ -110,7 +110,7 @@ func TestTraceReport(t *testing.T) {
 	say := s["steps"].([]any)[0].(obj)["say"].([]any)
 	say[1].(obj)["vars"] = []any{"customerId = x'OR'1'='1", "token = " + specSecret}
 	writeSpec(t, dir, "flow.json", s)
-	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.webm", "--json")
+	code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "flow.json", "-o", "poc.gif", "--json")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
 	}
