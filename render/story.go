@@ -1762,8 +1762,10 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 					if s.baseView(st).z > 1 {
 						// The key frame is the evidence at its own size,
 						// not the framing the video shows it in.
+						// Without the beat's effects: a bubble or a dimming
+						// is placed for the framing, not for the whole area.
 						s.flat = true
-						s.applyFX(shown, area, st, fx, n, nil, s.badgesUp(st, c))
+						s.applyFX(shown, area, st, fxState{beat: -1, pulseK: -1, hot: -1, trBeat: -1}, n, nil, s.badgesUp(st, c))
 						s.flat = false
 						copy(keys[stage].Pix[flowBandH*buf.Stride:], shown.Pix)
 					}
