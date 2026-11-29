@@ -69,6 +69,10 @@ type Report struct {
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
 	// Storyboard is the sheet of key frames written beside the flow.
 	Storyboard string `json:"storyboard,omitempty"`
+	// Chapters are the flow's steps as a player's chapter list (a video
+	// carries them); HTML is the offline page written beside the flow.
+	Chapters []Chapter `json:"chapters,omitempty"`
+	HTML     string    `json:"html,omitempty"`
 	// Subtitles is the caption track written beside the flow, if asked.
 	Subtitles *SubtitlesReport `json:"subtitles,omitempty"`
 	// Pacing (a dry run), UploadPlan and Notes are flowergo.go's.

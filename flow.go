@@ -39,6 +39,7 @@ type FlowCmd struct {
 	FPS        int      `name:"fps" default:"30" help:"WebM: frames per second, 10 to 60 (default 30)."`
 	Lossless   bool     `name:"webm-lossless" help:"WebM: lossless VP9 in yuv444p; larger, and some browsers cannot play it."`
 	Storyboard string   `name:"storyboard" placeholder:"FILE.png" help:"Also write every stage's key frame (and the cards) on one sheet: the whole flow in one PNG, for a README or a report."`
+	HTML       string   `name:"html" placeholder:"FILE.html" help:"Also write the flow as one page that plays offline: the video, its captions and a button per chapter. Needs a .webm or .mp4 output."`
 	Subtitles  string   `name:"subtitles" placeholder:"FILE" help:"Also write the narration as a caption track, one cue per beat: FILE.vtt (WebVTT) or FILE.srt."`
 	Keyframes  string   `name:"keyframes" placeholder:"DIR" help:"Also write one PNG per stage of the band (its last settled frame), and the intro and outro cards, into DIR."`
 	DryRun     bool     `name:"dry-run" help:"Build the GIF and report without writing it."`
@@ -195,7 +196,7 @@ func runFlow(cmd *FlowCmd, rep *reporter) int {
 
 	// A WebM or key frames come from the narrated player, which samples
 	// frames at a fixed rate; without --say it shows each image as it is.
-	if len(cmd.Say) > 0 || isVideo(cmd.Output) || cmd.Keyframes != "" || cmd.Storyboard != "" || cmd.Scale != 1 {
+	if len(cmd.Say) > 0 || isVideo(cmd.Output) || cmd.Keyframes != "" || cmd.Storyboard != "" || cmd.HTML != "" || cmd.Scale != 1 {
 		return sayFlow(cmd, rep, argv, steps, labels)
 	}
 	lay := render.LayoutFlow(steps)

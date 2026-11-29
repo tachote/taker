@@ -388,6 +388,15 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 	if isMP4(cmd.Output) && cmd.Lossless {
 		return rep.fail(exitUsage, kindUsage, "--webm-lossless applies to a .webm; an .mp4 is H.264 in yuv420p, which every player takes")
 	}
+	if cmd.HTML != "" {
+		if !strings.EqualFold(filepath.Ext(cmd.HTML), ".html") {
+			return rep.fail(exitUsage, kindUsage, "--html must end in .html, got %q", cmd.HTML)
+		}
+		if !isVideo(cmd.Output) {
+			rep.helpf("taker flow ... -o %s --html %s", strings.TrimSuffix(cmd.Output, filepath.Ext(cmd.Output))+".webm", cmd.HTML)
+			return rep.fail(exitUsage, kindUsage, "--html plays a video; give -o a .webm or .mp4")
+		}
+	}
 	if cmd.Storyboard != "" && !strings.EqualFold(filepath.Ext(cmd.Storyboard), ".png") {
 		return rep.fail(exitUsage, kindUsage, "--storyboard must end in .png, got %q", cmd.Storyboard)
 	}
@@ -897,6 +906,31 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 		}
 	}
 	flowErgo(cmd, rep, o, cfg, timing, duration, beatAt)
+	chapters := flowChapters(rep.rep.Steps, duration)
+	if webm {
+		rep.rep.Chapters = chapters
+		if !cmd.DryRun {
+			if err := muxChapters(cmd.Output, chapters); err != nil {
+				// The video is whole without them: say so and go on.
+				rep.warn("the chapters were not written into the video: %v", err)
+			}
+		}
+	}
+	if cmd.HTML != "" {
+		abs, err := filepath.Abs(cmd.HTML)
+		if err != nil {
+			abs = cmd.HTML
+		}
+		rep.rep.HTML = abs
+		if !cmd.DryRun {
+			if err := writeHTML(cmd.HTML, cmd.Output, rep, o.title, chapters); err != nil {
+				if errors.Is(err, errOutUsage) {
+					return rep.fail(exitUsage, kindUsage, "%v", err)
+				}
+				return rep.fail(exitFail, kindOutput, "--html: %v", err)
+			}
+		}
+	}
 	if webm {
 		rep.rep.Width, rep.rep.Height = w, h
 		if cmd.DryRun {
