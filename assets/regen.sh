@@ -37,7 +37,7 @@ cd "$assets"
 
 # taker warns before it overwrites a file, and shot treats any warning as a
 # failure, so clear the old images first. git still has them if a shot fails.
-rm -f example-highlight-context.png example-dracula.png example-catppuccin.png example-http.png \
+rm -f example-highlight-context.png example-dracula.png example-catppuccin.png example-http.png example-term.png \
 	example-flow.gif example-trace.gif
 
 # shot runs one README command and refuses an image that came with a
@@ -69,6 +69,7 @@ shot auth.py -m "cursor.execute" -c 4 -o example-highlight-context.png
 shot upload.go -m "io.ReadAll" -m "filepath.Join" -c 3 -T dracula -o example-dracula.png
 shot settings.py -n "1-14" -m "DEBUG = True" -T catppuccin-mocha -o example-catppuccin.png
 shot http -r request.http -s response.http --hr 7 --hs 7 -o example-http.png
+shot term cards-session.txt -m "4812 rows" -o example-term.png
 
 # The flow example plays the spec in flow.json, the way the README tells an
 # agent to build one: every step is rendered from its fixture with the
@@ -79,4 +80,4 @@ shot flow --spec flow.json -o example-flow.gif
 # a terminal walked line by line, at half size to keep the README light.
 shot flow --spec trace.json --scale 0.5 -o example-trace.gif
 
-echo "regen.sh: wrote 4 PNGs and 2 GIFs with taker $version"
+echo "regen.sh: wrote 5 PNGs and 2 GIFs with taker $version"

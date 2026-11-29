@@ -1,8 +1,24 @@
 # taker
 
-A CLI tool for generating professional, publication-ready code, HTTP and terminal evidence screenshots for security audits, SAST pipelines, MCP servers, and AI agents.
+Evidence that explains itself: publication-ready screenshots of code, HTTP exchanges and terminal sessions, and narrated walk-through videos made from them. For security audits, SAST pipelines, MCP servers and AI agents.
 
-Produces VS Code Dark+-styled PNG images with syntax highlighting, line numbers, file icons, and red highlight overlays — without requiring a browser, Electron, or any GUI dependency. Single self-contained binary with embedded fonts.
+![A narrated flow: the code is walked line by line with its variables beside it, then the exchange and the server's log](assets/example-trace.gif)
+
+One JSON spec plays the whole finding: the code stepped through like a debugger with a Variables panel, the request sent and its response walked line by line, the terminal typed, and a recap card. It writes a WebM, MP4 or GIF, one clean PNG per stage, captions and a one-sheet storyboard.
+
+| Code | HTTP | Terminal |
+|------|------|----------|
+| ![Code](assets/example-highlight-context.png) | ![HTTP](assets/example-http.png) | ![Terminal](assets/example-term.png) |
+
+```bash
+taker auth.py -m "cursor.execute" -c 4 -o code.png          # code, the marked lines with context
+taker http -r request.http -s response.http -o http.png     # a request and its response
+taker term session.txt -m "4812 rows" -o term.png           # a terminal session
+taker flow --example-spec > flow.json                       # a narrated video: start from the example
+taker flow --spec flow.json -o flow.webm --storyboard flow.png --subtitles flow.vtt
+```
+
+No browser, no Electron, no GUI: one self-contained binary with embedded fonts. Every frame of a video is cut from the same renders the PNGs are, so a video never shows what a screenshot would not.
 
 ---
 
@@ -303,6 +319,14 @@ taker term <transcript-file> [flags]
 
 The canonical evidence of a command-injection finding is the command and its output — `$ id` answering `uid=33(www-data)`. `taker exec` runs the command itself, prepends the `$ prompt` line, and renders the transcript under a terminal title bar (no source-line gutter); `taker term` draws a transcript you already captured. Tabs expand to 8-column stops, as in a terminal, so a `ps` or `ls -l` table keeps its columns. Command lines are drawn with shell highlighting: the `$ ` in prompt green, then the command name, flags, strings, variables, operators and redirections in the theme's colours (the line `taker exec` ran, and every transcript line that starts with `$ ` in `taker term`). Only colours change; the text, marks and redaction boxes stay where they were.
 
+A saved session renders the same way, with nothing run:
+
+```bash
+taker term cards-session.txt -m "4812 rows" -o example-term.png
+```
+
+![Terminal evidence](assets/example-term.png)
+
 **Put taker's flags before `--`.** Everything after `--` belongs to the command: `taker exec -- id -o rce.png` runs `id -o rce.png` and writes `output.png` (taker warns). Without `--`, one of exec's own flags inside the command (`taker exec id -o x.png`) is refused (exit 2) instead of guessed at, and an unknown flag in front of the command (`taker exec --bogus`) is a usage error that names it. The command's own flags (`head -n 2`, `grep -v`) are never taken for taker's.
 
 The prompt line is the argv shell-quoted, so it pastes back as the same command (`$ grep -c 'func main' a.go`); `--sh` lines are drawn as typed. The exit status lands in the footnote (`exit 0`, `exit 1`, `killed by SIGSEGV`, `killed after Ns` when `--timeout` stopped it), so a non-zero result is documented, not hidden. The status is the command's own: a background process it leaves holding the output is given 2 more seconds, then killed with the command's process group, and the footnote adds `output cut 2s later`. Output past 10000 lines or 4 MiB cannot render under the 32000px cap, so `taker exec` kills the command and refuses (exit 4) instead of drawing a cut transcript; pipe it through `head`.
@@ -548,7 +572,7 @@ A structured body keeps the role colours Burp gives it: a json key comes out gol
 
 Reading the palette from the source rather than from screenshot pixels is not pedantry: sampling anti-aliased text returns blends, and one earlier version of this palette carried a rule about "hex-looking" cookie values that came from reading a colour off the wrong row. Burp has a single `cookieValue` colour and it paints every cookie value with it.
 
-Four things are deliberately **not** reproduced, because they are state rather than style:
+Six things are deliberately **not** reproduced, because they are state or controls rather than evidence:
 
 | Not drawn | Why |
 |---|---|
@@ -556,6 +580,8 @@ Four things are deliberately **not** reproduced, because they are state rather t
 | The scrollbar track | Same reason: it reports a scroll offset that does not exist. |
 | Non-printing-character dots | They encode invisible characters the analyst never chose to show. |
 | The pane drag handle | Interactive chrome; it invites a click that cannot happen. |
+| The view tabs (`Pretty`, `Raw`, `Hex`) | They say nothing about the evidence, and a reader takes them for controls. The title carries a badge with the method or the status instead. |
+| Burp's dense rows and flush pane | Rows have room to breathe and the pair sits in a window with a shadow, like the code and terminal shots: the palette is Burp's, the page layout is a report's. |
 
 Burp's panels are split evenly between request and response. `taker` sizes each pane to its content instead, because the empty half of an even split is not evidence — and an even split costs enough width that the default wrap drops from 90 to about 66 columns, wrapping long cookies and bodies further.
 
