@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+X-Request-Id: 5d0c1f7e
+
+{"needs3DS": true}

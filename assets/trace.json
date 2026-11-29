@@ -8,20 +8,128 @@
       "file": "cards.mjs",
       "lang": "javascript",
       "title": "src/cards.mjs",
-      "mark": ["${customerId}"],
-      "taint": ["x'OR'1'='1"],
+      "mark": [
+        "${customerId}"
+      ],
+      "taint": [
+        "x'OR'1'='1"
+      ],
       "say": [
         "Seguimos customerId desde la petición hasta la consulta SQL.",
-        {"text": "customerId llega de la URL sin validar.", "line": 4,
-         "vars": ["customerId = x'OR'1'='1"]},
-        {"line": 5},
-        {"text": "Pasa tal cual a getCards.", "line": 8},
-        {"text": "getCards lo recibe como parámetro.", "line": 12,
-         "vars": ["customerId = x'OR'1'='1", "table = cards"]},
-        {"text": "Se pega dentro del WHERE con ${...}.", "line": 16, "zoom": true,
-         "vars": ["queryString = SELECT bin, last4, expiration_month FROM cards WHERE customer_id = 'x'OR'1'='1' AND bin IS NOT NULL"]},
-        {"text": "La consulta se ejecuta con la condición del atacante.", "line": 19, "zoom": true}
+        {
+          "text": "customerId llega de la URL sin validar.",
+          "line": 4,
+          "vars": [
+            "customerId = x'OR'1'='1"
+          ]
+        },
+        {
+          "line": 5
+        },
+        {
+          "text": "Pasa tal cual a getCards.",
+          "line": 8
+        },
+        {
+          "text": "getCards lo recibe como parámetro.",
+          "line": 12,
+          "vars": [
+            "customerId = x'OR'1'='1",
+            "table = cards"
+          ]
+        },
+        {
+          "text": "Se pega dentro del WHERE con ${...}.",
+          "line": 16,
+          "zoom": true,
+          "vars": [
+            "queryString = SELECT bin, last4, expiration_month FROM cards WHERE customer_id = 'x'OR'1'='1' AND bin IS NOT NULL"
+          ]
+        },
+        {
+          "text": "La consulta se ejecuta con la condición del atacante.",
+          "line": 19,
+          "zoom": true
+        }
+      ],
+      "impact": "customerId se pega en el WHERE."
+    },
+    {
+      "labels": [
+        "Petición",
+        "Respuesta"
+      ],
+      "kind": "http",
+      "request": "cards-request.http",
+      "response": "cards-response.http",
+      "mark": [
+        "x%27OR%271%27%3D%271",
+        "\"needs3DS\": true"
+      ],
+      "animate": "send",
+      "elapsed_ms": 212,
+      "say": [
+        {
+          "text": "La petición lleva la condición en customerId.",
+          "at": "request",
+          "pin": 1
+        },
+        {
+          "text": "El servidor responde 200.",
+          "at": "response"
+        },
+        {
+          "text": "El mismo identificador de petición vuelve en la respuesta.",
+          "line": 4,
+          "pane": "response"
+        },
+        {
+          "text": "needs3DS es true: la consulta encontró tarjetas.",
+          "line": 6,
+          "pane": "response",
+          "pin": 2,
+          "zoom": true
+        }
+      ],
+      "impact": [
+        "La condición viaja en la URL.",
+        "La consulta encuentra tarjetas."
       ]
+    },
+    {
+      "label": "Registro",
+      "kind": "term",
+      "file": "cards-session.txt",
+      "title": "servidor de la aplicación",
+      "mark": [
+        "4812 rows"
+      ],
+      "wrap_width": 92,
+      "say": [
+        {
+          "text": "El registro del servidor muestra la misma petición.",
+          "at": "cmd:1"
+        },
+        {
+          "text": "La consulta se ejecutó con la condición dentro.",
+          "line": 3
+        },
+        {
+          "text": "Devolvió 4812 filas: las de todos los clientes.",
+          "line": 4,
+          "pin": 1,
+          "focus": true
+        }
+      ],
+      "impact": "La consulta devuelve 4812 filas."
     }
-  ]
+  ],
+  "intro": {
+    "summary": "customerId llega de la URL y se pega en la consulta SQL sin validar."
+  },
+  "outro": {
+    "verdict": "Impacto: la consulta devuelve las tarjetas de todos los clientes"
+  },
+  "stamp": "demo",
+  "speed": 1.35
 }

