@@ -628,6 +628,18 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 			rep.warn("spec redact does not apply to image step %d (%s); render it with --redact first", i+1, rec)
 		}
 		final = toNRGBA(in.img)
+		if st.URL != "" {
+			// The address is drawn as typed, where no box can go.
+			if rep.scrub(st.URL) != st.URL {
+				return nil, fs, rep.fail(exitUsage, kindUsage, "%s.url: holds a value that redact or redact_re hides; the address bar cannot box it", st.at)
+			}
+			framed, err := render.FrameBrowser(final, st.URL, o.theme)
+			if err != nil {
+				return nil, fs, rep.fail(exitFail, kindOutput, "%s: %v", st.at, err)
+			}
+			final = framed
+			fs.URL = st.URL
+		}
 		ss.Final, ss.Animate = final, render.AnimNone
 		fs.Path, fs.SHA256 = in.path, sha256Hex(in.data)
 		fs.Width, fs.Height = final.Rect.Dx(), final.Rect.Dy()

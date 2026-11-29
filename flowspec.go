@@ -72,6 +72,7 @@ type specStep struct {
 	SayPin    []string   // a pin given as a mark's letter, resolved once the marks are known
 	SayVars   [][]string // a trace stop's watch values, "name = value", one list per beat
 	Taint     []string   // values a trace's watch values show in the marks' colour
+	URL       string     // image: the address its browser frame shows
 	Watch     string     // "panel" (default) or "inline": where a trace's values show
 	Impact    []string   // the outro's line for each stage
 	labelsKey bool       // the labels came as "labels", not "label"
@@ -140,7 +141,7 @@ var (
 		"snap":  {"file", "lines", "context", "hl", "lang", "title", "chrome", "shadow", "wrap_width", "first_line", "taint", "watch"},
 		"http":  {"request", "response", "file", "har", "entry", "match", "hr", "hs", "nr", "ns", "context", "wrap_width", "elapsed_ms", "taint", "watch"},
 		"term":  {"file", "title", "chrome", "shadow", "wrap_width", "taint", "watch"},
-		"image": {"file"},
+		"image": {"file", "url"},
 	}
 	specAnimations = map[string][]string{
 		"http":  {"auto", "send", "reveal", "none"},
@@ -312,7 +313,7 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	}
 	allowed := slices.Concat(specCommonKeys, keys)
 	if st.Kind == "image" {
-		allowed = []string{"kind", "label", "labels", "say", "animate", "file"}
+		allowed = []string{"kind", "label", "labels", "say", "animate", "file", "url"}
 	}
 	var errs []error
 	if st.Kind == "image" {
@@ -368,6 +369,9 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	rawAnim := g.str("animate")
 	st.Anim = strings.ToLower(rawAnim)
 	st.File, st.Request, st.Response = g.str("file"), g.str("request"), g.str("response")
+	if st.URL = g.str("url"); strings.ContainsFunc(st.URL, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		errs = append(errs, usageAt(at+".url", "holds a space or a control character; give the address as the browser shows it"))
+	}
 	st.Mark, st.MarkRe = g.strs("mark"), g.strs("mark_re")
 	st.Redact, st.RedactRe = g.strs("redact"), g.strs("redact_re")
 	st.RedactKeep, st.MaxMarks = g.int("redact_keep"), g.int("max_marks")
@@ -1127,6 +1131,9 @@ snap
                                                after each line (shortened to the room the line leaves)
 
 image
+  url         string            none           set the PNG in a browser window with this address in its bar
+                                               (the PNG's own pixels are not touched; the address is your
+                                               statement of where the page was, as a caption is)
   file        path              (required)     a finished PNG, shown as it is: no redact, mark or caption
                                                (render it with --redact first); takes kind, label, labels,
                                                say and animate (auto | none)

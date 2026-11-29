@@ -136,10 +136,13 @@ type FlowStep struct {
 	// Narration is what the band said, with <redacted> where it drew a
 	// box; StartMS and DurationMS place the step in one pass of the GIF
 	// and Phases its moments.
-	Labels     []string      `json:"labels,omitempty"`
-	Kind       string        `json:"kind,omitempty"`
-	Animate    string        `json:"animate,omitempty"`
-	Sources    []StepSource  `json:"sources,omitempty"`
+	Labels  []string     `json:"labels,omitempty"`
+	Kind    string       `json:"kind,omitempty"`
+	Animate string       `json:"animate,omitempty"`
+	Sources []StepSource `json:"sources,omitempty"`
+	// URL is the address an image step's browser frame shows: the
+	// author's statement, not read from the image.
+	URL        string        `json:"url,omitempty"`
 	Narration  []string      `json:"narration,omitempty"`
 	Marks      []MarkReport  `json:"marks,omitempty"`
 	StartMS    *int          `json:"start_ms,omitempty"`

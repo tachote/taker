@@ -204,3 +204,44 @@ func TestTraceOnTermAndHTTP(t *testing.T) {
 		}
 	}
 }
+
+// An image step's "url" sets the PNG in a browser frame: the step is
+// larger by the frame, the report says the address is the author's, and an
+// address with a space or a redacted value is refused.
+func TestImageStepBrowserFrame(t *testing.T) {
+	dir := traceDir(t)
+	if code, _, stderr := runTaker(t, dir, "term", "session.txt", "-o", "shot.png"); code != 0 {
+		t.Fatalf("shot: %s", stderr)
+	}
+	spec := func(url string) obj {
+		return obj{"redact": []any{specSecret}, "steps": []any{obj{"kind": "image", "file": "shot.png", "url": url, "say": "The page."}}}
+	}
+	plain := obj{"steps": []any{obj{"kind": "image", "file": "shot.png", "say": "The page."}}}
+	size := func(s obj) (int, int, Report) {
+		writeSpec(t, dir, "img.json", s)
+		code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "img.json", "-o", "img.gif", "--json", "--dry-run")
+		if code != 0 {
+			t.Fatalf("exit %d\n%s%s", code, stdout, stderr)
+		}
+		rep := decodeReport(t, stdout)
+		return rep.Steps[0].Width, rep.Steps[0].Height, rep
+	}
+	w0, h0, _ := size(plain)
+	w1, h1, rep := size(spec("https://app.example.com/admin"))
+	if w1 <= w0 || h1 <= h0 || rep.Steps[0].URL != "https://app.example.com/admin" {
+		t.Errorf("framed %dx%d of %dx%d, url %q", w1, h1, w0, h0, rep.Steps[0].URL)
+	}
+	for url, want := range map[string]string{
+		"https://app.example.com/a b":              "steps[0].url: holds a space or a control character",
+		"https://app.example.com/?k=" + specSecret: "steps[0].url: holds a value that redact or redact_re hides",
+	} {
+		writeSpec(t, dir, "img.json", spec(url))
+		code, stdout, stderr := runTaker(t, dir, "flow", "--spec", "img.json", "-o", "img.gif", "--json")
+		if rep := decodeReport(t, stdout); code != exitUsage || rep.Error == nil || !strings.Contains(rep.Error.Message, want) {
+			t.Errorf("%q: exit %d, %+v", url, code, rep.Error)
+		}
+		if strings.Contains(stdout+stderr, specSecret) {
+			t.Error("the refusal carries the secret")
+		}
+	}
+}
