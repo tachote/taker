@@ -73,7 +73,6 @@ type specStep struct {
 	SayVars   [][]string // a trace stop's watch values, "name = value", one list per beat
 	Taint     []string   // values a trace's watch values show in the marks' colour
 	Morph     bool       // snap: walk in from the snap step before, row by row
-	SaySpeak  []string   // per beat: what a voice says instead of the text, "" for the text
 	URL       string     // image: the address its browser frame shows
 	Watch     string     // "panel" (default) or "inline": where a trace's values show
 	Impact    []string   // the outro's line for each stage
@@ -364,22 +363,6 @@ func parseSpecStep(at string, item any, i int) (specStep, error) {
 	st.Impact = g.strs("impact")
 	st.Say, st.SayAt, st.SayFX, st.SayPin, st.SayVars = g.says("say")
 	st.Taint = g.strs("taint")
-	// "speak": what --voice says for a beat when the written words read
-	// badly aloud (an identifier, a symbol).
-	if list, ok := obj["say"].([]any); ok {
-		st.SaySpeak = make([]string, len(list))
-		for j, item := range list {
-			if t, ok := item.(map[string]any); ok {
-				switch v := t["speak"].(type) {
-				case string:
-					st.SaySpeak[j] = v
-				case nil:
-				default:
-					errs = append(errs, usageAt(fmt.Sprintf("%s.say[%d].speak", at, j), "must be a string, got %s", jsonKind(v)))
-				}
-			}
-		}
-	}
 	if _, ok := obj["morph"]; ok {
 		st.Morph = g.bool("morph")
 	}
@@ -792,7 +775,7 @@ func (g *getter) traceVars(item string, t map[string]any, stop bool) []string {
 }
 
 // specSayKeys are the keys of a beat object.
-var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "pane", "vars", "speak"}
+var specSayKeys = []string{"text", "at", "pin", "style", "focus", "zoom", "line", "pane", "vars"}
 
 // beatFX reads how a beat points at the evidence: "pin" (a mark's letter,
 // returned to be resolved once the marks are known, or its number in the
@@ -1199,8 +1182,6 @@ Beats (a say item as an object)
                                                beat plays; a pin, a callout or a zoom dims the same way
   zoom        bool              false          ease in on the pinned mark (or all the marks) and back out; the
                                                image is scaled, never rendered again
-  speak       string            the text       what --voice says for the beat, when the written words read
-                                               badly aloud: "customer id" for customerId. Scrubbed like the text
   line        integer           none           a trace stop, like a debugger paused on that line: a yellow
                                                pointer (or a bar, in a pane with no room beside it) moves to
                                                it, the line is lit behind the text, and past stops leave a

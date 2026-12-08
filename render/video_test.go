@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"io"
+	"math"
 	"testing"
 )
 
@@ -73,5 +74,97 @@ func TestStoryVideoTimeline(t *testing.T) {
 	}
 	if len(v.Keyframes) != stages || len(g.Keyframes) != stages {
 		t.Errorf("keyframes %d / %d, want %d", len(v.Keyframes), len(g.Keyframes), stages)
+	}
+}
+
+// The video planner knows its frame rate before it builds the motion
+// closures: slow motion at 60fps is sampled frame by frame, while newStory
+// keeps the GIF's coarse clocks even when cfg.FPS is set.
+func TestVideoMotionStepsUseNativeFPS(t *testing.T) {
+	cfg := &StoryConfig{Steps: storySteps(t), Theme: DefaultTheme, Speed: 0.25, FPS: 60}
+	gif, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gif.fps != 0 || gif.tick != storyTickMS || gif.rippleSteps() != rippleSteps || gif.bandSteps() != arrowSteps {
+		t.Fatalf("GIF clocks: fps %g tick %g ripple %d band %d", gif.fps, gif.tick, gif.rippleSteps(), gif.bandSteps())
+	}
+	v, err := newStoryVideo(cfg, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRipple := int(math.Round(rippleMS / cfg.Speed / (1000 / 60.0)))
+	wantBand := int(math.Round(bandInMS * 2 / cfg.Speed / (1000 / 60.0)))
+	if v.rippleSteps() != wantRipple || v.bandSteps() != wantBand || int(v.steps[0].bandN) != wantBand {
+		t.Errorf("video steps: ripple %d/%d band %d/%d step %d", v.rippleSteps(), wantRipple, v.bandSteps(), wantBand, v.steps[0].bandN)
+	}
+	if v.arrowSteps() <= arrowSteps || v.pressSteps() <= pressSteps {
+		t.Errorf("arrow %d press %d, want finer than GIF %d/%d", v.arrowSteps(), v.pressSteps(), arrowSteps, pressSteps)
+	}
+}
+
+// At a native frame rate the split step's band, narration chip and status
+// chip still share one clock, including an odd number of band samples.
+func TestVideoStepperFollowsNarration(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 0.75, HoldMS: 200, LastHoldMS: 200}
+	s, err := newStoryVideo(cfg, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bs := s.bandSteps(); bs <= arrowSteps || bs%2 == 0 {
+		t.Fatalf("band steps %d, want a finer odd count", bs)
+	}
+	frames, turned := 0, 0
+	prevChip := -1
+	cfg.observe = func(_ *image.NRGBA, _ *image.Alpha, fi frameInfo) {
+		if fi.step != 0 || fi.transition {
+			return
+		}
+		frames++
+		if got := int(math.Round(fi.band)); got != fi.chip {
+			t.Errorf("band at %.3f (stage %d), narration chip names stage %d", fi.band, got, fi.chip)
+		}
+		if (fi.chip == 1) != fi.status {
+			t.Errorf("chip stage %d with the status shown %v", fi.chip, fi.status)
+		}
+		if prevChip >= 0 && fi.chip != prevChip {
+			turned++
+		}
+		prevChip = fi.chip
+	}
+	sink := newVideoSink(nil, s.lay.Width, s.lay.Height, 30)
+	s.run(sink)
+	if err := sink.close(); err != nil {
+		t.Fatal(err)
+	}
+	if frames == 0 || turned != 1 {
+		t.Errorf("%d frames, the first step's stage turned %d times, want once", frames, turned)
+	}
+}
+
+// A typed video caret leaves its solid typing state in a cosine pulse and
+// is off in the settled rest a key frame is taken from.
+func TestVideoCaretBreathes(t *testing.T) {
+	cfg := &StoryConfig{Steps: storySteps(t), Theme: DefaultTheme, Speed: 1}
+	s, err := newStoryVideo(cfg, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	b := len(st.Beats) - 1
+	typed := st.beatAt[b] + float64(st.chars(b))*1000/(narrCPS*s.speed) + 1
+	n := s.narrAt(st, typed)
+	if !n.caret || n.caretA != 230 {
+		t.Fatalf("just typed: %+v, want a solid caret", n)
+	}
+	n = s.narrAt(st, typed+caretBlinkMS)
+	if !n.caret || n.caretA != 0 {
+		t.Fatalf("half a pulse later: %+v, want a transparent caret", n)
+	}
+	rest := st.calmEnd(b) - s.settleMS(st, b) + 1
+	if n = s.narrAt(st, rest); n.caret || n.caretA != 0 {
+		t.Errorf("in the settled rest: %+v, want no caret", n)
 	}
 }

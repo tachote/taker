@@ -208,9 +208,6 @@ type StoryConfig struct {
 	Warn func(msg string)
 	// Intro and Outro are the optional title and recap cards.
 	Intro, Outro *StoryCard
-	// BeatNeedMS, when set, is the least a beat stays on screen, in ms as
-	// played (0 for no floor): a spoken line's length.
-	BeatNeedMS func(step, beat int) float64
 	// Scale shrinks the frames written (0 or 1: as rendered; 0.5: half
 	// the width and height): a lighter file for a README or a chat. Key
 	// frames stay at full size: they are the evidence.
@@ -548,12 +545,12 @@ type contentState struct {
 	done, partial int   // rows of the reveal order shown, cells of the next
 	marks         uint8 // bit p: panel p shows its marks
 	ripple        int8  // panel+1 whose marks ripple, 0 none
-	rippleK       int8  // ripple progress, 0..rippleSteps
-	arrowK        int8  // send arrow progress, -1 none
-	bandK         int8  // 0..arrowSteps: how far the band moved to the step's second stage
+	rippleK       int16 // ripple progress, 0..s.rippleSteps()
+	arrowK        int16 // send arrow progress, -1 none
+	bandK         int16 // 0..s.bandSteps(): how far the band moved to the step's second stage
 	chip          int8  // 0 none, 1 sending, 2 status
 	spin          int8  // spinner frame
-	press         int8  // send button: 0 none, 1 idle, 2.. pressed (pressSteps)
+	press         int16 // send button: 0 none, 1 idle, 2.. pressed (s.pressSteps())
 	ms            int32 // the sending chip's live count, -1 none
 	cursor        bool
 }
@@ -561,6 +558,7 @@ type contentState struct {
 type narrState struct {
 	beat, chars int
 	caret       bool
+	caretA      uint8 // 0..255; a soft pulse in a video, 230 or 0 in a GIF
 }
 
 const (
@@ -573,6 +571,37 @@ const (
 	pressMS     = 460.0
 	pressSteps  = 12
 )
+
+// The GIF keeps its coarse frame counts. A video samples motion at its own
+// rate, never coarser than those counts, so a slow render at 60fps still
+// moves every frame instead of jumping in GIF-sized steps.
+func (s *story) rippleSteps() int {
+	if s.fps == 0 {
+		return rippleSteps
+	}
+	return max(rippleSteps, int(math.Round(rippleMS/s.speed/s.tick)))
+}
+
+func (s *story) arrowSteps() int {
+	if s.fps == 0 {
+		return arrowSteps
+	}
+	return max(arrowSteps, int(math.Round(arrowMS/s.speed/s.tick)))
+}
+
+func (s *story) pressSteps() int {
+	if s.fps == 0 {
+		return pressSteps
+	}
+	return max(pressSteps, int(math.Round(pressMS/s.speed/s.tick)))
+}
+
+func (s *story) bandSteps() int {
+	if s.fps == 0 {
+		return arrowSteps
+	}
+	return max(arrowSteps, int(math.Round(bandInMS*2/s.speed/s.tick)))
+}
 
 // phase is one moment of a step. motion gives the evidence state at t ms
 // into the phase; past anim it must return the phase's settled state.
@@ -610,6 +639,10 @@ type storyStep struct {
 	// switchAt, when a split step's second stage starts (dur if never).
 	beatStage []int
 	switchAt  float64
+	bandN     int16 // how finely this step's band move is sampled
+	// sendAt is when the Send button is pressed on a split step: the first
+	// stage's beats settle before it, not at the second stage's switch.
+	sendAt float64
 	// pins are the Geo.Marks a beat can point at (Pin n is pins[n-1]);
 	// letter0 is the flow-wide letter of the first.
 	pins    []int
@@ -633,6 +666,9 @@ type storyStep struct {
 	// fit is the step's own framing when it is much smaller than the
 	// area (z 1 or less: the whole area).
 	fit zoomView
+	// barePx is where Final and Blank share their RGB, one entry per step
+	// pixel: the only surface the trace's band may tint.
+	barePx []bool
 	// watchAt is where the watch panel starts, in step coordinates.
 	watchAt  image.Point
 	hasWatch bool
@@ -903,7 +939,18 @@ func cloneNRGBA(img *image.NRGBA) *image.NRGBA {
 	return out
 }
 
-func newStory(cfg *StoryConfig) (*story, error) {
+func newStory(cfg *StoryConfig) (*story, error) { return newStoryAtFPS(cfg, 0) }
+
+// newStoryVideo is newStory with the video's frame rate known before any
+// phase or motion closure is planned.
+func newStoryVideo(cfg *StoryConfig, fps float64) (*story, error) {
+	if fps <= 0 {
+		fps = 30
+	}
+	return newStoryAtFPS(cfg, fps)
+}
+
+func newStoryAtFPS(cfg *StoryConfig, fps float64) (*story, error) {
 	n := len(cfg.Steps)
 	if n < 1 || n > MaxFlowSteps {
 		return nil, fmt.Errorf("a story takes 1 to %d steps, got %d", MaxFlowSteps, n)
@@ -952,8 +999,12 @@ func newStory(cfg *StoryConfig) (*story, error) {
 		return nil, fmt.Errorf("the story canvas would be %dx%d, past the %dpx browsers can decode",
 			lay.Width, lay.Height, MaxImageSide)
 	}
+	tick, progMS := storyTickMS, storyProgMS
+	if fps > 0 {
+		tick, progMS = 1000/fps, 1000/fps
+	}
 	s := &story{cfg: cfg, lay: lay, m: m, fonts: fonts, ui: theme.UI, speed: speed, stage: stage,
-		tick: storyTickMS, progMS: storyProgMS}
+		tick: tick, progMS: progMS, fps: fps}
 	s.f = &flow{cfg: &FlowConfig{Transition: cfg.Transition}, lay: FlowLayout{Width: lay.Width, Height: lay.Height, BandH: flowBandH},
 		ui: theme.UI, m: bm, pal: newStepperPalette(theme.UI)}
 	// A stage not reached yet still reads at the band's size.
@@ -1085,6 +1136,7 @@ func sameRect(a, b, c *image.NRGBA) bool { return a.Rect == b.Rect && a.Rect == 
 // up long enough to be read.
 func (s *story) plan(st *storyStep, last bool) error {
 	sp := 1 / s.speed
+	st.bandN = int16(s.bandSteps())
 	var phases []phase
 	switch st.Animate {
 	case AnimSend, AnimReveal:
@@ -1180,6 +1232,9 @@ func (s *story) plan(st *storyStep, last bool) error {
 		}
 		span, end, sent := 0.0, i, false
 		for j := i; j < len(phases); j++ {
+			if st.split && j > i && phases[j].name == "send" {
+				break
+			}
 			if j > i && (phases[j].beat >= 0 || phases[j].name == "hold") {
 				break
 			}
@@ -1192,10 +1247,6 @@ func (s *story) plan(st *storyStep, last bool) error {
 		need := beatMS(st.Beats[phases[i].beat], s.speed)
 		if st.stopOf(phases[i].beat) != nil {
 			need = s.traceNeed(st, phases[i].beat)
-		}
-		if f := s.cfg.BeatNeedMS; f != nil {
-			// A voice reading the beat: it is held until the line is said.
-			need = math.Max(need, f(st.idx, phases[i].beat))
 		}
 		if need > span {
 			phases[end].dur += need - span
@@ -1233,6 +1284,15 @@ func (s *story) plan(st *storyStep, last bool) error {
 			break
 		}
 	}
+	st.sendAt = st.switchAt
+	if st.split {
+		for _, ph := range phases {
+			if ph.name == "send" {
+				st.sendAt = ph.start
+				break
+			}
+		}
+	}
 	return nil
 }
 
@@ -1243,8 +1303,12 @@ func (st *storyStep) phaseStage(ph phase) int { return st.bandStage(ph.motion(0)
 // to the step's second stage: the one clock the stepper, the narration chip
 // and the progress bar read. It turns at half way, where the band's next
 // circle becomes the brighter one.
-func (st *storyStep) bandStage(bandK int8) int {
-	if st.split && bandK >= arrowSteps/2 {
+func (st *storyStep) bandStage(bandK int16) int {
+	bs := int(st.bandN)
+	if bs <= 0 {
+		bs = arrowSteps
+	}
+	if st.split && bandK >= int16(bs/2) {
 		return 1
 	}
 	return 0
@@ -1279,7 +1343,7 @@ func (s *story) settled(st *storyStep) contentState {
 		c.chip = 2
 	}
 	if st.split {
-		c.bandK = arrowSteps
+		c.bandK = int16(s.bandSteps())
 	}
 	if st.Animate == AnimSend && len(st.Geo.Panels) == 2 {
 		c.press = 1
@@ -1401,9 +1465,9 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 		if p == st.responsePanel() && (send || st.StatusChip) {
 			chip = 2
 		}
-		bandK := int8(0)
+		bandK := int16(0)
 		if st.split && p == 1 {
-			bandK = arrowSteps
+			bandK = int16(s.bandSteps())
 		}
 		name := "reveal"
 		if panels == 2 {
@@ -1413,7 +1477,7 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 		phases = append(phases, phase{name: name, anim: anim, motion: func(t float64) contentState {
 			c := contentState{done: tr.done(t), marks: before, arrowK: -1, chip: chip, bandK: bandK}
 			if in {
-				c.bandK = bandIn(t / sp)
+				c.bandK = s.bandIn(t / sp)
 			}
 			return c
 		}})
@@ -1425,7 +1489,7 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 			phases = append(phases, phase{name: "marks", anim: rippleMS * sp, follow: true, motion: func(t float64) contentState {
 				c := contentState{done: done, marks: m, arrowK: -1, chip: chip, bandK: bandK}
 				if k := t / (rippleMS * sp); k < 1 {
-					c.ripple, c.rippleK = int8(pp+1), int8(k*rippleSteps)
+					c.ripple, c.rippleK = int8(pp+1), int16(k*float64(s.rippleSteps()))
 				}
 				return c
 			}})
@@ -1440,7 +1504,7 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 			phases = append(phases, phase{name: "send", anim: press + fly, follow: true, live: true, motion: func(t float64) contentState {
 				// The Send button is pressed, then the request flies.
 				if t < press {
-					return contentState{done: done, marks: m, arrowK: -1, press: 2 + int8(t/press*pressSteps), ms: -1}
+					return contentState{done: done, marks: m, arrowK: -1, press: 2 + int16(t/press*float64(s.pressSteps())), ms: -1}
 				}
 				t -= press
 				c := contentState{done: done, marks: m, arrowK: -1, chip: 1, spin: int8(int(t/(spinMS*sp)) % 8), ms: -1}
@@ -1449,13 +1513,13 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 					c.ms = int32(math.Round(float64(elapsed) * easeInOut(math.Min(1, t/fly))))
 				}
 				if t < (arrowMS+pulseMS)*sp {
-					c.arrowK = int8(math.Min(arrowSteps+4, t/(arrowMS*sp)*arrowSteps))
+					c.arrowK = int16(math.Min(float64(s.arrowSteps()*5/4), t/(arrowMS*sp)*float64(s.arrowSteps())))
 				}
 				if split {
 					// The band follows the request across, short of the
 					// half way that makes the next stage the active one:
 					// it gets there with the response (bandIn).
-					c.bandK = int8(math.Min(arrowSteps/2-1, t/fly*arrowSteps/2))
+					c.bandK = int16(math.Min(float64(s.bandSteps()/2-1), t/fly*float64(s.bandSteps())/2))
 				}
 				return c
 			}})
@@ -1481,9 +1545,10 @@ func (s *story) planHTTPOrReveal(st *storyStep, sp float64) []phase {
 // speed 1) into the phase that opens it: past half way from its first
 // frame, so the stepper, the narration chip and the status chip change
 // stage in the same frame, then all the way in over bandInMS.
-func bandIn(t float64) int8 {
-	const from = arrowSteps/2 + 1
-	return int8(from + math.Round(math.Min(1, t/bandInMS)*(arrowSteps-from)))
+func (s *story) bandIn(t float64) int16 {
+	bs := s.bandSteps()
+	from := bs/2 + 1
+	return int16(from + int(math.Round(math.Min(1, t/bandInMS)*float64(bs-from))))
 }
 
 // bandInMS is how long the band takes to finish its move to a split
@@ -1605,7 +1670,7 @@ func (s *story) planType(st *storyStep, sp float64) []phase {
 		phases = append(phases, phase{name: "marks", anim: (rippleMS + 200) * sp, follow: true, motion: func(t float64) contentState {
 			c := contentState{done: done, marks: 1, arrowK: -1}
 			if k := t / (rippleMS * sp); k < 1 {
-				c.ripple, c.rippleK = 1, int8(k*rippleSteps)
+				c.ripple, c.rippleK = 1, int16(k*float64(s.rippleSteps()))
 			}
 			return c
 		}})
@@ -1634,13 +1699,42 @@ func anyCommand(st *storyStep, rows []int) bool {
 // beat typed and no caret.
 func (s *story) narrAt(st *storyStep, t float64) narrState {
 	n := st.narrAt(t, s.speed)
+	if s.fps > 0 && n.beat >= 0 && n.chars >= st.chars(n.beat) {
+		// The video caret pulses; the GIF's binary blink is not its on/off
+		// switch. Only the settled rest below turns it off.
+		n.caret = true
+	}
 	if n.caret && n.beat >= 0 && n.chars >= st.chars(n.beat) {
-		if _, to := st.beatSpan(n.beat); t >= to-s.settleMS(st, n.beat) {
+		if t >= st.calmEnd(n.beat)-s.settleMS(st, n.beat) {
 			n.caret = false
 		}
 	}
+	if !n.caret {
+		n.caretA = 0
+		return n
+	}
+	n.caretA = 230
+	if s.fps == 0 || n.beat < 0 || n.chars < st.chars(n.beat) {
+		return n
+	}
+	// In a video the typed caret breathes instead of snapping on and off.
+	// Eight quantised levels keep frames comparable while making the pulse
+	// continuous to the eye.
+	total := st.chars(n.beat)
+	typed := t - st.beatAt[n.beat]
+	if n.beat < len(st.lead) {
+		typed -= st.lead[n.beat]
+	}
+	since := typed - float64(total)*1000/(narrCPS*s.speed)
+	phase := math.Mod(math.Max(0, since), 2*caretBlinkMS) / (2 * caretBlinkMS)
+	pulse := 0.5 + 0.5*math.Cos(2*math.Pi*phase)
+	level := int(math.Round(pulse * 7))
+	n.caretA = uint8(math.Round(float64(level) * 230 / 7))
 	return n
 }
+
+// caretOpacity is the caret's ink strength.
+func (n narrState) caretOpacity() float64 { return float64(n.caretA) / 255 }
 
 func (st *storyStep) narrAt(t, speed float64) narrState {
 	ns := narrState{beat: -1}
@@ -1680,21 +1774,45 @@ type frameKey struct {
 	prog int
 }
 
+type fxCacheKey struct {
+	c            contentState
+	fx           fxState
+	badges       uint8
+	calloutChars int
+	calloutCaret uint8
+}
+
+type narrCacheKey struct {
+	n     narrState
+	bandK int16
+	marks uint8
+	full  bool
+}
+
 // play emits a step's frames into sink, leaving its last frame in buf.
 func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock float64) {
 	area := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.ContentH))
 	// shown is the area with the beat's effects; area stays as composed.
 	shown := image.NewNRGBA(area.Rect)
-	var mask, areaMask *image.Alpha
+	var mask, areaMask, shownMask *image.Alpha
 	if s.cfg.observe != nil {
 		mask = image.NewAlpha(buf.Rect)
 		areaMask = image.NewAlpha(buf.Rect)
+		shownMask = image.NewAlpha(buf.Rect)
 	}
-	bands := map[int8]*image.NRGBA{}
+	bands := map[int16]*image.NRGBA{}
 	var prev frameKey
 	first := true
 	var lastC contentState
 	haveC := false
+	var lastFX fxCacheKey
+	haveFX := false
+	var lastNarr narrCacheKey
+	haveNarr := false
+	var lastBandK, lastHot int16
+	var lastProgQ int
+	haveBand := false
+	var flatBuf *image.NRGBA
 	// keys holds each stage's key frame as it plays: the last frame of the
 	// stage that is settled (its phase's motion done, no effect, the
 	// narration typed and its caret off), else its last frame. It is a
@@ -1724,11 +1842,21 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				}
 			}
 			dt = math.Min(dt, ph.dur-t)
-			// The progress bar measures the stage the band is on.
+			// The progress bar measures the stage the band is on. A GIF keeps
+			// its whole-pixel sample clock; a video moves continuously, drawn
+			// anti-aliased and compared at quarter-pixel precision.
 			stage := st.bandStage(c.bandK)
 			from, to := st.stageSpan(stage)
-			prog := int(math.Round(float64(s.lay.Width) * math.Min(1, math.Floor((stepT-from)/s.progMS)*s.progMS/(to-from))))
-			k := frameKey{c, n, fx, prog}
+			part := 0.0
+			if to > from {
+				part = math.Min(1, math.Floor((stepT-from)/s.progMS)*s.progMS/(to-from))
+				if s.fps > 0 {
+					part = math.Min(1, (stepT-from)/(to-from))
+				}
+			}
+			progX := float64(s.lay.Width) * part
+			progQ := int(math.Round(progX * 4))
+			k := frameKey{c, n, fx, progQ}
 			if !first && k == prev && !(ph.key && !sentKey) {
 				sink.extend(dt)
 				t += dt
@@ -1741,30 +1869,61 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 				s.composeContent(area, st, c, areaMask)
 				lastC, haveC = c, true
 			}
-			if mask != nil {
-				copy(mask.Pix, areaMask.Pix)
+			badges := s.badgesUp(st, c)
+			fk := fxCacheKey{c: c, fx: fx, badges: badges}
+			if fx.beat >= 0 && st.fx(int(fx.beat)).Callout && fx.spotK > 0 {
+				fk.calloutChars = n.chars
+				fk.calloutCaret = n.caretA
 			}
-			s.applyFX(shown, area, st, fx, n, mask, s.badgesUp(st, c))
-			// Band, content, narration into the frame buffer.
-			band := bands[c.bandK]
-			if band == nil {
-				band = s.bandImage(s.stage[st.idx], c.bandK)
-				bands[c.bandK] = band
+			if !haveFX || fk != lastFX {
+				if mask != nil {
+					copy(mask.Pix, areaMask.Pix)
+				}
+				s.applyFX(shown, area, st, fx, n, mask, badges)
+				copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
+				if mask != nil {
+					copy(shownMask.Pix, mask.Pix)
+				}
+				lastFX, haveFX = fk, true
+			} else if mask != nil {
+				copy(mask.Pix, shownMask.Pix)
 			}
-			copy(buf.Pix, band.Pix[:flowBandH*band.Stride]) // the foot stays
-			s.drawRedactBadge(buf, st, 1)
-			fillRect(buf, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), s.f.pal.accent)
-			copy(buf.Pix[flowBandH*buf.Stride:], shown.Pix)
+			// Band, content, narration into the frame buffer. The three strips
+			// change on independent clocks: the progress track alone never
+			// repaints the evidence or the card.
+			if !haveBand || c.bandK != lastBandK || fx.hot != lastHot {
+				band := bands[c.bandK]
+				if band == nil {
+					band = s.bandImage(s.stage[st.idx], c.bandK)
+					bands[c.bandK] = band
+				}
+				copy(buf.Pix, band.Pix[:flowBandH*band.Stride]) // the foot stays
+				s.drawRedactBadge(buf, st, 1)
+				if fx.hot >= 0 {
+					// The climax: the band turns red; the evidence is untouched.
+					s.drawClimaxBand(buf, st, float64(fx.hot)/float64(s.rippleSteps()), progX)
+				} else {
+					fillSpan(buf, 0, progX, flowBandH-flowTrackH, flowBandH, s.f.pal.accent)
+				}
+			} else if progQ != lastProgQ {
+				fillRect(buf, image.Rect(0, flowBandH-flowTrackH, s.lay.Width, flowBandH), s.f.pal.track)
+				if fx.hot >= 0 {
+					red, ks := s.danger(), climaxIn(float64(fx.hot)/float64(s.rippleSteps()))
+					fillSpan(buf, 0, progX, flowBandH-flowTrackH, flowBandH, mix(s.f.pal.accent, red, ks))
+				} else {
+					fillSpan(buf, 0, progX, flowBandH-flowTrackH, flowBandH, s.f.pal.accent)
+				}
+			}
+			lastBandK, lastHot, lastProgQ, haveBand = c.bandK, fx.hot, progQ, true
 			shownB := st.shownBeat(n.beat, stage)
 			typed := shownB < 0 || (n.chars >= st.chars(shownB) && !n.caret)
 			calm := fx.spotK == 0 && fx.zoomK == 0 && fx.pulseK < 0 && fx.trFade <= 0
-			if s.lay.NarrH > 0 {
+			full := shownB >= 0 && st.fx(shownB).Callout && typed && fx.spotK == 0
+			nk := narrCacheKey{n: n, bandK: c.bandK, marks: badges, full: full}
+			if s.lay.NarrH > 0 && (!haveNarr || nk != lastNarr) {
 				// A callout's bubble gone, its text settles in the card.
-				s.drawNarration(buf, st, n, c, shownB >= 0 && st.fx(shownB).Callout && typed && fx.spotK == 0)
-			}
-			if fx.hot >= 0 {
-				// The climax: the band turns red; the evidence is untouched.
-				s.drawClimaxBand(buf, st, float64(fx.hot)/rippleSteps, prog)
+				s.drawNarration(buf, st, n, c, full)
+				lastNarr, haveNarr = nk, true
 			}
 			if s.cfg.Keyframes {
 				settled := !ph.live && c == ph.motion(ph.anim) && calm && typed
@@ -1778,16 +1937,19 @@ func (s *story) play(sink storySink, buf *image.NRGBA, st *storyStep, clock floa
 						// not the framing the video shows it in.
 						// Without the beat's effects: a bubble or a dimming
 						// is placed for the framing, not for the whole area.
+						if flatBuf == nil {
+							flatBuf = image.NewNRGBA(shown.Rect)
+						}
 						s.flat = true
-						s.applyFX(shown, area, st, fxState{beat: -1, pulseK: -1, hot: -1, trBeat: -1}, n, nil, s.badgesUp(st, c))
+						s.applyFX(flatBuf, area, st, fxState{beat: -1, pulseK: -1, hot: -1, trBeat: -1}, n, nil, badges)
 						s.flat = false
-						copy(keys[stage].Pix[flowBandH*buf.Stride:], shown.Pix)
+						copy(keys[stage].Pix[flowBandH*buf.Stride:], flatBuf.Pix)
 					}
 					keyAt[stage], settledKey[stage] = stepT, settled || settledKey[stage]
 				}
 			}
 			if s.cfg.observe != nil {
-				s.cfg.observe(buf, mask, frameInfo{step: st.idx, band: float64(s.stage[st.idx]) + float64(c.bandK)/arrowSteps,
+				s.cfg.observe(buf, mask, frameInfo{step: st.idx, band: float64(s.stage[st.idx]) + float64(c.bandK)/float64(s.bandSteps()),
 					chip: s.stage[st.idx] + stage, text: st.shownBeat(n.beat, stage), status: c.chip == 2})
 			}
 			if first || (ph.key && !sentKey) {
@@ -1845,7 +2007,7 @@ func (s *story) firstFrame(st *storyStep) *image.NRGBA {
 	s.drawRedactBadge(buf, st, 1)
 	copy(buf.Pix[flowBandH*buf.Stride:], area.Pix)
 	if s.lay.NarrH > 0 {
-		s.drawNarration(buf, st, st.narrAt(0, s.speed), ph.motion(0), false)
+		s.drawNarration(buf, st, s.narrAt(st, 0), ph.motion(0), false)
 	}
 	s.drawStamp(buf)
 	return buf
@@ -1881,11 +2043,11 @@ func keyName(lang string, n int, label string) string {
 	return name
 }
 
-// bandImage is the band at stage i, k/arrowSteps of the way to the next,
+// bandImage is the band at stage i, k/s.bandSteps() of the way to the next,
 // with the title drawn and the track empty.
-func (s *story) bandImage(i int, k int8) *image.NRGBA {
-	img := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
-	s.f.drawBand(img, float64(i)+float64(k)/arrowSteps)
+func (s *story) bandImage(i int, k int16) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, flowBandH))
+	s.f.drawBand(img, float64(i)+float64(k)/float64(s.bandSteps()))
 	s.drawTitle(img)
 	return img
 }
@@ -2030,11 +2192,13 @@ const (
 type fader struct {
 	a, b *image.NRGBA
 	bg   [][4]byte // per row of b
+	same []bool    // identical in a and b all over the pixel's 5×5 window
 }
 
 func newFader(a, b *image.NRGBA) *fader {
 	f := &fader{a: a, b: b, bg: make([][4]byte, b.Rect.Dy())}
-	row := b.Rect.Dx() * 4
+	w, h := b.Rect.Dx(), b.Rect.Dy()
+	row := w * 4
 	count := map[[4]byte]int{}
 	for y := range f.bg {
 		clear(count)
@@ -2048,6 +2212,63 @@ func newFader(a, b *image.NRGBA) *fader {
 			}
 		}
 		f.bg[y] = best
+	}
+	// A pixel that merely happens to match is not structural chrome: only
+	// one whose whole 5×5 neighbourhood matches stays out of the fade. The
+	// horizontal pass marks the centres of five-pixel equal runs; the
+	// vertical pass does the same over those marks.
+	eq := make([]bool, w*h)
+	hpass := make([]bool, w*h)
+	f.same = make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := y*a.Stride + x*4
+			j := y*b.Stride + x*4
+			eq[y*w+x] = [4]byte(a.Pix[i:i+4]) == [4]byte(b.Pix[j:j+4])
+		}
+		run := 0
+		for x := 0; x < w; x++ {
+			if eq[y*w+x] {
+				run++
+			} else {
+				run = 0
+			}
+			if run >= 5 {
+				hpass[y*w+x-2] = true
+			}
+		}
+	}
+	for x := 0; x < w; x++ {
+		run := 0
+		for y := 0; y < h; y++ {
+			if hpass[y*w+x] {
+				run++
+			} else {
+				run = 0
+			}
+			if run >= 5 {
+				f.same[(y-2)*w+x] = true
+			}
+		}
+	}
+	// At the edges the window is clamped; the separable passes only cover
+	// whole five-pixel windows, so finish the two-pixel rim directly.
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if x >= 2 && x+2 < w && y >= 2 && y+2 < h {
+				continue
+			}
+			ok := true
+			for yy := max(y-2, 0); yy <= min(y+2, h-1) && ok; yy++ {
+				for xx := max(x-2, 0); xx <= min(x+2, w-1); xx++ {
+					if !eq[yy*w+xx] {
+						ok = false
+						break
+					}
+				}
+			}
+			f.same[y*w+x] = ok
+		}
 	}
 	return f
 }
@@ -2067,7 +2288,7 @@ func (f *fader) at(u float64, rise int) *image.NRGBA {
 		br := b.Pix[by*b.Stride : by*b.Stride+row]
 		bg := f.bg[by]
 		for i := 0; i < row; i += 4 {
-			if [4]byte(ar[i:i+4]) == [4]byte(br[i:i+4]) {
+			if rise == 0 && f.same[y*a.Rect.Dx()+i/4] {
 				copy(o[i:i+4], ar[i:i+4])
 				continue
 			}
@@ -2142,13 +2363,13 @@ func (s *story) composeContent(area *image.NRGBA, st *storyStep, c contentState,
 		s.drawCursor(ov, st, c)
 	}
 	if c.ripple > 0 {
-		s.drawRipple(ov, st, int(c.ripple-1), float64(c.rippleK)/rippleSteps)
+		s.drawRipple(ov, st, int(c.ripple-1), float64(c.rippleK)/float64(s.rippleSteps()))
 	}
 	if c.press > 0 {
 		s.drawSendButton(ov, st, c.press)
 	}
 	if c.arrowK >= 0 {
-		s.drawArrow(ov, st, float64(c.arrowK)/arrowSteps)
+		s.drawArrow(ov, st, float64(c.arrowK)/float64(s.arrowSteps()))
 	}
 	if c.chip > 0 {
 		s.drawChip(ov, st, c)
@@ -2274,10 +2495,21 @@ func (o overlay) blend(x, y int, c color.NRGBA, a float64) {
 	if a <= 0 || !(image.Point{x, y}).In(o.img.Rect) {
 		return
 	}
-	o.img.SetNRGBA(x, y, mix(o.img.NRGBAAt(x, y), c, clamp01(a)))
+	blendNRGBAPix(o.img, x, y, c, a)
 	if o.mask != nil {
 		o.mask.SetAlpha(x, y+o.maskDY, color.Alpha{0xff})
 	}
+}
+
+// blendNRGBAPix is mix written straight into img's backing bytes.
+func blendNRGBAPix(img *image.NRGBA, x, y int, c color.NRGBA, a float64) {
+	a = clamp01(a)
+	u := 1 - a
+	i := img.PixOffset(x, y)
+	img.Pix[i] = uint8(math.Round(float64(img.Pix[i])*u + float64(c.R)*a))
+	img.Pix[i+1] = uint8(math.Round(float64(img.Pix[i+1])*u + float64(c.G)*a))
+	img.Pix[i+2] = uint8(math.Round(float64(img.Pix[i+2])*u + float64(c.B)*a))
+	img.Pix[i+3] = uint8(math.Round(float64(img.Pix[i+3])*u + float64(c.A)*a))
 }
 
 func (o overlay) fill(r image.Rectangle, c color.NRGBA, a float64) {
@@ -2370,13 +2602,13 @@ func (s *story) sendButton(st *storyStep) (image.Rectangle, string) {
 
 // drawSendButton draws the button idle (press 1) or pressed: it lightens,
 // sinks a pixel and darkens, then springs back with a ring.
-func (s *story) drawSendButton(o overlay, st *storyStep, press int8) {
+func (s *story) drawSendButton(o overlay, st *storyStep, press int16) {
 	r, label := s.sendButton(st)
 	acc := st.Theme.UI.TabAccent
 	fill := mix(st.Theme.UI.TabBarBg, acc, 0.85)
 	k := 0.0
 	if press > 1 {
-		k = float64(press-2) / pressSteps
+		k = float64(press-2) / float64(s.pressSteps())
 	}
 	dy := 0
 	switch {
@@ -2441,7 +2673,7 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 	travel := easeInOut(math.Min(1, k))
 	fade := 1.0
 	if k > 1 { // landed: the track fades as the pulse grows
-		fade = math.Max(0, 1-(k-1)*arrowSteps/4)
+		fade = math.Max(0, 1-(k-1)*4)
 	}
 	// Track: dots of a 3px line along the curve, brighter toward the head.
 	const n = 900
@@ -2449,7 +2681,15 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 	if fade > 0 {
 		// Each pixel takes the strongest sample over it, so the samples'
 		// overlap does not stack into a flat line.
-		cov := map[image.Point]float64{}
+		cx0, cx1, cy0, cy1 := c[0][0], c[0][0], c[0][1], c[0][1]
+		for _, q := range c[1:] {
+			cx0, cx1 = math.Min(cx0, q[0]), math.Max(cx1, q[0])
+			cy0, cy1 = math.Min(cy0, q[1]), math.Max(cy1, q[1])
+		}
+		bx0, by0 := int(math.Floor(cx0))-6, int(math.Floor(cy0))-6
+		bx1, by1 := int(math.Ceil(cx1))+6, int(math.Ceil(cy1))+6
+		bw, bh := bx1-bx0, by1-by0
+		cov := make([]float32, bw*bh)
 		for i := 0; i <= n; i++ {
 			t := float64(i) / n * travel
 			if travel-t < 0.02 {
@@ -2460,14 +2700,21 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 			for yy := int(y) - 3; yy <= int(y)+3; yy++ {
 				for xx := int(x) - 3; xx <= int(x)+3; xx++ {
 					d := math.Hypot(float64(xx)+0.5-x, float64(yy)+0.5-y)
-					if v := clamp01(2.4-d+0.5) * a; v > cov[image.Pt(xx, yy)] {
-						cov[image.Pt(xx, yy)] = v
+					if v := clamp01(2.4-d+0.5) * a; xx >= bx0 && xx < bx1 && yy >= by0 && yy < by1 {
+						j := (yy-by0)*bw + xx - bx0
+						if float32(v) > cov[j] {
+							cov[j] = float32(v)
+						}
 					}
 				}
 			}
 		}
-		for p, v := range cov {
-			o.blend(p.X, p.Y, acc, v)
+		for yy := by0; yy < by1; yy++ {
+			for xx := bx0; xx < bx1; xx++ {
+				if v := cov[(yy-by0)*bw+xx-bx0]; v > 0 {
+					o.blend(xx, yy, acc, float64(v))
+				}
+			}
 		}
 		diskOverlay(o, c[0][0], c[0][1], 4, acc, 0.35*fade)
 		diskOverlay(o, hx, hy, 13, acc, 0.18*fade)
@@ -2491,7 +2738,7 @@ func (s *story) drawArrow(o overlay, st *storyStep, k float64) {
 		}
 	}
 	if k > 1 {
-		p := math.Min(1, (k-1)*arrowSteps/4)
+		p := math.Min(1, (k-1)*4)
 		r := 4 + 14*p
 		ex, ey := c[3][0], c[3][1]
 		for yy := int(ey) - 26; yy <= int(ey)+26; yy++ {
@@ -2733,7 +2980,7 @@ func (s *story) drawNarration(buf *image.NRGBA, st *storyStep, n narrState, c co
 		r := image.Rect(caretX+3, base-f.narr.ascent+2, caretX+6, base+f.narr.descent)
 		for yy := r.Min.Y; yy < r.Max.Y; yy++ {
 			for xx := r.Min.X; xx < r.Max.X; xx++ {
-				p.blend(xx, yy, ui.TabAccent, 0.9)
+				p.blend(xx, yy, ui.TabAccent, n.caretOpacity())
 			}
 		}
 	}

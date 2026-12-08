@@ -90,11 +90,12 @@ const (
 	windowDotInset = 22
 	windowTitlePad = 60 // room kept on each side of the centred title for the dots
 
-	// The drop shadow sits in the chrome margin: a soft falloff under the
-	// window, offset down so the lift reads as light coming from above.
-	shadowSpread  = 9
-	shadowOffsetY = 7
-	shadowAlpha   = 0.34
+	// The drop shadow sits in the chrome margin: a wide ambient lift and a
+	// tight contact shadow, offset down so the light reads as coming from above.
+	shadowSpread        = 22
+	shadowOffsetY       = 8
+	shadowContactSpread = 7
+	shadowContactY      = 2
 )
 
 const (
@@ -154,6 +155,9 @@ type Config struct {
 	// Terminal drops the line-number gutter and the wrap arrow: a transcript
 	// has no source lines to number.
 	Terminal bool
+	// CommandLines marks transcript rows that hold a command prompt; they get
+	// a restrained surface tint underneath every mark and redaction.
+	CommandLines map[int]bool
 	// Redacted is set by Render — how many boxes were drawn, so the footnote
 	// and the machine report can declare the masking the image shows.
 	Redacted int
@@ -169,8 +173,10 @@ type Config struct {
 	// httpBadge is a pill after the pane's title: the request's method or
 	// the response's status. httpTone colours it: 0 neutral, 1 success, 2
 	// redirect or informational, 3 client or server error.
-	httpBadge string
-	httpTone  int
+	httpBadge  string
+	httpTone   int
+	httpDot    bool
+	httpFormat string
 
 	noWarn bool // tests silence warnings with it; nothing in the CLI sets it
 }
@@ -262,6 +268,8 @@ type metrics struct {
 	face        font.Face
 	uiFace      font.Face // panel chrome (titles, tabs) — smaller than the code face
 	iconFace    font.Face
+	sansCap     *uiFont // analyst caption: proportional sans, medium weight
+	sansFoot    *uiFont // provenance footnote: proportional sans, regular weight
 	charWidth   int
 	ascent      int
 	descent     int
@@ -272,10 +280,10 @@ type metrics struct {
 	iconW       int
 }
 
-// loadMetrics is the parse; metricsFor is the cache. The three faces come out
-// of embedded TTFs on every call, and one HTTP render asks for them three
-// times (each panel, then the caption). The metrics are content-independent,
-// so one parse serves every render in the process.
+// loadMetrics is the parse; metricsFor is the cache. The faces come out of
+// embedded TTFs on every call, and one HTTP render asks for them three times
+// (each panel, then the caption). The metrics are content-independent, so one
+// parse serves every render in the process.
 var metricsFor = sync.OnceValues(loadMetrics)
 
 func loadMetrics() (*metrics, error) {
@@ -290,6 +298,14 @@ func loadMetrics() (*metrics, error) {
 	iconFace, err := customfont.LoadIconFace(iconSizePt, fontDPI)
 	if err != nil {
 		return nil, fmt.Errorf("load icon font: %w", err)
+	}
+	sansCap, err := uiFontFor(12.5)
+	if err != nil {
+		return nil, fmt.Errorf("load caption font: %w", err)
+	}
+	sansFoot, err := uiFontFor(10.0)
+	if err != nil {
+		return nil, fmt.Errorf("load footnote font: %w", err)
 	}
 
 	iconMetrics := iconFace.Metrics()
@@ -313,6 +329,8 @@ func loadMetrics() (*metrics, error) {
 		face:        newCachedFace(face),
 		uiFace:      newCachedFace(uiFace),
 		iconFace:    newCachedFace(iconFace),
+		sansCap:     sansCap,
+		sansFoot:    sansFoot,
 		charWidth:   int(adv >> 6),
 		ascent:      ascent,
 		descent:     descent,
@@ -606,8 +624,11 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	}
 
 	// The redaction count is pure geometry, and the footnote that declares it
-	// has to be sized before the canvas exists, so count it up front.
-	var redactRuns []markRun
+	// has to be sized before the canvas exists, so count it up front. The mark
+	// runs are pure geometry too: gathering them here lets the washes merge
+	// across adjacent rows before any text is drawn.
+	var redactRuns, hlRuns, washRuns []markRun
+	var markedRows, contextRows []image.Rectangle
 	{
 		y := l.codeAreaY + l.padY
 		for _, vl := range vlines {
@@ -615,8 +636,30 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 				y += gapRowHeight
 				continue
 			}
+			rowBottom := y + l.lineHeight
+			if marks && !blank {
+				precise := namesColumns(cfg.HighlightLines[vl.lineNum])
+				boxes := l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols)
+				if len(boxes) > 0 {
+					markedRows = append(markedRows, image.Rect(0, y, l.totalWidth, rowBottom))
+					if precise {
+						x1 := l.contentX
+						if cfg.Terminal {
+							x1 = markBarW
+						}
+						contextRows = append(contextRows, image.Rect(x1, y, l.highlightR, rowBottom))
+					}
+				}
+				for _, box := range boxes {
+					washRuns = append(washRuns, markRun{box.x1, box.x2, y, rowBottom})
+					if box.wholeLine && precise {
+						continue
+					}
+					hlRuns = append(hlRuns, markRun{box.x1, box.x2, y, rowBottom})
+				}
+			}
 			for _, box := range l.markBoxes(cfg.RedactRegions, vl.lineNum, vl, wrapCols) {
-				redactRuns = append(redactRuns, markRun{box.x1, box.x2, y, y + l.lineHeight})
+				redactRuns = append(redactRuns, markRun{box.x1, box.x2, y, rowBottom})
 			}
 			y += l.lineHeight
 		}
@@ -669,8 +712,67 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		}
 	}
 
+	if cfg.Terminal && !blank && len(cfg.CommandLines) > 0 {
+		rowY := l.codeAreaY + l.padY
+		band := mix(ui.Bg, ui.TabBarBg, 0.55)
+		accent := mix(ui.Bg, rgb(0x3f, 0xb9, 0x50), 0.70)
+		if luminance(ui.Bg) >= 0.5 {
+			band = mix(ui.Bg, ui.TabBarBg, 0.9)
+			accent = mix(ui.Bg, rgb(0x1a, 0x7f, 0x37), 0.65)
+		}
+		for _, vl := range vlines {
+			h := l.lineHeight
+			if vl.isGap {
+				rowY += gapRowHeight
+				continue
+			}
+			if cfg.CommandLines[vl.lineNum] {
+				fillRect(img, image.Rect(0, rowY, l.totalWidth, rowY+h), band)
+				if !vl.isContinuation {
+					fillRect(img, image.Rect(0, rowY, 3, rowY+h), accent)
+				}
+			}
+			rowY += h
+		}
+	}
+
+	// Pass 2.4: editor affordances that belong underneath every mark and every
+	// glyph: faint indent guides and diff row washes. Drawing them here lets the
+	// stronger evidence washes sit cleanly on top.
+	if !cfg.Terminal && !cfg.HTTPMode && !blank {
+		drawCodeAffordances(img, l, vlines, ui, cfg.Title)
+	}
+
+	// Pass 2.5: the marked rows' margin signal, then the merged washes. The
+	// washes are one rounded shape per contiguous run, so adjacent rows have no
+	// seam and the wash never reaches outside the rounded stroke drawn later.
+	for _, row := range markedRows {
+		fillRect(img, image.Rect(0, row.Min.Y, markBarW, row.Max.Y), ui.HighlightBorder)
+		if l.gutterW > markBarW {
+			for yy := row.Min.Y; yy < row.Max.Y; yy++ {
+				for xx := markBarW; xx < l.gutterW; xx++ {
+					img.SetNRGBA(xx, yy, mix(img.NRGBAAt(xx, yy), ui.HighlightBorder, markGutterTint))
+				}
+			}
+		}
+	}
+	contextAlpha := 0.045
+	if luminance(ui.Bg) < 0.5 {
+		contextAlpha = 0.055
+	}
+	for _, row := range contextRows {
+		row = row.Intersect(img.Rect)
+		for yy := row.Min.Y; yy < row.Max.Y; yy++ {
+			for xx := row.Min.X; xx < row.Max.X; xx++ {
+				img.SetNRGBA(xx, yy, mix(img.NRGBAAt(xx, yy), ui.HighlightBorder, contextAlpha))
+			}
+		}
+	}
+	for _, run := range mergeRuns(washRuns) {
+		fillRoundedRect(img, image.Rect(run.x1, run.y1, run.x2, run.y2), markCornerR, ui.HighlightBg)
+	}
+
 	// Pass 3: visual lines
-	var hlRuns, washRuns []markRun
 	y := l.codeAreaY + l.padY
 
 	for _, vl := range vlines {
@@ -690,61 +792,32 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 		}
 		if vl.isGap {
 			fillRect(img, image.Rect(0, y, l.totalWidth, y+gapRowHeight), ui.GapBg)
-			// Hairlines frame the band as a region; without them it reads as
-			// an oddly empty code line.
-			fillRect(img, image.Rect(0, y, l.totalWidth, y+1), ui.GutterSep)
-			fillRect(img, image.Rect(0, y+gapRowHeight-1, l.totalWidth, y+gapRowHeight), ui.GutterSep)
-			// Centred in the code area: the count belongs to the view, not to
-			// a column of text — so it takes the UI face, whose line box fits
-			// the band; the code face's is taller than the band and its
-			// descenders crossed the bottom hairline. LineNumFg, not GapFg,
-			// and lifted to a readable contrast where the theme's grey is too
-			// dim: the count is the tool's claim about the view, not editor
-			// chrome to imitate.
+			seam := mix(ui.GapBg, ui.GutterSep, 0.85)
+			drawDashedHLine(img, y, 0, l.totalWidth, seam)
+			drawDashedHLine(img, y+gapRowHeight-1, 0, l.totalWidth, seam)
+			// The fold count is a small editor control, not another line of
+			// code: a centred pill in proportional sans keeps it crisp inside
+			// the narrow band.
 			label := gapLabel(vl.skipped)
-			lx := l.codeX + max(0, (l.totalWidth-l.codeX-textWidth(l.uiFace, label))/2)
-			drawString(img, l.uiFace, label, lx, l.baselineUI(y, gapRowHeight),
-				readable(ui.LineNumFg, ui.TabText, ui.GapBg))
+			face := sansFace{f: l.sansFoot, medium: false}
+			pillBg := mix(ui.GapBg, ui.Bg, 0.55)
+			labelW := textWidth(face, label)
+			pillH := gapRowHeight - 6
+			pillW := labelW + 24
+			px := l.codeX + max(0, (l.totalWidth-l.codeX-pillW)/2)
+			pill := image.Rect(px, y+3, px+pillW, y+3+pillH)
+			fillRoundedRect(img, pill, gapRowHeight/2-3, pillBg)
+			drawRoundedOutline(img, pill, gapRowHeight/2-3, mix(ui.GapBg, ui.GutterSep, 0.75), 1)
+			drawString(img, face, label, px+12, baselineSans(l.sansFoot, y+3, pillH),
+				readable(ui.LineNumFg, ui.TabText, pillBg))
 			y += gapRowHeight
 			continue
 		}
 
 		rowY := y
-		rowBottom := y + l.lineHeight
 		if blank {
 			y += l.lineHeight
 			continue
-		}
-
-		// A whole-line band plus a column box draws a border around the line and
-		// another inside it, which reads as a rendering fault. When a line names
-		// columns, the band keeps its wash for context and the precise marks own
-		// every border on that line.
-		precise := namesColumns(cfg.HighlightLines[vl.lineNum])
-		boxes := l.markBoxes(cfg.HighlightLines, vl.lineNum, vl, wrapCols)
-		if marks && len(boxes) > 0 {
-			// The marked line is found before it is read: a bar in the
-			// mark's colour at the pane's edge and a tint under its number.
-			// Only the margin changes; the text's own surface stays as it is.
-			fillRect(img, image.Rect(0, rowY, markBarW, rowBottom), ui.HighlightBorder)
-			if l.gutterW > markBarW {
-				for yy := rowY; yy < rowBottom; yy++ {
-					for xx := markBarW; xx < l.gutterW; xx++ {
-						img.SetNRGBA(xx, yy, mix(img.NRGBAAt(xx, yy), ui.HighlightBorder, markGutterTint))
-					}
-				}
-			}
-		}
-		for _, box := range boxes {
-			if !marks {
-				break
-			}
-			fillRect(img, image.Rect(box.x1, rowY, box.x2, rowBottom), ui.HighlightBg)
-			washRuns = append(washRuns, markRun{box.x1, box.x2, rowY, rowBottom})
-			if box.wholeLine && precise {
-				continue
-			}
-			hlRuns = append(hlRuns, markRun{box.x1, box.x2, rowY, rowBottom})
 		}
 
 		// Line number on the first visual row only; continuation rows get a
@@ -824,10 +897,10 @@ func Render(cfg *Config) (*image.NRGBA, error) {
 	// Redaction goes last: a masked span must cover whatever it overlaps,
 	// including a mark border. Black on every theme — a redaction bar reads
 	// the same whether the report page is dark or white.
-	for _, run := range mergeRuns(redactRuns) {
+	for _, run := range mergeRuns(mergeHorizontalRuns(redactRuns)) {
 		box := image.Rect(run.x1, run.y1, run.x2, run.y2)
 		if !blank {
-			fillRect(img, box, color.NRGBA{0, 0, 0, 0xff})
+			drawRedactionBox(img, box, ui)
 		}
 		if geo != nil {
 			geo.Redactions = append(geo.Redactions, box)
@@ -888,7 +961,7 @@ func newSnapCanvas(cfg *Config, l *layout, m *metrics) *snapCanvas {
 	c.caption, sw, capH = captionStrip.layout(m, cfg.Caption, sw)
 	c.footTop = sh + footnoteGap
 	c.capTop = sh + footH + captionGap
-	c.capH = capH - captionGap
+	c.capH = capH - captionGap - captionBottomGap
 
 	c.out = image.NewNRGBA(image.Rect(0, 0, sw, sh+footH+capH))
 	// Everything but the window is canvas; the panel paints its own background.
@@ -906,7 +979,7 @@ func newSnapCanvas(cfg *Config, l *layout, m *metrics) *snapCanvas {
 func (c *snapCanvas) finish(cfg *Config, ui UIColors, m *metrics) *image.NRGBA {
 	if cfg.WindowChrome {
 		drawWindowBar(view(c.out, image.Rect(c.win.Min.X, c.win.Min.Y, c.win.Max.X, c.win.Min.Y+windowBarH)),
-			cfg.Title, ui, m)
+			cfg.Title, ui, m, cfg.Terminal)
 	}
 	// The corners are masked back to whatever lies under the window there. With
 	// a shadow that is the shadow, not the flat canvas: masking to ChromeBg cut
@@ -918,7 +991,7 @@ func (c *snapCanvas) finish(cfg *Config, ui UIColors, m *metrics) *image.NRGBA {
 			return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(c.win, x, y)*shadowK(ui))
 		}
 	}
-	roundCorners(c.out, c.win, chromeRadius, bg, ui.TabBorder)
+	roundCorners(c.out, c.win, chromeRadius, bg, ui)
 	drawFootnote(c.out, c.footTop, c.footnote, ui, m)
 	drawCaption(c.out, c.capTop, c.capH, c.caption, ui, m)
 	return c.out
@@ -938,6 +1011,31 @@ func view(img *image.NRGBA, r image.Rectangle) *image.NRGBA {
 // markRun is one marked rectangle. Column marks make the horizontal extent
 // vary between rows, so it travels with the run.
 type markRun struct{ x1, x2, y1, y2 int }
+
+// mergeHorizontalRuns joins redaction runs that overlap or touch on one row,
+// so adjacent masks draw as one continuous pill instead of two rounded ends.
+func mergeHorizontalRuns(rows []markRun) []markRun {
+	if len(rows) < 2 {
+		return rows
+	}
+	in := append([]markRun(nil), rows...)
+	sort.SliceStable(in, func(i, j int) bool {
+		if in[i].y1 != in[j].y1 {
+			return in[i].y1 < in[j].y1
+		}
+		return in[i].x1 < in[j].x1
+	})
+	out := []markRun{in[0]}
+	for _, r := range in[1:] {
+		cur := &out[len(out)-1]
+		if r.y1 == cur.y1 && r.y2 == cur.y2 && r.x1 <= cur.x2+2 {
+			cur.x2 = max(cur.x2, r.x2)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
 
 // mergeRuns collapses vertically adjacent rows into single boxes, so that
 // non-contiguous highlights get one box each instead of one box swallowing
@@ -1071,16 +1169,51 @@ func drawTabBar(img *image.NRGBA, l *layout, title string, ui UIColors) {
 	fillRect(img, image.Rect(0, 0, tabW, tabBarHeight), ui.ActiveTab)
 	fillRect(img, image.Rect(0, 0, tabW, 2), ui.TabAccent)
 	fillRect(img, image.Rect(tabW, 0, tabW+1, tabBarHeight), ui.TabBorder)
+	if tabW+1 < l.totalWidth {
+		inactiveShadow := mix(ui.TabBarBg, rgb(0, 0, 0), 0.08)
+		fillRect(img, image.Rect(tabW+1, tabBarHeight-3, l.totalWidth, tabBarHeight-1), inactiveShadow)
+	}
 	fillRect(img, image.Rect(0, tabBarHeight-1, l.totalWidth, tabBarHeight), ui.TabBorder)
 
 	ic := iconFor(title)
 	drawString(img, l.iconFace, string(ic.glyph), tabPad,
 		l.baselineIcon(0, tabBarHeight), ic.color)
-	drawString(img, l.face, title, tabPad+l.iconW+tabIconGap,
-		l.baselineIn(0, tabBarHeight), ui.TabText)
+	textX := tabPad + l.iconW + tabIconGap
+	baseline := l.baselineIn(0, tabBarHeight)
+	dir, base := splitPathTitle(title)
+	if dir != "" {
+		muted := readable(mix(ui.TabText, ui.LineNumFg, 0.65), ui.TabText, ui.ActiveTab)
+		drawString(img, l.face, dir, textX, baseline, muted)
+		textX += textWidth(l.face, dir)
+	}
+	drawString(img, l.face, base, textX, baseline, ui.TabText)
 	// The close button rides the tab's trailing edge, like every editor tab.
 	drawString(img, l.iconFace, string(gClose),
 		tabW-tabPad-closeW, l.baselineIcon(0, tabBarHeight), ui.LineNumFg)
+}
+
+// splitPathTitle separates the directory prefix from the basename, keeping
+// the separator with the prefix so measuring the pair is identical to the
+// original title in a monospace face.
+func splitPathTitle(title string) (dir, base string) {
+	i := max(strings.LastIndex(title, "/"), strings.LastIndex(title, `\`))
+	if i < 0 {
+		return "", title
+	}
+	return title[:i+1], title[i+1:]
+}
+
+// drawDashedHLine draws a 4-on/3-off hairline, the seam language editors use
+// for folded-away regions rather than a hard table border.
+func drawDashedHLine(img *image.NRGBA, y, x1, x2 int, c color.NRGBA) {
+	if y < img.Rect.Min.Y || y >= img.Rect.Max.Y {
+		return
+	}
+	for x := max(x1, img.Rect.Min.X); x < min(x2, img.Rect.Max.X); x++ {
+		if (x-x1)%7 < 4 {
+			img.SetNRGBA(x, y, c)
+		}
+	}
 }
 
 // ellipsizeLeft shortens s from the left to fit maxWidth. The tail is kept
@@ -1101,9 +1234,111 @@ func ellipsizeLeft(face font.Face, s string, maxWidth int) string {
 	return ellipsis
 }
 
+// leadingSpaces counts the spaces at the start of one visual row.
+func leadingSpaces(vl visualLine) int {
+	n := 0
+	for _, tok := range vl.tokens {
+		for _, r := range tok.Text {
+			if r != ' ' {
+				return n
+			}
+			n++
+		}
+	}
+	return n
+}
+
+// detectIndentStep picks the file's indentation step. Two-space files are
+// common enough that the minimum nonzero indent is the reliable signal; the
+// four-space default covers everything else without guessing.
+func detectIndentStep(vlines []visualLine) int {
+	minLead := 0
+	for _, vl := range vlines {
+		if vl.isGap || vl.isContinuation {
+			continue
+		}
+		if lead := leadingSpaces(vl); lead > 0 && (minLead == 0 || lead < minLead) {
+			minLead = lead
+		}
+	}
+	if minLead == 2 {
+		return 2
+	}
+	return 4
+}
+
+func visualText(vl visualLine) string {
+	var b strings.Builder
+	for _, tok := range vl.tokens {
+		b.WriteString(tok.Text)
+	}
+	return b.String()
+}
+
+// looksUnifiedDiff recognizes a patch by its hunk headers even when the file
+// name was lost or generalized.
+func looksUnifiedDiff(vlines []visualLine) bool {
+	for _, vl := range vlines {
+		if !vl.isGap && strings.HasPrefix(visualText(vl), "@@ ") {
+			return true
+		}
+	}
+	return false
+}
+
+// drawCodeAffordances paints editor-only row cues beneath marks and text.
+func drawCodeAffordances(img *image.NRGBA, l *layout, vlines []visualLine, ui UIColors, title string) {
+	step := detectIndentStep(vlines)
+	guide := mix(ui.Bg, ui.GutterSep, 0.35)
+	diff := strings.HasSuffix(strings.ToLower(title), ".diff") || strings.HasSuffix(strings.ToLower(title), ".patch") || looksUnifiedDiff(vlines)
+	dark := luminance(ui.Bg) < 0.5
+	added := rgb(0xe6, 0xff, 0xec)
+	removed := rgb(0xff, 0xeb, 0xe9)
+	if dark {
+		added = mix(ui.Bg, rgb(0x2e, 0xa0, 0x43), 0.14)
+		removed = mix(ui.Bg, rgb(0xf8, 0x51, 0x49), 0.14)
+	}
+	hunk := mix(ui.Bg, ui.TabAccent, 0.10)
+	y := l.codeAreaY + l.padY
+	for _, vl := range vlines {
+		h := l.lineHeight
+		if vl.isGap {
+			y += gapRowHeight
+			continue
+		}
+		if diff {
+			text := visualText(vl)
+			var wash color.NRGBA
+			switch {
+			case strings.HasPrefix(text, "+") && !strings.HasPrefix(text, "+++"):
+				wash = added
+			case strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "---"):
+				wash = removed
+			case strings.HasPrefix(text, "@@ "):
+				wash = hunk
+			}
+			if wash.A != 0 {
+				fillRect(img, image.Rect(l.contentX, y, l.highlightR, y+h), wash)
+			}
+		}
+		if !vl.isContinuation {
+			for col := step; col < leadingSpaces(vl); col += step {
+				x := l.codeX + col*l.charWidth
+				if x >= img.Rect.Min.X && x < img.Rect.Max.X {
+					for yy := max(y, img.Rect.Min.Y); yy < min(y+h, img.Rect.Max.Y); yy++ {
+						img.SetNRGBA(x, yy, guide)
+					}
+				}
+			}
+		}
+		y += h
+	}
+}
+
 // drawShadow lays the window's silhouette under it before the panel is pasted.
-// The silhouette is the window rect pushed down shadowOffsetY; a Chebyshev
-// distance ramp over shadowSpread pixels is what a blur reads as at this size.
+// The silhouette follows the window's rounded rectangle: a wide ambient lift
+// plus a tight contact shadow, both falling off on Euclidean distance so the
+// corners stay round instead of squaring off.
 //
 // Pixels inside win are skipped: the panel owns them, and roundCorners
 // repaints the corners from the background, so shading them was nine tenths
@@ -1111,11 +1346,12 @@ func ellipsizeLeft(face font.Face, s string, maxWidth int) string {
 // be laid after the panel is drawn in place.
 func drawShadow(img *image.NRGBA, win image.Rectangle, k float64) {
 	shifted := win.Add(image.Pt(0, shadowOffsetY))
+	reach := max(22, shadowSpread)
 	b := img.Bounds()
-	y0 := max(b.Min.Y, shifted.Min.Y-shadowSpread)
-	y1 := min(b.Max.Y, shifted.Max.Y+shadowSpread)
-	x0 := max(b.Min.X, shifted.Min.X-shadowSpread)
-	x1 := min(b.Max.X, shifted.Max.X+shadowSpread)
+	y0 := max(b.Min.Y, shifted.Min.Y-reach)
+	y1 := min(b.Max.Y, shifted.Max.Y+reach)
+	x0 := max(b.Min.X, shifted.Min.X-reach)
+	x1 := min(b.Max.X, shifted.Max.X+reach)
 	for y := y0; y < y1; y++ {
 		inWinRows := y >= win.Min.Y && y < win.Max.Y
 		for x := x0; x < x1; x++ {
@@ -1143,16 +1379,23 @@ func shadowK(ui UIColors) float64 {
 // outside its reach. roundCorners asks for it too, to rebuild the shadowed
 // background under the corners it masks.
 func shadowAlphaAt(win image.Rectangle, x, y int) float64 {
-	shifted := win.Add(image.Pt(0, shadowOffsetY))
-	d := max(max(shifted.Min.X-x, x-shifted.Max.X),
-		max(shifted.Min.Y-y, y-shifted.Max.Y))
-	return max(0, shadowAlpha*float64(shadowSpread-d)/float64(shadowSpread))
+	px, py := float64(x)+0.5, float64(y)+0.5
+	layer := func(offsetY, spread int, peak, power float64) float64 {
+		sh := win.Add(image.Pt(0, offsetY))
+		d := roundRectDist(px, py, float64(sh.Min.X), float64(sh.Min.Y), float64(sh.Max.X), float64(sh.Max.Y), float64(chromeRadius))
+		if d <= 0 || d >= float64(spread) {
+			return 0
+		}
+		fall := 1 - d/float64(spread)
+		return peak * math.Pow(fall, power)
+	}
+	return min(1, layer(shadowOffsetY, shadowSpread, 0.30, 3)+layer(shadowContactY, shadowContactSpread, 0.22, 2))
 }
 
 // drawWindowBar dresses the panel as a window: a title band above the tab bar
 // carrying the traffic-light dots and the file name centred. The dots use the
 // OS palette — they are the window's, not the app's. out is the band itself.
-func drawWindowBar(out *image.NRGBA, title string, ui UIColors, m *metrics) {
+func drawWindowBar(out *image.NRGBA, title string, ui UIColors, m *metrics, terminal bool) {
 	w := out.Bounds().Dx()
 	fillRect(out, image.Rect(0, 0, w, windowBarH), ui.TabBarBg)
 	fillRect(out, image.Rect(0, windowBarH-1, w, windowBarH), ui.TabBorder)
@@ -1164,22 +1407,43 @@ func drawWindowBar(out *image.NRGBA, title string, ui UIColors, m *metrics) {
 	}
 	cy := windowBarH / 2
 	for i, d := range dots {
-		drawCircle(out, windowDotInset+i*(windowDotR*2+windowDotGap)+windowDotR, cy, windowDotR, d)
+		cx := windowDotInset + i*(windowDotR*2+windowDotGap) + windowDotR
+		drawCircle(out, cx, cy, float64(windowDotR)+0.5, mix(d, rgb(0, 0, 0), 0.25))
+		drawCircle(out, cx, cy, windowDotR, d)
 	}
 
-	if maxW := w - 2*windowTitlePad; textWidth(m.uiFace, title) > maxW {
+	maxW := w - 2*windowTitlePad
+	titleW := textWidth(m.uiFace, title)
+	const iconGap = 8
+	icon := string('\uea85')
+	iconW := textWidth(m.iconFace, icon)
+	withIcon := terminal && titleW+iconGap+iconW <= maxW
+	if !withIcon && titleW > maxW {
 		title = ellipsizeLeft(m.uiFace, title, maxW)
+		titleW = textWidth(m.uiFace, title)
 	}
-	tx := max(0, (w-textWidth(m.uiFace, title))/2)
-	drawString(out, m.uiFace, title, tx, m.baselineUI(0, windowBarH), ui.LineNumFg)
+	ink := readable(ui.LineNumFg, ui.TabText, ui.TabBarBg)
+	if withIcon {
+		green := rgb(0x1a, 0x7f, 0x37)
+		if luminance(ui.TabBarBg) < 0.5 {
+			green = rgb(0x3f, 0xb9, 0x50)
+		}
+		tx := max(0, (w-titleW-iconGap-iconW)/2)
+		drawString(out, m.iconFace, icon, tx, m.baselineIcon(0, windowBarH), green)
+		drawString(out, m.uiFace, title, tx+iconW+iconGap, m.baselineUI(0, windowBarH), ink)
+		return
+	}
+	tx := max(0, (w-titleW)/2)
+	drawString(out, m.uiFace, title, tx, m.baselineUI(0, windowBarH), ink)
 }
 
 // drawCircle fills a disc with an anti-aliased edge.
-func drawCircle(img *image.NRGBA, cx, cy, r int, c color.NRGBA) {
-	for y := cy - r; y <= cy+r; y++ {
-		for x := cx - r; x <= cx+r; x++ {
+func drawCircle(img *image.NRGBA, cx, cy int, r float64, c color.NRGBA) {
+	ri := int(math.Ceil(r))
+	for y := cy - ri; y <= cy+ri; y++ {
+		for x := cx - ri; x <= cx+ri; x++ {
 			d := math.Hypot(float64(x)+0.5-float64(cx), float64(y)+0.5-float64(cy))
-			if w := clamp01(float64(r) - d + 0.5); w > 0 {
+			if w := clamp01(r - d + 0.5); w > 0 {
 				img.SetNRGBA(x, y, mix(img.NRGBAAt(x, y), c, w))
 			}
 		}
@@ -1189,7 +1453,8 @@ func drawCircle(img *image.NRGBA, cx, cy, r int, c color.NRGBA) {
 // roundCorners masks the corners of r back to the background and strokes a
 // rounded border. bg gives the background at a pixel, since a shadow makes it
 // vary across the corner.
-func roundCorners(img *image.NRGBA, r image.Rectangle, radius int, bg func(x, y int) color.NRGBA, border color.NRGBA) {
+func roundCorners(img *image.NRGBA, r image.Rectangle, radius int, bg func(x, y int) color.NRGBA, ui UIColors) {
+	border := ui.TabBorder
 	fillRect(img, image.Rect(r.Min.X+radius, r.Min.Y, r.Max.X-radius, r.Min.Y+chromeBorderW), border)
 	fillRect(img, image.Rect(r.Min.X+radius, r.Max.Y-chromeBorderW, r.Max.X-radius, r.Max.Y), border)
 	fillRect(img, image.Rect(r.Min.X, r.Min.Y+radius, r.Min.X+chromeBorderW, r.Max.Y-radius), border)
@@ -1217,6 +1482,12 @@ func roundCorners(img *image.NRGBA, r image.Rectangle, radius int, bg func(x, y 
 				px := mix(bg(x, y), img.NRGBAAt(x, y), outer)
 				img.SetNRGBA(x, y, mix(px, border, ring))
 			}
+		}
+	}
+	if luminance(ui.Bg) < 0.25 {
+		y := r.Min.Y + chromeBorderW
+		for x := r.Min.X + radius; x < r.Max.X-radius; x++ {
+			img.SetNRGBA(x, y, mix(img.NRGBAAt(x, y), rgb(255, 255, 255), 0.06))
 		}
 	}
 }
@@ -1357,6 +1628,77 @@ func drawRectOutline(img *image.NRGBA, r image.Rectangle, c color.NRGBA, thickne
 	fillRect(img, image.Rect(r.Max.X-thickness, r.Min.Y, r.Max.X, r.Max.Y), c)
 }
 
+// fillRoundedRect fills r with c, rounding its corners to radius. The broad
+// interior is painted as rectangles; only the four corner boxes need the arc's
+// coverage math, the same boundary math drawRoundedOutline strokes.
+func fillRoundedRect(img *image.NRGBA, r image.Rectangle, radius int, c color.NRGBA) {
+	radius = min(radius, min(r.Dx(), r.Dy())/2)
+	if radius <= 0 {
+		fillRect(img, r, c)
+		return
+	}
+	fillRect(img, image.Rect(r.Min.X+radius, r.Min.Y, r.Max.X-radius, r.Max.Y), c)
+	fillRect(img, image.Rect(r.Min.X, r.Min.Y+radius, r.Min.X+radius, r.Max.Y-radius), c)
+	fillRect(img, image.Rect(r.Max.X-radius, r.Min.Y+radius, r.Max.X, r.Max.Y-radius), c)
+
+	type corner struct {
+		cx, cy float64
+		x0, y0 int
+	}
+	left, right := float64(r.Min.X+radius)-0.5, float64(r.Max.X-radius)-0.5
+	top, bottom := float64(r.Min.Y+radius)-0.5, float64(r.Max.Y-radius)-0.5
+	for _, k := range []corner{
+		{left, top, r.Min.X, r.Min.Y},
+		{right, top, r.Max.X - radius, r.Min.Y},
+		{left, bottom, r.Min.X, r.Max.Y - radius},
+		{right, bottom, r.Max.X - radius, r.Max.Y - radius},
+	} {
+		for y := k.y0; y < k.y0+radius; y++ {
+			for x := k.x0; x < k.x0+radius; x++ {
+				dist := math.Hypot(float64(x)-k.cx, float64(y)-k.cy)
+				if cov := clamp01(float64(radius) - dist + 0.5); cov > 0 {
+					img.SetNRGBA(x, y, mix(img.NRGBAAt(x, y), c, cov))
+				}
+			}
+		}
+	}
+}
+
+// drawRedactionBox masks box with a rounded black pill. The sparse diagonal
+// hatch keeps neighbouring boxes visually separate without making the hidden
+// text recoverable; box itself remains the geometry callers report.
+func drawRedactionBox(img *image.NRGBA, box image.Rectangle, ui UIColors) {
+	r := box
+	if r.Dy() >= 10 {
+		r.Min.Y++
+		r.Max.Y--
+	}
+	if r.Empty() {
+		return
+	}
+	fillRoundedRect(img, r, 3, rgb(0, 0, 0))
+
+	inner := image.Rect(r.Min.X+1, r.Min.Y+1, r.Max.X-1, r.Max.Y-1)
+	hatch := rgb(0x1e, 0x22, 0x2a)
+	for y := inner.Min.Y; y < inner.Max.Y; y++ {
+		for x := inner.Min.X; x < inner.Max.X; x++ {
+			if (x+y)%8 != 0 {
+				continue
+			}
+			d := roundRectDist(float64(x)+0.5, float64(y)+0.5,
+				float64(inner.Min.X), float64(inner.Min.Y), float64(inner.Max.X), float64(inner.Max.Y), 2)
+			if d <= 0 {
+				img.SetNRGBA(x, y, hatch)
+			}
+		}
+	}
+	rim := rgb(0x24, 0x29, 0x2f)
+	if luminance(ui.Bg) < 0.5 {
+		rim = rgb(0x3a, 0x40, 0x4e)
+	}
+	drawRoundedOutline(img, r, 3, rim, 1)
+}
+
 // drawRoundedOutline strokes r with corners softened to radius, anti-aliased
 // like the window chrome. Mark boxes use it so the evidence signal shares the
 // window's own corner language instead of a square overlay.
@@ -1397,12 +1739,12 @@ func drawRoundedOutline(img *image.NRGBA, r image.Rectangle, radius int, c color
 }
 
 const (
-	captionGap     = 15           // separates the annotation from the screenshot
-	captionPadX    = chromeMargin // lines the annotation up with the window edge
-	captionPadY    = 11
-	captionBarW    = 4
-	captionMinPad  = 28 // space kept to the right of the text
-	captionLineMul = 1.45
+	captionGap       = 15 // separates the annotation from the screenshot
+	captionBottomGap = 14 // canvas below the card, so its rounded border floats
+	captionPadY      = 11
+	captionBarW      = 4
+	captionMinPad    = 28 // space kept to the right of the text
+	captionLineMul   = 1.45
 
 	// The footnote is the tool's own voice about the crop: smaller, dimmer and
 	// tighter than the analyst's caption, so the two are never mistaken.
@@ -1524,11 +1866,14 @@ var (
 	captionStrip  = stripSpec{captionGap, captionPadY, captionLineMul, false}
 )
 
-// stripTextX is where strip text starts: aligned with the caption's text
-// rather than with the window edge. The two strips stack, and a note starting
-// where the caption's bar is would read as a stray label rather than a second
-// line.
-const stripTextX = captionPadX + captionBarW + captionPadX
+const (
+	// stripTextX is the footnote's left edge: close to the window's, but clear
+	// of the rounded corner. The caption's wider indent leaves room for its
+	// accent pill inside the card.
+	stripTextX   = chromeMargin + 4
+	captionTextX = chromeMargin + 28
+	captionPadR  = 20
+)
 
 // layout wraps text for a canvas sw wide. It returns the lines, the canvas
 // width they need and the height the strip adds, gap included; no lines and
@@ -1537,20 +1882,61 @@ func (s stripSpec) layout(m *metrics, text string, sw int) ([]string, int, int) 
 	if text == "" {
 		return nil, sw, 0
 	}
+	face, x, padR := s.face(m), s.textX(), s.padR()
 	wrap := wrapWords
 	if s.notes {
 		wrap = wrapNotes
 	}
-	lines := wrap(m.face, text, sw-stripTextX-captionMinPad)
+	lines := wrap(face, text, sw-x-padR)
 	if len(lines) == 0 {
 		return nil, sw, 0 // whitespace only: no strip, no empty band
 	}
 	if len(lines) == 1 {
-		if w := stripTextX + textWidth(m.face, lines[0]) + captionMinPad; w > sw {
+		if w := x + textWidth(face, lines[0]) + padR; w > sw {
 			sw = w
 		}
 	}
-	return lines, sw, s.gap + s.padY*2 + len(lines)*m.lineHeightFor(s.lineMul)
+	bottom := 0
+	if !s.notes {
+		bottom = captionBottomGap
+	}
+	return lines, sw, s.gap + s.padY*2 + len(lines)*s.lineHeight(m) + bottom
+}
+
+// face is the proportional sans the strip is set in: regular for the tool's
+// footnote, medium for the analyst's caption.
+func (s stripSpec) face(m *metrics) font.Face {
+	if s.notes {
+		return sansFace{f: m.sansFoot, medium: false}
+	}
+	return sansFace{f: m.sansCap, medium: true}
+}
+
+func (s stripSpec) textX() int {
+	if s.notes {
+		return stripTextX
+	}
+	return captionTextX
+}
+
+func (s stripSpec) padR() int {
+	if s.notes {
+		return captionMinPad
+	}
+	return captionPadR + chromeMargin // the card's right edge is chromeMargin inside the canvas
+}
+
+func (s stripSpec) lineHeight(m *metrics) int {
+	f := m.sansCap
+	if s.notes {
+		f = m.sansFoot
+	}
+	return int(float64(f.ascent+f.descent) * s.lineMul)
+}
+
+// baselineSans centers one line of f in a band of height h starting at y.
+func baselineSans(f *uiFont, y, h int) int {
+	return y + (h-(f.ascent+f.descent))/2 + f.ascent
 }
 
 // extendCanvas grows shot to w×(shot height+addH), with the new area painted
@@ -1589,11 +1975,12 @@ func withFootnote(shot *image.NRGBA, text string, ui UIColors, m *metrics) *imag
 // canvas: muted tells it apart from the caption, but provenance and a
 // redaction count that cannot be read are not declared at all.
 func drawFootnote(out *image.NRGBA, top int, lines []string, ui UIColors, m *metrics) {
-	lineH := m.lineHeightFor(footnoteLineMul)
+	lineH := footnoteStrip.lineHeight(m)
 	ink := readable(ui.LineNumFg, ui.TabText, ui.ChromeBg)
+	face := sansFace{f: m.sansFoot, medium: false}
 	for i, line := range lines {
 		y := top + footnotePadY + i*lineH
-		drawString(out, m.face, line, stripTextX, m.baselineIn(y, lineH), ink)
+		drawString(out, face, line, stripTextX, baselineSans(m.sansFoot, y, lineH), ink)
 	}
 }
 
@@ -1710,22 +2097,38 @@ func withCaption(shot *image.NRGBA, text string, ui UIColors, m *metrics) *image
 	// ChromeBg, never the app's own palette: this line is the analyst talking,
 	// and evidence must not imply the tool under test printed it.
 	out := extendCanvas(shot, sw, h, ui.ChromeBg)
-	drawCaption(out, shot.Bounds().Dy()+captionGap, h-captionGap, lines, ui, m)
+	drawCaption(out, shot.Bounds().Dy()+captionGap, h-captionGap-captionBottomGap, lines, ui, m)
 	return out
 }
 
-// drawCaption writes the caption and its accent bar into a strip of height
-// stripH starting at top.
+// drawCaption writes the caption as an elevated card aligned with the window,
+// with a small accent pill at its left edge.
 func drawCaption(out *image.NRGBA, top, stripH int, lines []string, ui UIColors, m *metrics) {
-	if len(lines) == 0 {
+	if len(lines) == 0 || stripH <= 0 {
 		return
 	}
-	fillRect(out, image.Rect(captionPadX, top+captionPadY, captionPadX+captionBarW, top+stripH-captionPadY),
-		ui.HighlightBorder)
-	lineH := m.lineHeightFor(captionLineMul)
+	sw := out.Bounds().Dx()
+	card := image.Rect(chromeMargin, top, sw-chromeMargin, top+stripH)
+	if card.Empty() {
+		return
+	}
+	cardBg := color.NRGBA{0xff, 0xff, 0xff, 0xff}
+	if luminance(ui.Bg) < 0.5 {
+		cardBg = mix(ui.ChromeBg, ui.TabBarBg, 0.78)
+	}
+	fillRoundedRect(out, card, 8, cardBg)
+	drawRoundedOutline(out, card, 8, mix(ui.ChromeBg, ui.TabBorder, 0.85), 1)
+	accent := image.Rect(chromeMargin+12, top+10, chromeMargin+12+captionBarW, top+stripH-10)
+	if !accent.Empty() {
+		fillRoundedRect(out, accent, 2, ui.HighlightBorder)
+	}
+
+	lineH := captionStrip.lineHeight(m)
+	face := sansFace{f: m.sansCap, medium: true}
+	ink := readable(ui.TabText, ui.TabText, cardBg)
 	for i, line := range lines {
 		y := top + captionPadY + i*lineH
-		drawString(out, m.face, line, stripTextX, m.baselineIn(y, lineH), ui.TabText)
+		drawString(out, face, line, captionTextX, baselineSans(m.sansCap, y, lineH), ink)
 	}
 }
 

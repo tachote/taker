@@ -79,6 +79,6 @@ func FrameBrowser(shot *image.NRGBA, url string, theme *Theme) (*image.NRGBA, er
 	drawShadow(out, win, shadowK(ui))
 	roundCorners(out, win, chromeRadius, func(x, y int) color.NRGBA {
 		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y)*shadowK(ui))
-	}, ui.TabBorder)
+	}, ui)
 	return out, nil
 }

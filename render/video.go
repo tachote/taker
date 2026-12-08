@@ -84,6 +84,12 @@ func (v *videoSink) frame(img *image.NRGBA, ms float64, _ bool) {
 	v.flush(v.clock)
 	// Copy img into the padded frame; the padding repeats the last column
 	// and row, so it reads as the canvas edge.
+	if v.W == v.srcW && v.H == v.srcH && img.Stride == v.W*4 {
+		copy(v.cur, img.Pix)
+		v.have = true
+		v.clock += ms
+		return
+	}
 	for y := 0; y < v.H; y++ {
 		sy := min(y, v.srcH-1)
 		row := v.cur[y*v.W*4 : (y+1)*v.W*4]
@@ -158,11 +164,10 @@ func RenderStoryVideo(cfg *StoryConfig, start VideoStart) (*StoryVideo, error) {
 	if fps <= 0 {
 		fps = 30
 	}
-	s, err := newStory(cfg)
+	s, err := newStoryVideo(cfg, fps)
 	if err != nil {
 		return nil, err
 	}
-	s.tick, s.progMS, s.fps = 1000/fps, 1000/fps, fps
 	w, err := start(s.lay.Width+s.lay.Width%2, s.lay.Height+s.lay.Height%2, fps)
 	if err != nil {
 		return nil, err

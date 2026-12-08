@@ -1,6 +1,7 @@
 package render
 
 import (
+	"image"
 	"image/color"
 	"io"
 	"os"
@@ -209,8 +210,9 @@ func TestFootnoteKeepsLongSourceRefVisible(t *testing.T) {
 	if w != sw {
 		t.Errorf("the footnote widened the image to %d", w)
 	}
+	footFace := footnoteStrip.face(m)
 	for _, line := range lines {
-		if lw := stripTextX + textWidth(m.face, line) + captionMinPad; lw > sw {
+		if lw := stripTextX + textWidth(footFace, line) + captionMinPad; lw > sw {
 			t.Errorf("line %q is %dpx, past the %dpx image", line, lw, sw)
 		}
 	}
@@ -850,13 +852,11 @@ func TestShadowRunsUnderTheRoundedCorners(t *testing.T) {
 		if corner == th.UI.ChromeBg {
 			t.Errorf("%s: corner pixel is flat ChromeBg %v: the shadow stops at the corner", name, corner)
 		}
-		if lum(corner) > lum(beside)+0.02 {
-			t.Errorf("%s: corner %v is lighter than the shadow beside it %v", name, corner, beside)
+		if beside == th.UI.ChromeBg {
+			t.Errorf("%s: margin beside the corner is flat ChromeBg %v: no radial shadow", name, beside)
 		}
 	}
 }
-
-func lum(c color.NRGBA) float64 { return (float64(c.R) + float64(c.G) + float64(c.B)) / (3 * 255) }
 
 // Plain identifiers and whole terminal transcripts take the style's Text
 // colour; a style that does not set one falls back to a dark-theme grey in
@@ -912,10 +912,16 @@ func TestGapLabelStaysInsideItsBand(t *testing.T) {
 	m, _ := metricsFor()
 	ui := DefaultTheme.UI
 	top := chromeMargin + tabBarHeight + paddingY + m.lineHeightFor(lineHeightMul)
+	seam := mix(ui.GapBg, ui.GutterSep, 0.85)
 	for _, y := range []int{top, top + gapRowHeight - 1} {
 		for x := chromeMargin + chromeRadius; x < img.Bounds().Dx()-chromeMargin-chromeRadius; x++ {
-			if got := img.NRGBAAt(x, y); got != ui.GutterSep {
-				t.Fatalf("hairline at y=%d has %v at x=%d, want GutterSep %v: the label crosses it", y, got, x, ui.GutterSep)
+			panelX := x - chromeMargin
+			want := ui.GapBg
+			if panelX%7 < 4 {
+				want = seam
+			}
+			if got := img.NRGBAAt(x, y); got != want {
+				t.Fatalf("dashed seam at y=%d has %v at x=%d, want %v", y, got, x, want)
 			}
 		}
 	}
@@ -964,4 +970,273 @@ func TestFootnoteUsesReadableInk(t *testing.T) {
 		}
 	}
 	t.Errorf("no footnote pixel has the readable ink %v", want)
+}
+
+// The window shadow follows the rounded rectangle, not a square Chebyshev
+// box: at equal horizontal/vertical offsets the straight side must be darker
+// than the diagonal corner, and the diagonal must fall off outward.
+func TestShadowFallsOffRadiallyAtWindowCorners(t *testing.T) {
+	win := image.Rect(100, 100, 240, 220)
+	bottom := win.Max.Y + shadowOffsetY
+	side := shadowAlphaAt(win, win.Max.X+5, bottom-1)
+	diagonal := shadowAlphaAt(win, win.Max.X+5, bottom+5)
+	if side <= diagonal {
+		t.Fatalf("side alpha %.4f <= diagonal alpha %.4f: the shadow still has square corners", side, diagonal)
+	}
+	near := shadowAlphaAt(win, win.Max.X+2, bottom+2)
+	far := shadowAlphaAt(win, win.Max.X+12, bottom+12)
+	if near <= far {
+		t.Fatalf("diagonal alpha near %.4f <= far %.4f: no radial falloff", near, far)
+	}
+}
+
+// Adjacent rows of one column mark merge into one rounded wash: no strong
+// wash leaks into the square corner outside that rounded border, and no seam
+// splits the run back into one box per row.
+func TestMultiRowMarkWashStaysInsideRoundedCorners(t *testing.T) {
+	src := "aaaaaaaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbbbbbbb\ncccccccccccccccccccccccc\n"
+	lines, err := highlight.Tokenize(src, "text", "", DefaultTheme.Chroma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	geo := &Geometry{}
+	_, err = Render(&Config{
+		Lines: lines, Title: "t", Theme: DefaultTheme,
+		HighlightLines: highlight.Marks{1: {{Start: 4, End: 14}}, 2: {{Start: 4, End: 14}}},
+		Geometry:       geo, noWarn: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := metricsFor()
+	lineH := int(float64(m.ascent+m.descent) * lineHeightMul)
+	var box image.Rectangle
+	for _, mark := range geo.Marks {
+		if !mark.Line && mark.Rect.Dy() > lineH {
+			box = mark.Rect
+		}
+	}
+	if box.Empty() {
+		t.Fatalf("no merged multi-row column mark in %+v", geo.Marks)
+	}
+	img, err := Render(&Config{
+		Lines: lines, Title: "t", Theme: DefaultTheme,
+		HighlightLines: highlight.Marks{1: {{Start: 4, End: 14}}, 2: {{Start: 4, End: 14}}},
+		noWarn:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := DefaultTheme.UI
+	if got := img.NRGBAAt(box.Min.X, box.Min.Y); got == ui.HighlightBg {
+		t.Errorf("strong wash leaks into the square outer corner at %v", box.Min)
+	}
+	if got := img.NRGBAAt(box.Min.X-1, box.Min.Y+markCornerR); got == ui.HighlightBg {
+		t.Errorf("strong wash leaks left of the rounded border at %v", box.Min)
+	}
+}
+
+// A redaction is still overwhelmingly opaque black, but carries its subtle
+// diagonal hatch and rounded rim instead of being one flat rectangle.
+func TestRedactionBoxKeepsBlackMajorityAndHatching(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 40))
+	fillRect(img, img.Rect, rgb(0xff, 0xff, 0xff))
+	box := image.Rect(10, 8, 90, 25)
+	drawRedactionBox(img, box, DefaultTheme.UI)
+	black, hatched, total := 0, 0, 0
+	hatch := rgb(0x1e, 0x22, 0x2a)
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		for x := box.Min.X; x < box.Max.X; x++ {
+			c := img.NRGBAAt(x, y)
+			total++
+			switch c {
+			case rgb(0, 0, 0):
+				black++
+			case hatch:
+				hatched++
+			}
+		}
+	}
+	if black*2 <= total {
+		t.Errorf("pure black pixels %d/%d, want a majority", black, total)
+	}
+	if hatched == 0 {
+		t.Error("no diagonal hatch pixels inside the redaction")
+	}
+	if got := img.NRGBAAt(box.Min.X, box.Min.Y); got == rgb(0, 0, 0) {
+		t.Errorf("outer corner is square black: rounded redaction corners missing")
+	}
+}
+
+// The caption card never touches the PNG's last row: the bottom gap is real
+// canvas, so the rounded border floats instead of clipping into the edge.
+func TestCaptionBottomGapLeavesCanvasBelowCard(t *testing.T) {
+	lines, err := highlight.Tokenize("a = 1\n", "text", "", DefaultTheme.Chroma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := Render(&Config{Lines: lines, Title: "x.py", Caption: "SQL injection", Theme: DefaultTheme, noWarn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	for y := b.Max.Y - captionBottomGap; y < b.Max.Y; y++ {
+		for x := 0; x < b.Max.X; x++ {
+			if got := img.NRGBAAt(x, y); got != DefaultTheme.UI.ChromeBg {
+				t.Fatalf("bottom breathing room at %d,%d is %v, want ChromeBg %v", x, y, got, DefaultTheme.UI.ChromeBg)
+			}
+		}
+	}
+	if y := b.Max.Y - captionBottomGap - 1; img.NRGBAAt(b.Max.X/2, y) == DefaultTheme.UI.ChromeBg {
+		t.Errorf("no caption card border/body immediately above the %dpx bottom gap", captionBottomGap)
+	}
+}
+
+// A path in the active tab is set in two voices: the directory prefix muted,
+// the basename crisp, as in VS Code.
+func TestTabBarDimsPathPrefixButNotBasename(t *testing.T) {
+	lines, err := highlight.Tokenize("print(1)\n", "python", "login.py", DefaultTheme.Chroma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := Render(&Config{Lines: lines, Title: "src/auth/login.py", Theme: DefaultTheme, noWarn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := metricsFor()
+	ui := DefaultTheme.UI
+	muted := readable(mix(ui.TabText, ui.LineNumFg, 0.65), ui.TabText, ui.ActiveTab)
+	x0 := chromeMargin + tabPad + m.iconW + tabIconGap
+	dirW := len("src/auth/") * m.charWidth
+	y0, y1 := chromeMargin+6, chromeMargin+tabBarHeight-6
+	count := func(xa, xb int, c color.NRGBA) int {
+		n := 0
+		for y := y0; y < y1; y++ {
+			for x := xa; x < xb; x++ {
+				if img.NRGBAAt(x, y) == c {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := count(x0, x0+dirW, muted); n == 0 {
+		t.Errorf("no exact muted-prefix pixels in directory region")
+	}
+	if n := count(x0+dirW, x0+dirW+len("login.py")*m.charWidth, ui.TabText); n == 0 {
+		t.Errorf("no exact crisp-title pixels in basename region")
+	}
+}
+
+func rowForLine(t *testing.T, geo *Geometry, line int) RowGeom {
+	t.Helper()
+	for _, r := range geo.Rows {
+		if r.Line == line && !r.Gap && !r.Continuation {
+			return r
+		}
+	}
+	t.Fatalf("no row for line %d", line)
+	return RowGeom{}
+}
+
+// Two-space files get two-space indent stops, drawn only inside leading
+// whitespace; terminal evidence stays clean of editor guides.
+func TestIndentStepAndGuides(t *testing.T) {
+	if got := detectIndentStep([]visualLine{{tokens: []highlight.Token{{Text: "  two"}}}, {tokens: []highlight.Token{{Text: "    four"}}}}); got != 2 {
+		t.Fatalf("detectIndentStep(two-space file) = %d, want 2", got)
+	}
+	if got := detectIndentStep([]visualLine{{tokens: []highlight.Token{{Text: "    four"}}}}); got != 4 {
+		t.Fatalf("detectIndentStep(four-space file) = %d, want 4", got)
+	}
+	src := "root\n  child\n    grandchild\n"
+	lines, err := highlight.Tokenize(src, "text", "", DefaultTheme.Chroma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func(terminal bool) (*image.NRGBA, *Geometry) {
+		geo := &Geometry{}
+		img, err := Render(&Config{Lines: lines, Title: "x.txt", Theme: DefaultTheme, Geometry: geo, Terminal: terminal, noWarn: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img, geo
+	}
+	img, geo := render(false)
+	row := rowForLine(t, geo, 3)
+	guide := mix(DefaultTheme.UI.Bg, DefaultTheme.UI.GutterSep, 0.35)
+	x := row.TextX + 2*row.CellW
+	if got := img.NRGBAAt(x, row.Rect.Min.Y+2); got != guide {
+		t.Errorf("indent guide at %d,%d = %v, want %v", x, row.Rect.Min.Y+2, got, guide)
+	}
+	root := rowForLine(t, geo, 1)
+	if got := img.NRGBAAt(x, root.Rect.Min.Y+2); got == guide {
+		t.Errorf("indent guide appears on a non-indented row")
+	}
+	term, termGeo := render(true)
+	termRow := rowForLine(t, termGeo, 3)
+	tx := termRow.TextX + 2*termRow.CellW
+	if got := term.NRGBAAt(tx, termRow.Rect.Min.Y+2); got == guide {
+		t.Errorf("terminal render shows a code indentation guide")
+	}
+}
+
+// Diff evidence carries row-level added/removed/hunk washes underneath the
+// syntax and any explicit evidence marks.
+func TestDiffRowsRenderSubtleWashes(t *testing.T) {
+	src := "@@ -1 +1 @@\n+secret = true\n-old = false\n"
+	lines, err := highlight.Tokenize(src, "diff", "x.diff", DefaultTheme.Chroma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	geo := &Geometry{}
+	img, err := Render(&Config{Lines: lines, Title: "x.diff", Theme: DefaultTheme, Geometry: geo, noWarn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := DefaultTheme.UI
+	checks := []struct {
+		line int
+		want color.NRGBA
+	}{
+		{1, mix(ui.Bg, ui.TabAccent, 0.10)},
+		{2, mix(ui.Bg, rgb(0x2e, 0xa0, 0x43), 0.14)},
+		{3, mix(ui.Bg, rgb(0xf8, 0x51, 0x49), 0.14)},
+	}
+	for _, tc := range checks {
+		row := rowForLine(t, geo, tc.line)
+		x := row.TextX + 6*row.CellW
+		if got := img.NRGBAAt(x, row.Rect.Min.Y+2); got != tc.want {
+			t.Errorf("line %d wash at %d,%d = %v, want %v", tc.line, x, row.Rect.Min.Y+2, got, tc.want)
+		}
+	}
+}
+
+// Command rows carry a restrained terminal surface band and a green leading
+// accent, while non-command output rows keep the plain terminal background.
+func TestTerminalCommandRowsGetSurfaceTint(t *testing.T) {
+	lines, err := highlight.Tokenize("$ id\nuid=0(root)\n", "text", "session.txt", DefaultTheme.Chroma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	geo := &Geometry{}
+	img, err := Render(&Config{Lines: lines, Title: "session", Theme: DefaultTheme, Terminal: true,
+		CommandLines: map[int]bool{1: true}, Geometry: geo, noWarn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := DefaultTheme.UI
+	band := mix(ui.Bg, ui.TabBarBg, 0.55)
+	accent := mix(ui.Bg, rgb(0x3f, 0xb9, 0x50), 0.70)
+	row := rowForLine(t, geo, 1)
+	x := row.Rect.Max.X - 8
+	if got := img.NRGBAAt(x, row.Rect.Min.Y+2); got != band {
+		t.Errorf("command row band = %v, want %v", got, band)
+	}
+	if got := img.NRGBAAt(chromeMargin+1, row.Rect.Min.Y+2); got != accent {
+		t.Errorf("command row accent = %v, want %v", got, accent)
+	}
+	out := rowForLine(t, geo, 2)
+	if got := img.NRGBAAt(x, out.Rect.Min.Y+2); got == band {
+		t.Errorf("output row received the command band")
+	}
 }

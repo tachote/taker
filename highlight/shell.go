@@ -1,6 +1,7 @@
 package highlight
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/alecthomas/chroma/v2"
@@ -52,6 +53,7 @@ func ShellLine(cmd string, style *chroma.Style) (toks []Token, ok bool) {
 	cr, cg, cb := colour(chroma.NameFunction, chroma.NameBuiltin)
 	flr, flg, flb := colour(chroma.NameAttribute, chroma.NameTag, chroma.LiteralNumber)
 	rr, rg, rb := colour(chroma.Operator, chroma.Punctuation)
+	sr, sg, sb := colour(chroma.LiteralString, chroma.LiteralNumber)
 
 	cmdPos := true       // the next word names a command
 	assignValue := false // the next word is the value of VAR=, not a command
@@ -68,7 +70,12 @@ func ShellLine(cmd string, style *chroma.Style) (toks []Token, ok bool) {
 				assignValue = false
 			case cmdPos:
 				r, g, bl = cr, cg, cb
-				cmdPos = false
+				switch strings.TrimSpace(t.Value) {
+				case "sudo", "env", "time", "nohup", "command", "exec":
+					// Transparent wrappers pass command position through.
+				default:
+					cmdPos = false
+				}
 			case isRedirect(t.Value):
 				r, g, bl = rr, rg, rb
 			case strings.HasPrefix(t.Value, "-"):
@@ -97,12 +104,67 @@ func ShellLine(cmd string, style *chroma.Style) (toks []Token, ok bool) {
 				cmdPos = false
 			}
 		}
-		toks = append(toks, Token{Text: t.Value, R: r, G: g, B: bl})
+		toks = appendShellDecorations(toks, t.Value, r, g, bl, flr, flg, flb, rr, rg, rb, sr, sg, sb)
 	}
 	if b.String() != cmd {
 		return nil, false
 	}
 	return toks, true
+}
+
+// appendShellDecorations splits two roles the bash lexer leaves inside one
+// plain word: --flag=value and URLs. Every split joins back byte for byte.
+func appendShellDecorations(toks []Token, text string, r, g, b, fr, fg, fb, or, og, ob, sr, sg, sb uint8) []Token {
+	if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+		return append(toks, Token{Text: text, R: sr, G: sg, B: sb})
+	}
+	if strings.HasPrefix(text, "-") {
+		if eq := strings.IndexByte(text, '='); eq > 0 {
+			toks = append(toks,
+				Token{Text: text[:eq], R: fr, G: fg, B: fb},
+				Token{Text: "=", R: or, G: og, B: ob},
+				Token{Text: text[eq+1:], R: sr, G: sg, B: sb})
+			return toks
+		}
+	}
+	return append(toks, Token{Text: text, R: r, G: g, B: b})
+}
+
+var shellPromptRe = regexp.MustCompile(`^([^\s@]+)@([^\s:]+)(:)([^\s]*)([\$#])( )`)
+
+// SplitPrompt recognizes the shell prompts a transcript conventionally shows
+// and returns the coloured prompt tokens plus the command after them.
+func SplitPrompt(line string, style *chroma.Style, dark bool) ([]Token, string, bool) {
+	green, red, blue, muted, plain := [3]uint8{0x3f, 0xb9, 0x50}, [3]uint8{0xf8, 0x51, 0x49}, [3]uint8{0x58, 0xa6, 0xff}, [3]uint8{0x8b, 0x94, 0x9e}, [3]uint8{0xd4, 0xd4, 0xd4}
+	if !dark {
+		green, red, blue, muted, plain = [3]uint8{0x1a, 0x7f, 0x37}, [3]uint8{0xcf, 0x22, 0x2e}, [3]uint8{0x09, 0x69, 0xda}, [3]uint8{0x57, 0x60, 0x6a}, [3]uint8{0x24, 0x29, 0x2f}
+	}
+	if strings.HasPrefix(line, "$ ") {
+		return []Token{{Text: "$ ", R: green[0], G: green[1], B: green[2]}}, line[2:], true
+	}
+	m := shellPromptRe.FindStringSubmatch(line)
+	if m == nil {
+		return nil, "", false
+	}
+	uc := green
+	if m[1] == "root" {
+		uc = red
+	}
+	sc := green
+	if m[5] == "#" {
+		sc = red
+	}
+	toks := []Token{
+		{Text: m[1] + "@" + m[2], R: uc[0], G: uc[1], B: uc[2]},
+		{Text: ":", R: muted[0], G: muted[1], B: muted[2]},
+		{Text: m[4], R: blue[0], G: blue[1], B: blue[2]},
+		{Text: m[5] + " ", R: sc[0], G: sc[1], B: sc[2]},
+	}
+	if m[4] == "" {
+		toks[2].R, toks[2].G, toks[2].B = plain[0], plain[1], plain[2]
+	}
+	promptLen := len(m[1]) + 1 + len(m[2]) + 1 + len(m[4]) + 2
+	return toks, line[promptLen:], true
 }
 
 // opensCommand reports whether a shell operator is followed by a new command.

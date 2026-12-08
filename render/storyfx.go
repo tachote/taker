@@ -5,9 +5,11 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
@@ -36,14 +38,15 @@ const (
 // fxState is everything the beat effects add to a frame. It is comparable,
 // so a frame that would come out the same is not drawn twice.
 type fxState struct {
-	beat   int8 // the beat whose effects show; -1 none
-	spotK  int8 // dimming, 0..s.spotSteps
-	zoomK  int8 // 0..s.zoomSteps
-	pulseK int8 // -1 none, else 0..rippleSteps
-	hot    int8 // the climax's entrance: -1 none, else 0..rippleSteps
+	beat   int8  // the beat whose effects show; -1 none
+	spotK  int16 // dimming, 0..s.spotSteps
+	zoomK  int16 // 0..s.zoomSteps
+	pulseK int16 // -1 none, else 0..s.rippleSteps()
+	hot    int16 // the climax's entrance: -1 none, else 0..s.rippleSteps()
 	// The trace: the stop the pointer is at (-1 none), how far it has
 	// travelled there, its values' fade, and the whole trace's fade.
-	trBeat, trMove, trPill, trFade int8
+	trBeat                 int8
+	trMove, trPill, trFade int16
 }
 
 // region is what beat b points at, in step coordinates: its pinned mark,
@@ -83,6 +86,17 @@ func (st *storyStep) beatSpan(b int) (from, to float64) {
 	return from, to
 }
 
+// calmEnd is when beat b's effects and caret must be settled. On a split
+// send step the request's stage rests before the Send button is pressed:
+// the spinner and the second stage never reach into its key frame.
+func (st *storyStep) calmEnd(b int) float64 {
+	from, to := st.beatSpan(b)
+	if st.split && st.beatStage[b] == 0 && st.sendAt > from && st.sendAt < to {
+		return st.sendAt
+	}
+	return to
+}
+
 // fxSpan is when beat b's effects may play: its span, starting no sooner
 // than its marks are on screen (a command's output still to be typed). A
 // focus or a zoom never opens on the place a mark will be. Empty when the
@@ -104,8 +118,9 @@ func (s *story) settleMS(st *storyStep, b int) float64 {
 			return 0
 		}
 	}
-	from, to := st.beatSpan(b)
-	return math.Min(keySettleMS/s.speed, (to-from)/4)
+	from, _ := st.beatSpan(b)
+	calmTo := st.calmEnd(b)
+	return math.Min(keySettleMS/s.speed, (calmTo-from)/4)
 }
 
 // spotDim and spotDimLight are how far the focus dims the rest of the
@@ -142,7 +157,7 @@ func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 		return f
 	}
 	f.beat = int8(b)
-	end := to - s.settleMS(st, b)
+	end := st.calmEnd(b) - s.settleMS(st, b)
 	// In over ms, held, and out by end: the last beat of a stage leaves
 	// its stage settled for a moment, the frame its key frame is cut from.
 	// A run of trace stops goes in once and out once.
@@ -158,16 +173,16 @@ func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 	}
 	if peak := s.climaxPeak(st, b); s.isClimax(st, b) && t >= peak {
 		// The red stays to the outro.
-		f.hot = int8(math.Round(math.Min(1, (t-peak)/(rippleMS/s.speed)) * rippleSteps))
+		f.hot = int16(math.Round(math.Min(1, (t-peak)/(rippleMS/s.speed)) * float64(s.rippleSteps())))
 	}
-	f.spotK = int8(math.Round(easeInOut(ramp(spotMS)) * float64(s.spotSteps())))
+	f.spotK = int16(math.Round(easeInOut(ramp(spotMS)) * float64(s.spotSteps())))
 	if fx.Zoom {
 		k := ramp(zoomMS)
 		if st.stopOf(b) != nil {
 			rf, re := s.traceRun(st, b, func(x BeatFX) bool { return x.Zoom })
 			k = rampOver(rf, re, zoomMS)
 		}
-		f.zoomK = int8(math.Round(easeInOut(k) * float64(s.zoomSteps())))
+		f.zoomK = int16(math.Round(easeInOut(k) * float64(s.zoomSteps())))
 	}
 	if fx.Pin > 0 || st.noted[b] {
 		at := from
@@ -175,7 +190,7 @@ func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 			at = st.pulseAt[b]
 		}
 		if k := (t - at) / (rippleMS / s.speed); k >= 0 && k < 1 {
-			f.pulseK = int8(k * rippleSteps)
+			f.pulseK = int16(k * float64(s.rippleSteps()))
 		}
 	}
 	return f
@@ -185,7 +200,7 @@ func (s *story) beatFXAt(st *storyStep, b int, t float64) fxState {
 // coarser walk in a GIF, where each step of it is a whole new frame.
 func (s *story) zoomSteps() int {
 	if s.fps > 0 {
-		return int(math.Round(zoomMS / s.tick))
+		return max(1, int(math.Round(zoomMS/s.speed/s.tick)))
 	}
 	return 7
 }
@@ -195,7 +210,7 @@ func (s *story) zoomSteps() int {
 // the ease.
 func (s *story) spotSteps() int {
 	if s.fps > 0 {
-		return max(1, int(math.Round(spotMS/s.tick)))
+		return max(1, int(math.Round(spotMS/s.speed/s.tick)))
 	}
 	return 4
 }
@@ -400,6 +415,157 @@ func (v zoomView) rect(r image.Rectangle) image.Rectangle {
 		int(math.Round((float64(r.Max.X)-v.x)*v.z)), int(math.Round((float64(r.Max.Y)-v.y)*v.z)))
 }
 
+// parallelTransform scales src into dst in horizontal bands. SubImage keeps
+// the destination coordinates, so every band uses the same affine transform.
+func parallelTransform(dst, src *image.NRGBA, aff f64.Aff3) {
+	opaque := true
+	for y := src.Rect.Min.Y; y < src.Rect.Max.Y && opaque; y++ {
+		for x := src.Rect.Min.X; x < src.Rect.Max.X; x++ {
+			if src.Pix[src.PixOffset(x, y)+3] != 0xff {
+				opaque = false
+				break
+			}
+		}
+	}
+	one := func(dst *image.NRGBA) {
+		if opaque {
+			// Opaque NRGBA bytes are the same premultiplied bytes RGBA holds;
+			// the alias takes x/image's typed fast path instead of its
+			// interface-at-a-time fallback, with identical output.
+			dr := &image.RGBA{Pix: dst.Pix, Stride: dst.Stride, Rect: dst.Rect}
+			sr := &image.RGBA{Pix: src.Pix, Stride: src.Stride, Rect: src.Rect}
+			draw.CatmullRom.Transform(dr, aff, sr, sr.Rect, draw.Src, nil)
+			return
+		}
+		draw.CatmullRom.Transform(dst, aff, src, src.Rect, draw.Src, nil)
+	}
+	h := dst.Rect.Dy()
+	workers := min(runtime.GOMAXPROCS(0), max(1, h/64))
+	if workers <= 1 || dst.Rect.Dx()*h < 256*256 {
+		one(dst)
+		return
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		y0 := dst.Rect.Min.Y + h*w/workers
+		y1 := dst.Rect.Min.Y + h*(w+1)/workers
+		if y0 >= y1 {
+			continue
+		}
+		wg.Add(1)
+		go func(y0, y1 int) {
+			defer wg.Done()
+			band := dst.SubImage(image.Rect(dst.Rect.Min.X, y0, dst.Rect.Max.X, y1)).(*image.NRGBA)
+			one(band)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
+
+// dimSpotlight dims dst outside the rounded light [x0,y0)x[x1,y1). Rows and
+// segments known to be fully dimmed or fully lit skip the rounded-rectangle
+// distance calculation; the feather evaluates it only in its narrow rim.
+func dimSpotlight(dst *image.NRGBA, mask *image.Alpha, x0, y0, x1, y1 float64, veil color.NRGBA, dimK float64) {
+	dimK = clamp01(dimK)
+	if dimK <= 0 {
+		return
+	}
+	wFull := uint32(math.Round(dimK * 256))
+	if wFull == 0 {
+		return
+	}
+	invFull := 256 - wFull
+	vr, vg, vb := uint32(veil.R)*wFull, uint32(veil.G)*wFull, uint32(veil.B)*wFull
+	inX0 := int(math.Ceil(x0 + 10))
+	inX1 := int(math.Floor(x1 - 10))
+	inY0 := int(math.Ceil(y0 + 10))
+	inY1 := int(math.Floor(y1 - 10))
+	outX0 := int(math.Floor(x0 - 15))
+	outX1 := int(math.Ceil(x1 + 15))
+	outY0 := int(math.Floor(y0 - 15))
+	outY1 := int(math.Ceil(y1 + 15))
+	r := dst.Rect
+	blend := func(x, y int, w uint32) {
+		i := dst.PixOffset(x, y)
+		inv := 256 - w
+		dst.Pix[i] = uint8((uint32(dst.Pix[i])*inv + uint32(veil.R)*w + 128) >> 8)
+		dst.Pix[i+1] = uint8((uint32(dst.Pix[i+1])*inv + uint32(veil.G)*w + 128) >> 8)
+		dst.Pix[i+2] = uint8((uint32(dst.Pix[i+2])*inv + uint32(veil.B)*w + 128) >> 8)
+		dst.Pix[i+3] = uint8((uint32(dst.Pix[i+3])*inv + uint32(veil.A)*w + 128) >> 8)
+		if mask != nil {
+			mask.Pix[mask.PixOffset(x, y+flowBandH)] = 0xff
+		}
+	}
+	fullRow := func(y, xa, xb int) {
+		xa, xb = max(xa, r.Min.X), min(xb, r.Max.X)
+		if xa >= xb {
+			return
+		}
+		i := dst.PixOffset(xa, y)
+		mi := 0
+		if mask != nil {
+			mi = mask.PixOffset(xa, y+flowBandH)
+		}
+		for x := xa; x < xb; x++ {
+			dst.Pix[i] = uint8((uint32(dst.Pix[i])*invFull + vr + 128) >> 8)
+			dst.Pix[i+1] = uint8((uint32(dst.Pix[i+1])*invFull + vg + 128) >> 8)
+			dst.Pix[i+2] = uint8((uint32(dst.Pix[i+2])*invFull + vb + 128) >> 8)
+			dst.Pix[i+3] = uint8((uint32(dst.Pix[i+3])*invFull + uint32(veil.A)*wFull + 128) >> 8)
+			if mask != nil {
+				mask.Pix[mi] = 0xff
+				mi++
+			}
+			i += 4
+		}
+	}
+	rows := func(ya, yb int) {
+		for y := max(ya, r.Min.Y); y < min(yb, r.Max.Y); y++ {
+			if y < outY0 || y >= outY1 {
+				fullRow(y, r.Min.X, r.Max.X)
+				continue
+			}
+			fullRow(y, r.Min.X, outX0)
+			fullRow(y, outX1, r.Max.X)
+			xa, xb := max(r.Min.X, outX0), min(r.Max.X, outX1)
+			insideY := y >= inY0 && y < inY1
+			for x := xa; x < xb; x++ {
+				if insideY && x >= inX0 && x < inX1 {
+					continue
+				}
+				d := roundRectDist(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, 10)
+				u := clamp01(d / 14)
+				if a := u * u * (3 - 2*u); a > 0 {
+					if w := uint32(math.Round(a * dimK * 256)); w > 0 {
+						blend(x, y, w)
+					}
+				}
+			}
+		}
+	}
+	workers := 1
+	if r.Dx()*r.Dy() >= 256*256 {
+		workers = min(runtime.GOMAXPROCS(0), r.Dy())
+	}
+	if workers <= 1 {
+		rows(r.Min.Y, r.Max.Y)
+		return
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		a := r.Min.Y + r.Dy()*w/workers
+		b := r.Min.Y + r.Dy()*(w+1)/workers
+		if a >= b {
+			continue
+		}
+		wg.Add(1)
+		go func(a, b int) {
+			defer wg.Done()
+			rows(a, b)
+		}(a, b)
+	}
+	wg.Wait()
+}
+
 // applyFX draws the composed area into dst with the beat's effects.
 // The mark badges of the panels in badges go on top, at full strength:
 // the dimming never greys a letter a beat names.
@@ -415,15 +581,14 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 			copy(dst.Pix, c.pix)
 		} else {
 			aff := f64.Aff3{v.z, 0, -v.x * v.z, 0, v.z, -v.y * v.z}
-			draw.CatmullRom.Transform(dst, aff, area, area.Rect, draw.Src, nil)
+			parallelTransform(dst, area, aff)
 			c.pix = append(c.pix[:0], dst.Pix...)
 			c.v, c.of, c.ok = v, area, true
 		}
 		if mask != nil {
-			for y := 0; y < dst.Rect.Dy(); y++ {
-				for x := 0; x < dst.Rect.Dx(); x++ {
-					mask.SetAlpha(x, y+flowBandH, color.Alpha{0xff})
-				}
+			pix := mask.Pix[flowBandH*mask.Stride : (flowBandH+dst.Rect.Dy())*mask.Stride]
+			for i := range pix {
+				pix[i] = 0xff
 			}
 		}
 	}
@@ -468,18 +633,11 @@ func (s *story) applyFX(dst, area *image.NRGBA, st *storyStep, f fxState, n narr
 		}
 		x0, y0 := float64(lit.Min.X-spotPad), float64(lit.Min.Y-spotPad)
 		x1, y1 := float64(lit.Max.X+spotPad), float64(lit.Max.Y+spotPad)
-		for y := 0; y < dst.Rect.Dy(); y++ {
-			for x := 0; x < dst.Rect.Dx(); x++ {
-				d := roundRectDist(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, 10)
-				if a := clamp01(d / 6); a > 0 {
-					o.blend(x, y, veil, a*dim*k)
-				}
-			}
-		}
+		dimSpotlight(dst, mask, x0, y0, x1, y1, veil, dim*k)
 	}
 	s.drawTrace(o, st, f, v)
 	if f.pulseK >= 0 {
-		k := float64(f.pulseK) / rippleSteps
+		k := float64(f.pulseK) / float64(s.rippleSteps())
 		grow := 2 + (pulseMax-2)*easeOutQuart(k)
 		ringRect(o, reg, grow, 2.6, float64(markCornerR)+grow/2, st.Theme.UI.HighlightBorder, 0.95*math.Pow(1-k, 1.3))
 	}
@@ -974,7 +1132,7 @@ func (s *story) drawCallout(o overlay, st *storyStep, b int, k float64, n narrSt
 	}
 	if n.caret {
 		base := f.baseline(caretY, f.lineH)
-		o.fill(image.Rect(caretX+2, base-f.ascent+2, caretX+5, base+f.descent), accent, 0.9*k)
+		o.fill(image.Rect(caretX+2, base-f.ascent+2, caretX+5, base+f.descent), accent, n.caretOpacity()*k)
 	}
 }
 

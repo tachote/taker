@@ -39,6 +39,11 @@ const (
 	kindOutput  = "output"
 )
 
+// SFXReport counts the synthesized sound events mixed into the video.
+type SFXReport struct {
+	Events int `json:"events"`
+}
+
 // Report is the document --json writes to stdout. It answers the questions a
 // consumer actually has — which file, from which revision, what the image shows,
 // what each mark found, what was refused — so an agent can assert on the run
@@ -69,8 +74,8 @@ type Report struct {
 	Keyframes   []KeyframeReport `json:"keyframes,omitempty"`
 	// Storyboard is the sheet of key frames written beside the flow.
 	Storyboard string `json:"storyboard,omitempty"`
-	// Voice is what read the narration aloud, when --voice was given.
-	Voice *VoiceReport `json:"voice,omitempty"`
+	// SFX counts the sound events synthesized for --sfx.
+	SFX *SFXReport `json:"sfx,omitempty"`
 	// Chapters are the flow's steps as a player's chapter list (a video
 	// carries them); HTML is the offline page written beside the flow.
 	Chapters []Chapter `json:"chapters,omitempty"`
@@ -158,9 +163,7 @@ type FlowStep struct {
 	Resolve *StepResolve `json:"resolve,omitempty"`
 	// cites are, per beat, the letters of the marks it points at: the
 	// description names them.
-	// spoken is, per beat, what a voice says instead of the narration.
-	spoken []string
-	cites  [][]string
+	cites [][]string
 	// lines is each beat's trace line, 0 for a beat that is no stop.
 	lines []int
 	// target ("POST /oauth2/token") and status

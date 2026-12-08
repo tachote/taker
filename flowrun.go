@@ -245,11 +245,6 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 			}
 		}
 		pieces = append(pieces, pairs...)
-		for _, sp := range st.SaySpeak {
-			if sp != "" {
-				pieces = append(pieces, sp)
-			}
-		}
 		if code := split("say", pieces...); code != 0 {
 			return code
 		}
@@ -335,14 +330,8 @@ func runFlowSpec(cmd *FlowCmd, rep *reporter, argv []string) int {
 		if ss.Geo != nil {
 			letters += len(ss.Geo.Pinnable())
 		}
-		for j, b := range ss.Beats {
+		for _, b := range ss.Beats {
 			fs.Narration = append(fs.Narration, reportNarration(b))
-			spoken := ""
-			if j < len(st.SaySpeak) && st.SaySpeak[j] != "" {
-				// Scrubbed like the words it stands for.
-				spoken = reportNarration(tags.beat(rep, norm(st.SaySpeak[j])))
-			}
-			fs.spoken = append(fs.spoken, spoken)
 		}
 		if st.Kind != "image" {
 			rendered++
@@ -400,13 +389,8 @@ func flowOutputOK(cmd *FlowCmd, rep *reporter, sp *flowSpec) int {
 	if isMP4(cmd.Output) && cmd.Lossless {
 		return rep.fail(exitUsage, kindUsage, "--webm-lossless applies to a .webm; an .mp4 is H.264 in yuv420p, which every player takes")
 	}
-	if cmd.Voice != "" {
-		if !isVideo(cmd.Output) {
-			return rep.fail(exitUsage, kindUsage, "--voice needs sound; give -o a .webm or .mp4")
-		}
-		if sp == nil {
-			return rep.fail(exitUsage, kindUsage, "--voice reads a spec's narration; give --spec")
-		}
+	if cmd.SFX && !isVideo(cmd.Output) {
+		return rep.fail(exitUsage, kindUsage, "--sfx needs sound; give -o a .webm or .mp4")
 	}
 	if cmd.HTML != "" {
 		if !strings.EqualFold(filepath.Ext(cmd.HTML), ".html") {
@@ -629,13 +613,18 @@ func buildSpecStep(sp *flowSpec, st *specStep, i int, o *flowOpts, out string, r
 		}
 		ss.NoMarks, ss.Blank = variant(render.VariantNoMarks, layer), variant(render.VariantBlank, layer)
 		ss.TypeLines = map[int]bool{}
-		for _, l := range t.lines {
-			var b strings.Builder
-			for _, tok := range l.Tokens {
-				b.WriteString(tok.Text)
-			}
-			if !l.IsGap && strings.HasPrefix(b.String(), promptPrefix) {
-				ss.TypeLines[l.LineNum] = true
+		for ln := range t.commandLines {
+			ss.TypeLines[ln] = true
+		}
+		if len(ss.TypeLines) == 0 {
+			for _, l := range t.lines {
+				var b strings.Builder
+				for _, tok := range l.Tokens {
+					b.WriteString(tok.Text)
+				}
+				if !l.IsGap && strings.HasPrefix(b.String(), promptPrefix) {
+					ss.TypeLines[l.LineNum] = true
+				}
 			}
 		}
 		ss.Animate = render.AnimType
@@ -769,28 +758,11 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	if lay.Height > render.WarnImageSide {
 		rep.warn("the flow is %dpx tall; shorter steps make it readable", lay.Height)
 	}
-	// The voice reads the lines first: each beat then waits for its own.
-	var voiceClips []voiceClip
-	var voiceFloor func(step, beat int) float64
-	if cmd.Voice != "" && !cmd.DryRun {
-		clips, dir, vr, err := prepareVoice(cmd, o.lang, reports)
-		if errors.Is(err, errNoTTS) {
-			rep.helpf("install a speech program: macOS has say; elsewhere, espeak-ng (apt install espeak-ng)")
-			return rep.fail(exitFail, kindOutput, "--voice: no text-to-speech program (say, espeak-ng) is on PATH")
-		}
-		if err != nil {
-			return rep.fail(exitFail, kindOutput, "--voice: %v", err)
-		}
-		defer os.RemoveAll(dir)
-		voiceClips, voiceFloor, rep.rep.Voice = clips, voiceNeed(clips), vr
-	} else if cmd.Voice != "" {
-		rep.note("dry run: the voice was not recorded, so the beats are timed for reading; a real run holds each beat until its line is said")
-	}
 	cfg := &render.StoryConfig{
 		Steps: steps, Title: o.title, Theme: o.theme, Transition: o.transition, Speed: o.speed,
 		HoldMS: o.holdMS, LastHoldMS: o.lastHoldMS, Loop: o.loop,
-		Scale: cmd.Scale, BeatNeedMS: voiceFloor,
-		FPS: cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
+		Scale: cmd.Scale,
+		FPS:   cmd.FPS, Keyframes: cmd.Keyframes != "" || cmd.Storyboard != "",
 		Intro: o.intro, Outro: o.outro, Stamp: narrationScrubber(rep)(o.stamp),
 		Warn: func(msg string) { rep.warn("%s", msg) },
 	}
@@ -944,16 +916,34 @@ func playStory(cmd *FlowCmd, rep *reporter, o *flowOpts, steps []render.StorySte
 	}
 	flowErgo(cmd, rep, o, cfg, timing, duration, beatAt)
 	chapters := flowChapters(rep.rep.Steps, duration)
-	if webm {
-		rep.rep.Chapters = chapters
-		if len(voiceClips) > 0 && !cmd.DryRun {
-			if err := mixVoice(cmd.Output, voiceClips, rep.rep.Steps); err != nil {
-				return rep.fail(exitFail, kindOutput, "--voice: %v", err)
+	sfxPath := ""
+	if cmd.SFX {
+		events := collectSFX(rep.rep.Steps, duration, o.outro != nil && o.outro.Verdict != "")
+		rep.rep.SFX = &SFXReport{Events: len(events)}
+		if !cmd.DryRun {
+			f, err := os.CreateTemp(filepath.Dir(cmd.Output), ".taker-sfx-*.wav")
+			if err != nil {
+				return rep.fail(exitFail, kindOutput, "--sfx: %v", err)
+			}
+			sfxPath = f.Name()
+			if err := f.Close(); err != nil {
+				os.Remove(sfxPath)
+				return rep.fail(exitFail, kindOutput, "--sfx: %v", err)
+			}
+			defer os.Remove(sfxPath)
+			if err := renderSFX(events, duration, sfxPath); err != nil {
+				return rep.fail(exitFail, kindOutput, "--sfx: %v", err)
 			}
 		}
+	}
+	if webm {
+		rep.rep.Chapters = chapters
 		if !cmd.DryRun {
-			if err := muxChapters(cmd.Output, chapters); err != nil {
-				// The video is whole without them: say so and go on.
+			if err := muxVideo(cmd.Output, sfxPath, chapters, duration); err != nil {
+				if cmd.SFX {
+					return rep.fail(exitFail, kindOutput, "video mux: %v", err)
+				}
+				// The video is whole without chapters: say so and go on.
 				rep.warn("the chapters were not written into the video: %v", err)
 			}
 		}

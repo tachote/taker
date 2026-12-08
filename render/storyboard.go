@@ -3,6 +3,7 @@ package render
 import (
 	"image"
 	"image/color"
+	"math"
 
 	"golang.org/x/image/draw"
 )
@@ -51,6 +52,32 @@ func Storyboard(keys []Keyframe, bg, edge color.NRGBA) *image.NRGBA {
 			x += (cols - last) * (cw + boardGap) / 2
 		}
 		cell := image.Rect(x, y, x+cw, y+ch)
+		// A soft rounded shadow lifts the cell off the sheet, with the same
+		// falloff as the evidence cards; the thin border keeps its edge crisp.
+		const spread, drop, radius = 14.0, 5.0, 8.0
+		alpha := 0.42
+		if luminance(bg) > 0.4 {
+			alpha = 0.16
+		}
+		black := color.NRGBA{0, 0, 0, 0xff}
+		sh := cell.Inset(-int(spread))
+		sh.Max.Y += int(drop)
+		sh = sh.Intersect(out.Rect)
+		x0, y0 := float64(cell.Min.X), float64(cell.Min.Y)+drop
+		x1, y1 := float64(cell.Max.X), float64(cell.Max.Y)+drop
+		for yy := sh.Min.Y; yy < sh.Max.Y; yy++ {
+			for xx := sh.Min.X; xx < sh.Max.X; xx++ {
+				if (image.Point{X: xx, Y: yy}).In(cell) {
+					continue
+				}
+				d := roundRectDist(float64(xx)+0.5, float64(yy)+0.5, x0, y0, x1, y1, radius)
+				if d >= spread {
+					continue
+				}
+				k := 1 - math.Max(0, d)/spread
+				out.SetNRGBA(xx, yy, mix(bg, black, alpha*k*k))
+			}
+		}
 		fillRect(out, cell.Inset(-1), edge)
 		if cw == fw {
 			draw.Draw(out, cell, f, f.Rect.Min, draw.Src)
