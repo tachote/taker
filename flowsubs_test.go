@@ -88,6 +88,12 @@ func TestMP4Args(t *testing.T) {
 	if i := slices.Index(args, "-vf"); i < 0 || !strings.HasPrefix(args[i+1], "pad=ceil(iw/2)*2:ceil(ih/2)*2") {
 		t.Errorf("an odd canvas is not padded to an even one: %v", args)
 	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", "-crf 17", "deblock=-1,-1:aq-mode=2:aq-strength=0.8"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("mp4 args lack %q: %s", want, joined)
+		}
+	}
 	if slices.Contains(ffmpegArgs(10, 10, 30, false, nil, "out.webm", 1), "libx264") {
 		t.Error("a WebM is encoded as H.264")
 	}
@@ -143,6 +149,12 @@ func TestScaleFlag(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(ffmpegArgs(1000, 700, 30, false, nil, "out.webm", 1), " "), "flags=lanczos,") {
 		t.Error("an unscaled video is resampled")
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", "-crf 18", "-tune-content screen", "-auto-alt-ref 1", "-lag-in-frames 25"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("webm args lack %q: %s", want, joined)
+		}
 	}
 }
 
@@ -202,6 +214,38 @@ func TestChaptersAndHTML(t *testing.T) {
 		if strings.Contains(page, bad) {
 			t.Errorf("the page reaches out: %q", bad)
 		}
+	}
+}
+
+// The offline player carries its studio controls in the page itself:
+// proportional chapters, transport, captions, transcript, copy and keys.
+func TestHTMLStudioPlayer(t *testing.T) {
+	a, b := 800, 5200
+	steps := []FlowStep{
+		{Labels: []string{"Request", "Response"}, StartMS: &a, Narration: []string{"Petición con ó, í y ñ."}, Resolve: &StepResolve{Beats: []ResolvedBeat{{StartMS: 900, EndMS: 2000}}}},
+		{Label: "Effect", StartMS: &b},
+	}
+	page := htmlPage("Studio", "Description.", "video/mp4", []byte("VIDEO"), renderSubs(flowCues(steps), false), flowChapters(steps, 9000), "taker dev")
+	for _, want := range []string{
+		`id="transcript"`, `new TextDecoder('utf-8')`, `charCodeAt`, `scrollTo`,
+		`data-speed="0.5">0.5×`, `data-speed="2">2×`, `id="loop"`, `id="caps"`, `id="full"`,
+		`trackEl.track.mode='hidden'`, `flexGrow`, `--fill`, `getBoundingClientRect`,
+		`id="copy"`, `navigator.clipboard.writeText`, `execCommand('copy')`,
+		`addEventListener('keydown'`, `arrowleft`, `jumpChapter(-1)`, `fullscreen()`,
+		`@media (min-width:1080px)`, `video::cue`, `<footer>taker dev</footer>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("studio page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"http://", "https://", "<script src"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("the page reaches out: %q", bad)
+		}
+	}
+	plain := htmlPage("Studio", "", "video/mp4", []byte("VIDEO"), "", nil, "")
+	if strings.Contains(plain, `id="transcript"`) || strings.Contains(plain, `id="caps"`) || strings.Contains(plain, `id="copy"`) {
+		t.Error("optional player panels render without their content")
 	}
 }
 

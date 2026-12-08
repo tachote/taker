@@ -270,7 +270,28 @@ func (s *story) cardFrame(c *StoryCard, outro bool, t float64) *image.NRGBA {
 // faded dim of the way into the card's surface (nil: the surface alone).
 func (s *story) cardFrameOver(c *StoryCard, outro bool, t, pos float64, under *image.NRGBA, dim float64) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, s.lay.Height))
-	s.f.drawBand(img, pos)
+	flying := !outro && s.flies(c)
+	fly := 0.0
+	if flying {
+		fly = clamp01((t*s.speed - (s.cardMS(c, false)*s.speed - introFlyMS)) / introFlyMS)
+	}
+	if flying {
+		// While the card's own chips are the list of stages, the stepper is
+		// only its bare shelf; they become the stepper as they land.
+		fillRect(img, image.Rect(0, 0, s.lay.Width, flowBandH-flowTrackH), s.f.pal.bg)
+		fillRect(img, image.Rect(0, flowBandH-flowTrackH, s.lay.Width, flowBandH), s.f.pal.track)
+		if fly > 0.72 {
+			band := image.NewNRGBA(image.Rect(0, 0, s.lay.Width, flowBandH))
+			s.f.drawBand(band, pos)
+			bandA := easeOut(clamp01((fly - 0.72) / 0.28))
+			for y := 0; y < flowBandH; y++ {
+				lo, hi := y*img.Stride, y*img.Stride+s.lay.Width*4
+				blend(img.Pix[lo:hi], img.Pix[lo:hi], band.Pix[y*band.Stride:y*band.Stride+s.lay.Width*4], bandA)
+			}
+		}
+	} else {
+		s.f.drawBand(img, pos)
+	}
 	if outro {
 		// The intro's own title is the large one: the band leaves it out.
 		s.drawTitle(img)
@@ -295,9 +316,8 @@ func (s *story) cardFrameOver(c *StoryCard, outro bool, t, pos float64, under *i
 	}
 	// The intro ends with its stage chips flying up into the band, the
 	// rest of it fading: the walk it announced starts there.
-	fly, gone := 0.0, 1.0
-	if !outro && s.flies(c) {
-		fly = clamp01((t*s.speed - (s.cardMS(c, false)*s.speed - introFlyMS)) / introFlyMS)
+	gone := 1.0
+	if flying {
 		gone = 1 - easeOut(clamp01(fly/introTextOut))
 	}
 	if gone < 1 {
@@ -593,6 +613,9 @@ func (s *story) drawFlyingChip(p painter, c *StoryCard, i int, r image.Rectangle
 	cx, cy := float64(band.cx[i]), float64(band.cy)
 	lx := float64(band.labelX[i])
 	ly := float64(s.f.m.baselineUI(0, flowBandH-flowTrackH))
+	// A shallow sideways bow keeps the flight organic; it closes to zero at
+	// both ends, so rest and landing still align exactly.
+	arc := -24 * 4 * e * (1 - e)
 	sz := math.Round(lerp(cardRowPt, bandSizePt)*2) / 2
 	ff, err := uiFontFor(sz)
 	if err != nil {
@@ -603,17 +626,17 @@ func (s *story) drawFlyingChip(p painter, c *StoryCard, i int, r image.Rectangle
 	pa := 1 - e
 	pw := lerp(float64(r.Dx()), float64(ff.width(label, true))+lx-cx+flowCircleR+20)
 	ph := lerp(rh, 2*flowCircleR+8)
-	px := lerp(float64(r.Min.X), cx-flowCircleR-8)
+	px := lerp(float64(r.Min.X), cx-flowCircleR-8) + arc
 	py := lerp(float64(r.Min.Y), cy-ph/2)
 	pr := image.Rect(int(px), int(py), int(px+pw), int(py+ph))
 	acc := s.ui.TabAccent
 	pill(p, pr, ph/2, mix(s.ui.ChromeBg, acc, 0.14), mix(s.ui.ChromeBg, acc, 0.6), pa, pa, 1.2)
 	// Landed, the chip is the band's circle and label: it fades only in
 	// the last moment, onto the same place.
-	land := 1 - clamp01((e-0.88)/0.12)
-	s.drawBadge(p, lerp(bx, cx), lerp(by, cy), lerp(10, flowCircleR), i+1, acc, land)
+	land := 1 - clamp01((e-0.78)/0.22)
+	s.drawBadge(p, lerp(bx, cx)+arc, lerp(by, cy), lerp(10, flowCircleR), i+1, acc, land)
 	base := int(math.Round(lerp(float64(f.baseline(r.Min.Y, r.Dy())), ly)))
-	ff.draw(p, label, -1, int(math.Round(lerp(tx, lx))), base, mix(fg, s.f.pal.muted, e), land, true)
+	ff.draw(p, label, -1, int(math.Round(lerp(tx, lx)+arc)), base, mix(fg, s.f.pal.muted, e), land, true)
 }
 
 // dither is a fixed noise in [0, 1) for pixel (x, y): added before a

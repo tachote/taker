@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/draw"
+	"golang.org/x/image/math/f64"
 )
 
 // taken is every rectangle of a step a bubble must keep off, in step
@@ -37,6 +40,7 @@ func TestCalloutKeepsOffGlyphs(t *testing.T) {
 		steps[1].Beats = []string{"The query is built by concatenating user input, so a quote in the name ends the string."}
 		steps[1].BeatFX = []BeatFX{{Pin: 1, Callout: true, Zoom: zoom}}
 		steps[2].BeatFX = []BeatFX{{Callout: true, Zoom: zoom}}
+		EvenHeights(steps) // flows even their steps before playing them
 		s, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1})
 		if err != nil {
 			t.Fatal(err)
@@ -46,8 +50,9 @@ func TestCalloutKeepsOffGlyphs(t *testing.T) {
 			for b, pl := range st.callouts {
 				placed++
 				v := s.peakView(st, b)
-				if zoom != (v.z != 1) {
-					t.Fatalf("zoom %v: view %+v", zoom, v)
+				zoomed := v.z > s.baseView(st).z+1e-9
+				if zoom != zoomed {
+					t.Fatalf("zoom %v: view %+v, base %+v", zoom, v, s.baseView(st))
 				}
 				for _, g := range taken(st.Geo) {
 					c := v.rect(g.Add(image.Pt(st.ox, 0)))
@@ -381,7 +386,7 @@ func TestSpotlightKeepsBadges(t *testing.T) {
 	// The pulse at its widest: nothing drawn past pulseMax+2 of the mark.
 	reg := st.region(1).Add(image.Pt(st.ox, 0))
 	for k := 0; k <= rippleSteps; k++ {
-		f := fxState{beat: 1, pulseK: int8(k)}
+		f := fxState{beat: 1, pulseK: int16(k)}
 		s.applyFX(dst, area, st, f, narrState{beat: 1}, nil, 0)
 		out := reg.Inset(-(pulseMax + 3))
 		for yy := out.Min.Y; yy < out.Max.Y; yy++ {
@@ -789,7 +794,7 @@ func TestLightVeil(t *testing.T) {
 	area := image.NewNRGBA(image.Rect(0, 0, lay.Width, lay.ContentH))
 	s.composeContent(area, st, s.settled(st), nil)
 	dst := image.NewNRGBA(area.Rect)
-	s.applyFX(dst, area, st, fxState{beat: 0, spotK: int8(s.spotSteps()), pulseK: -1, hot: -1}, narrState{}, nil, 0)
+	s.applyFX(dst, area, st, fxState{beat: 0, spotK: int16(s.spotSteps()), pulseK: -1, hot: -1}, narrState{}, nil, 0)
 	// A surface pixel far from the mark: 55% of the way to the surface, which
 	// it already is.
 	if got := dst.NRGBAAt(2, 2); got != ui.ChromeBg {
@@ -834,6 +839,57 @@ func TestFaderNoTextOverText(t *testing.T) {
 	// Rising, b's first row fills above it.
 	if c := f.at(1, storyRisePx).NRGBAAt(1, 0); c != nu {
 		t.Errorf("above the risen scene %v, want its first row %v", c, nu)
+	}
+}
+
+// A shifted glyph can coincide with the old one at isolated pixels. Those
+// accidents are not structure: halfway through the fade every changed pixel
+// has reached the surface, with no bright confetti left behind.
+func TestFaderNoConfettiOnShiftedGlyph(t *testing.T) {
+	bg, ink := rgb(10, 10, 10), rgb(235, 235, 235)
+	a, b := image.NewNRGBA(image.Rect(0, 0, 24, 24)), image.NewNRGBA(image.Rect(0, 0, 24, 24))
+	for y := range 24 {
+		for x := range 24 {
+			a.SetNRGBA(x, y, bg)
+			b.SetNRGBA(x, y, bg)
+		}
+	}
+	for _, p := range []image.Point{{8, 8}, {9, 8}, {8, 9}, {9, 9}} {
+		a.SetNRGBA(p.X, p.Y, ink)
+	}
+	for _, p := range []image.Point{{9, 9}, {10, 9}, {9, 10}, {10, 10}} {
+		b.SetNRGBA(p.X, p.Y, ink)
+	}
+	if a.NRGBAAt(9, 9) != b.NRGBAAt(9, 9) {
+		t.Fatal("the fixture's shapes do not overlap")
+	}
+	mid := newFader(a, b).at(0.5, 0)
+	for y := range 24 {
+		for x := range 24 {
+			if got := mid.NRGBAAt(x, y); got != bg {
+				t.Fatalf("pixel %d,%d is %v, want the surface %v", x, y, got, bg)
+			}
+		}
+	}
+}
+
+// A zoom scaled in horizontal bands is exactly the zoom CatmullRom draws in
+// one pass: parallelizing the resampler never changes a pixel.
+func TestParallelTransformMatchesSingleThreaded(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 320, 260))
+	for i := range src.Pix {
+		src.Pix[i] = byte((i*37 + i/13) % 251)
+	}
+	for i := 3; i < len(src.Pix); i += 4 {
+		src.Pix[i] = 0xff
+	}
+	aff := f64.Aff3{1.31, 0, -23.7, 0, 1.31, -31.2}
+	want := image.NewNRGBA(image.Rect(0, 0, 320, 260))
+	draw.CatmullRom.Transform(want, aff, src, src.Rect, draw.Src, nil)
+	got := image.NewNRGBA(image.Rect(0, 0, 320, 260))
+	parallelTransform(got, src, aff)
+	if !bytes.Equal(got.Pix, want.Pix) {
+		t.Fatal("banded CatmullRom transform differs from the single-threaded transform")
 	}
 }
 
@@ -892,7 +948,16 @@ func TestKeyframesAreVideoFrames(t *testing.T) {
 	steps[0].Labels = []string{"Request", "Response"}
 	steps[0].BeatFX = []BeatFX{{}, {Pin: 1, Callout: true}}
 	steps[2].BeatFX = []BeatFX{{Focus: true, Zoom: true}}
+	EvenHeights(steps) // flows even their steps before playing them
 	cards := []CardStage{{Label: "Request"}, {Label: "Response"}, {Label: "Code"}, {Label: "Effect"}}
+	probe, err := newStory(&StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	framed := map[int]bool{}
+	for _, st := range probe.steps {
+		framed[st.idx] = probe.baseView(st).z > 1
+	}
 	for _, verdict := range []string{"", "Impact: admin takeover"} {
 		cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Speed: 3, HoldMS: 200, LastHoldMS: 600,
 			Keyframes: true, Stamp: "Replay", Intro: &StoryCard{Title: "T", Stages: cards},
@@ -913,6 +978,12 @@ func TestKeyframesAreVideoFrames(t *testing.T) {
 		for _, k := range g.Keyframes {
 			if k.Image.Rect.Dx() != w || k.Image.Rect.Dy() != h {
 				t.Errorf("verdict %q: %s is %v, the video %dx%d", verdict, k.Name, k.Image.Rect.Size(), w, h)
+			}
+			// A step framed closer by fitView has its key frame deliberately
+			// rendered flat at evidence resolution; it is not a scaled video
+			// frame by design. Everything else must be pixel-exact playback.
+			if framed[k.Step] {
+				continue
 			}
 			if !played[sha256.Sum256(k.Image.Pix)] {
 				t.Errorf("verdict %q: %s (at %d ms) is no frame of the video", verdict, k.Name, k.AtMS)
@@ -949,6 +1020,94 @@ func TestSettledBeatHasNoCaret(t *testing.T) {
 	}
 	if checked < len(s.steps) {
 		t.Fatalf("checked %d settled beats over %d steps", checked, len(s.steps))
+	}
+}
+
+// The resting intro names its stages once: in the card's own chips. The
+// stepper shelf above stays bare until they lift off and land as the band.
+func TestIntroBandBareBeforeChipsFly(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Request", "Response"}
+	cards := []CardStage{{Label: "Request"}, {Label: "Response"}, {Label: "Code"}, {Label: "Effect"}}
+	intro := &StoryCard{Title: "Token", Stages: cards}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Transition: TransitionFade, Intro: intro}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.flies(intro) {
+		t.Fatal("the fixture's intro chips do not fly")
+	}
+	dur := s.cardMS(intro, false)
+	flyAt := dur - introFlyMS/s.speed
+	rest := s.cardFrame(intro, false, flyAt-1)
+	for y := 0; y < flowBandH; y++ {
+		want := s.f.pal.bg
+		if y >= flowBandH-flowTrackH {
+			want = s.f.pal.track
+		}
+		for x := 0; x < rest.Rect.Dx(); x++ {
+			if got := rest.NRGBAAt(x, y); got != want {
+				t.Fatalf("resting band pixel %d,%d is %v, want bare %v", x, y, got, want)
+			}
+		}
+	}
+	landed := s.cardFrame(intro, false, dur)
+	if bytes.Equal(rest.Pix[:flowBandH*rest.Stride], landed.Pix[:flowBandH*landed.Stride]) {
+		t.Error("the stepper never arrives once the chips land")
+	}
+}
+
+// On a split send, the request stage's key frame is the clean settled
+// request before Send is pressed: never the live Enviando…/Sending… frame.
+func TestSplitRequestKeyframeBeforeSend(t *testing.T) {
+	steps := storySteps(t)
+	steps[0].Labels = []string{"Petición", "Respuesta"}
+	steps[0].Beats[0] = "La petición lleva la condición en customerId."
+	steps[0].BeatFX = []BeatFX{{Pin: 1}, {}}
+	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1.35, HoldMS: 200, LastHoldMS: 300, Keyframes: true}
+	g, err := RenderStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Steps) == 0 || len(g.Keyframes) == 0 {
+		t.Fatalf("steps %d keyframes %d", len(g.Steps), len(g.Keyframes))
+	}
+	sendStart := -1
+	for _, ph := range g.Steps[0].Phases {
+		if ph.Name == "send" {
+			sendStart = ph.StartMS
+			break
+		}
+	}
+	if sendStart < 0 {
+		t.Fatal("the split step has no send phase")
+	}
+	key := g.Keyframes[0]
+	if key.Step != 0 || key.Stage != 0 {
+		t.Fatalf("first keyframe is step %d stage %d", key.Step, key.Stage)
+	}
+	if key.AtMS >= sendStart {
+		t.Errorf("request keyframe at %d ms, send starts at %d ms", key.AtMS, sendStart)
+	}
+	s, err := newStory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.steps[0]
+	at := float64(key.AtMS - g.Steps[0].StartMS)
+	n := s.narrAt(st, at)
+	if n.beat != 0 || n.chars < st.chars(0) || n.caret {
+		t.Errorf("at keyframe: beat %d typed %d/%d caret %v", n.beat, n.chars, st.chars(0), n.caret)
+	}
+	phase := ""
+	for _, ph := range st.phases {
+		if at >= ph.start && at < ph.start+ph.dur {
+			phase = ph.name
+		}
+	}
+	if phase == "send" {
+		t.Error("the request keyframe shows the sending spinner")
 	}
 }
 
@@ -1060,7 +1219,7 @@ func TestNarrationNeverBlankBetweenStages(t *testing.T) {
 		s.drawNarration(buf, st, n, contentState{bandK: arrowSteps}, false)
 		return buf
 	}
-	blank, gap := draw(narrState{beat: -1}), draw(narrState{beat: 0, chars: 3, caret: true})
+	blank, gap := draw(narrState{beat: -1}), draw(narrState{beat: 0, chars: 3, caret: true, caretA: 230})
 	if bytes.Equal(blank.Pix, gap.Pix) {
 		t.Fatal("the card is blank between the stages")
 	}

@@ -57,3 +57,60 @@ func TestShellLineKeepsTextAndColoursRoles(t *testing.T) {
 		t.Errorf("a two-line input must not be ok")
 	}
 }
+
+func TestSplitPromptForms(t *testing.T) {
+	for _, line := range []string{"$ id", "dev@prod-api:~/app$ grep x", "root@web01:/var/log# id"} {
+		prompt, cmd, ok := SplitPrompt(line, styles.Fallback, true)
+		if !ok || cmd == "" || len(prompt) == 0 {
+			t.Errorf("SplitPrompt(%q) = %v %q %v", line, prompt, cmd, ok)
+			continue
+		}
+		var b strings.Builder
+		for _, tk := range prompt {
+			b.WriteString(tk.Text)
+		}
+		if b.String()+cmd != line {
+			t.Errorf("SplitPrompt(%q) does not round-trip", line)
+		}
+	}
+	if _, _, ok := SplitPrompt("# comment", styles.Fallback, true); ok {
+		t.Error("bare comment matched as a root prompt")
+	}
+}
+
+func TestShellLineFlagEqualsURLAndSudo(t *testing.T) {
+	style := styles.Fallback
+	for _, cmd := range []string{`curl --format=json https://example.test/x`, `sudo grep -n x /var/log/auth.log`} {
+		toks, ok := ShellLine(cmd, style)
+		if !ok {
+			t.Fatalf("ShellLine(%q) not ok", cmd)
+		}
+		if joinedShell(toks) != cmd {
+			t.Fatalf("text changed: %q", joinedShell(toks))
+		}
+	}
+	toks, _ := ShellLine(`curl --format=json https://example.test/x`, style)
+	parts := map[string]bool{}
+	for _, tk := range toks {
+		parts[tk.Text] = true
+	}
+	if !parts["--format"] || !parts["="] || !parts["json"] {
+		t.Errorf("--format=json was not split: %+v", toks)
+	}
+	toks, _ = ShellLine(`sudo grep x`, style)
+	colors := map[string][3]uint8{}
+	for _, tk := range toks {
+		colors[tk.Text] = [3]uint8{tk.R, tk.G, tk.B}
+	}
+	if colors["sudo"] != colors["grep"] {
+		t.Errorf("sudo and grep not both command-colored: %+v", colors)
+	}
+}
+
+func joinedShell(toks []Token) string {
+	var b strings.Builder
+	for _, tk := range toks {
+		b.WriteString(tk.Text)
+	}
+	return b.String()
+}

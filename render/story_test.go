@@ -370,7 +370,7 @@ func TestStoryBeatAt(t *testing.T) {
 func TestStoryStages(t *testing.T) {
 	steps := storySteps(t)
 	steps[0].Labels = []string{"Request", "Response"}
-	var bandK []int8
+	var bandK []int16
 	cfg := &StoryConfig{Steps: steps, Theme: DefaultTheme, Speed: 1, HoldMS: 300, LastHoldMS: 300}
 	s, err := newStory(cfg)
 	if err != nil {

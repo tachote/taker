@@ -157,10 +157,9 @@ func burpColourMessage(lines []highlight.LineTokens) []highlight.LineTokens {
 		case i >= layout.body:
 			lt.Tokens = burpBodyTokens(text, lt.Tokens, layout.contentType, markup)
 		case isStartLine(text):
-			// Request line or status line: one colour, no structure. Only a
-			// line inside the header block can be one — a body line like
-			// "GET /x HTTP/1.1" (a nested request, a pasted log) is body text.
-			lt.Tokens = []highlight.Token{colourToken(text, burpLineColour)}
+			// Only a line inside the header block can be a start line — a
+			// body line like "GET /x HTTP/1.1" is body text.
+			lt.Tokens = burpStartLineTokens(text)
 		case strings.TrimSpace(text) == "":
 			// The separator that closes a header block.
 		default:
@@ -258,7 +257,14 @@ func tokenizeHTTP(msg string, style *chroma.Style) ([]highlight.LineTokens, http
 	for len(lines) < layout.body {
 		lines = append(lines, highlight.LineTokens{LineNum: len(lines) + 1})
 	}
-	bodyLines, err := highlight.Tokenize(body, bodyLexer(layout.contentType), "", style)
+	lexer := bodyLexer(layout.contentType)
+	if layout.contentType == "" {
+		trim := strings.TrimSpace(body)
+		if strings.HasPrefix(trim, "{") && strings.HasSuffix(trim, "}") || strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
+			lexer = "json"
+		}
+	}
+	bodyLines, err := highlight.Tokenize(body, lexer, "", style)
 	if err != nil {
 		return nil, layout, err
 	}
@@ -369,6 +375,59 @@ func colourToken(text string, c color.NRGBA) highlight.Token {
 	return highlight.Token{Text: text, R: c.R, G: c.G, B: c.B}
 }
 
+// burpStartLineTokens keeps a query-less start line flat, as Burp does, but
+// gives a query string and a response status their semantic colors.
+func burpStartLineTokens(text string) []highlight.Token {
+	flat := []highlight.Token{colourToken(text, burpLineColour)}
+	if strings.HasPrefix(text, "HTTP/") {
+		i := strings.IndexByte(text, ' ')
+		if i < 0 || len(text[i+1:]) < 3 {
+			return flat
+		}
+		code := text[i+1:]
+		if len(code) > 3 {
+			code = code[:3]
+		}
+		if len(code) != 3 || code[0] < '1' || code[0] > '5' {
+			return flat
+		}
+		c := rgb(0x66, 0xcc, 0x78)
+		if code[0] == '1' || code[0] == '3' {
+			c = rgb(0xe5, 0xb5, 0x4c)
+		} else if code[0] == '4' || code[0] == '5' {
+			c = rgb(0xff, 0x7b, 0x72)
+		}
+		return []highlight.Token{colourToken(text[:i+1], burpLineColour), colourToken(text[i+1:], c)}
+	}
+	q := strings.IndexByte(text, '?')
+	end := strings.LastIndex(text, " HTTP/")
+	if q < 0 || end <= q {
+		return flat
+	}
+	var out []highlight.Token
+	out = append(out, colourToken(text[:q+1], burpLineColour))
+	query := text[q+1 : end]
+	for i, field := range strings.Split(query, "&") {
+		if i > 0 {
+			out = append(out, colourToken("&", burpLineColour))
+		}
+		if n, v, ok := strings.Cut(field, "="); ok {
+			out = append(out, colourToken(n, burpParamName), colourToken("=", burpLineColour), colourToken(v, burpParamValue))
+		} else {
+			out = append(out, colourToken(field, burpParamValue))
+		}
+	}
+	out = append(out, colourToken(text[end:], burpLineColour))
+	var b strings.Builder
+	for _, tk := range out {
+		b.WriteString(tk.Text)
+	}
+	if b.String() != text {
+		return flat
+	}
+	return out
+}
+
 // burpHeaderTokens colours one header line: the name and its colon in the line
 // colour, the value in the plain value colour — except in a cookie header, where
 // Burp still separates the cookie's name from its data.
@@ -382,6 +441,53 @@ func burpHeaderTokens(text string) []highlight.Token {
 	toks := []highlight.Token{colourToken(name, burpLineColour)}
 	if isCookieHeader(name) {
 		return append(toks, burpCookieTokens(name, value)...)
+	}
+	switch headerKey(name) {
+	case "authorization", "proxy-authorization":
+		pad := len(value) - len(strings.TrimLeft(value, " \t"))
+		rest := value[pad:]
+		if sp := strings.IndexAny(rest, " \t"); sp > 0 {
+			end := sp
+			for end < len(rest) && (rest[end] == ' ' || rest[end] == '\t') {
+				end++
+			}
+			return append(toks,
+				colourToken(value[:pad], burpHeaderValue),
+				colourToken(rest[:sp], burpParamName),
+				colourToken(rest[sp:end], burpHeaderValue),
+				colourToken(rest[end:], burpParamValue))
+		}
+	case "content-type":
+		if strings.Contains(value, ";") {
+			pad := len(value) - len(strings.TrimLeft(value, " \t"))
+			rest := value[pad:]
+			out := append([]highlight.Token{}, toks...)
+			if pad > 0 {
+				out = append(out, colourToken(value[:pad], burpHeaderValue))
+			}
+			media, tail, _ := strings.Cut(rest, ";")
+			out = append(out, colourToken(media, burpHeaderValue), colourToken(";", burpHeaderValue))
+			for tail != "" {
+				sp := len(tail) - len(strings.TrimLeft(tail, " "))
+				if sp > 0 {
+					out = append(out, colourToken(tail[:sp], burpHeaderValue))
+					tail = tail[sp:]
+				}
+				part, next, found := strings.Cut(tail, ";")
+				if n, v, ok := strings.Cut(part, "="); ok {
+					out = append(out, colourToken(n, burpParamName), colourToken("=", burpLineColour), colourToken(v, burpParamValue))
+				} else {
+					out = append(out, colourToken(part, burpHeaderValue))
+				}
+				if !found {
+					tail = ""
+				} else {
+					out = append(out, colourToken(";", burpHeaderValue))
+					tail = next
+				}
+			}
+			return out
+		}
 	}
 	return append(toks, colourToken(value, burpHeaderValue))
 }
@@ -504,6 +610,46 @@ func isFraming(s string) bool {
 // markup says the body is XML or HTML, whose tag delimiters are split out of
 // the lexer's tokens first (see splitMarkup).
 func burpBodyTokens(text string, lexed []highlight.Token, contentType string, markup bool) []highlight.Token {
+	if strings.HasPrefix(mediaType(contentType), "multipart/") {
+		if strings.HasPrefix(text, "--") {
+			return []highlight.Token{colourToken(text, burpComment)}
+		}
+		if strings.HasPrefix(text, "Content-Disposition:") {
+			name, value, ok := splitHeader(text)
+			if ok {
+				out := []highlight.Token{colourToken(name, burpLineColour)}
+				for _, part := range strings.SplitAfter(value, ";") {
+					lead := len(part) - len(strings.TrimLeft(part, " "))
+					if lead > 0 {
+						out = append(out, colourToken(part[:lead], burpHeaderValue))
+						part = part[lead:]
+					}
+					if eq := strings.IndexByte(part, '='); eq >= 0 {
+						end := eq + 1
+						for end < len(part) && part[end] != ';' {
+							end++
+						}
+						out = append(out, colourToken(part[:eq], burpParamName), colourToken("=", burpLineColour), colourToken(part[eq+1:end], burpString))
+						if end < len(part) {
+							out = append(out, colourToken(part[end:], burpHeaderValue))
+						}
+					} else {
+						out = append(out, colourToken(part, burpHeaderValue))
+					}
+				}
+				var joined strings.Builder
+				for _, tk := range out {
+					joined.WriteString(tk.Text)
+				}
+				if joined.String() == text {
+					return out
+				}
+			}
+		}
+		if strings.HasPrefix(text, "Content-Type:") || strings.HasPrefix(text, "Content-Transfer-Encoding:") {
+			return burpHeaderTokens(text)
+		}
+	}
 	if isFormContentType(contentType) || (contentType == "" && looksFormEncoded(text)) {
 		return formFieldTokens(text)
 	}
@@ -832,6 +978,8 @@ func RenderHTTP(cfg *HTTPConfig) (*image.NRGBA, error) {
 		}
 		if cfg.Badges {
 			c.httpBadge, c.httpTone = httpBadge(title, raw)
+			c.httpDot = title == "Response" && c.httpBadge != ""
+			c.httpFormat = httpFormatFor(raw)
 		}
 		return c
 	}
@@ -991,6 +1139,12 @@ func composeHTTP(left, right *image.NRGBA, gap int, ui UIColors) *image.NRGBA {
 		fillRect(out, image.Rect(split+1, 0, split+httpDividerW, h), ui.SplitterShade)
 	}
 	draw.Draw(out, image.Rect(split+httpDividerW, 0, split+httpDividerW+rw, h), right, right.Bounds().Min, draw.Src)
+	if h >= 120 {
+		grip := mix(ui.Splitter, rgb(0xff, 0xff, 0xff), 0.18)
+		for _, yy := range []int{h/2 - 7, h / 2, h/2 + 7} {
+			fillRect(out, image.Rect(split+1, yy, split+3, yy+2), grip)
+		}
+	}
 
 	// Hairline around the pane, like Burp's split container.
 	drawRectOutline(out, out.Bounds(), ui.TabBorder, 1)
@@ -1008,6 +1162,14 @@ func httpBadge(title, raw string) (string, int) {
 	f := strings.Fields(first)
 	if title != "Response" {
 		if len(f) >= 2 && f[0] == strings.ToUpper(f[0]) && len(f[0]) <= 10 {
+			switch f[0] {
+			case "GET", "HEAD", "OPTIONS":
+				return f[0], 4
+			case "PUT", "PATCH":
+				return f[0], 5
+			case "DELETE":
+				return f[0], 3
+			}
 			return f[0], 0
 		}
 		return "", 0
@@ -1042,8 +1204,34 @@ func frameWindow(pane *image.NRGBA, ui UIColors) *image.NRGBA {
 	drawShadow(out, win, shadowK(ui))
 	roundCorners(out, win, chromeRadius, func(x, y int) color.NRGBA {
 		return mix(ui.ChromeBg, rgb(0, 0, 0), shadowAlphaAt(win, x, y)*shadowK(ui))
-	}, ui.TabBorder)
+	}, ui)
 	return out
+}
+
+func httpFormatFor(raw string) string {
+	lines := messageLines(raw)
+	lay := layoutHTTP(lines)
+	if lay.body >= len(lines) || strings.TrimSpace(strings.Join(lines[lay.body:], "")) == "" {
+		return ""
+	}
+	mime := mediaType(lay.contentType)
+	switch {
+	case strings.Contains(mime, "json"):
+		return "JSON"
+	case strings.Contains(mime, "x-www-form-urlencoded"):
+		return "FORM"
+	case strings.Contains(mime, "xml"):
+		return "XML"
+	case strings.Contains(mime, "html"):
+		return "HTML"
+	case strings.HasPrefix(mime, "multipart/"):
+		return "MULTIPART"
+	}
+	trim := strings.TrimSpace(strings.Join(lines[lay.body:], "\n"))
+	if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
+		return "JSON"
+	}
+	return ""
 }
 
 // drawHTTPPanelHeader draws the pane's header: its title on a band the
@@ -1072,13 +1260,38 @@ func drawHTTPPanelHeader(img *image.NRGBA, l *layout, cfg *Config, ui UIColors) 
 		tone = rgb(0xd2, 0x99, 0x22)
 	case 3:
 		tone = ui.HighlightBorder
+	case 4:
+		tone = rgb(0x4b, 0x9c, 0xf5)
+	case 5:
+		tone = rgb(0xb1, 0x80, 0xd7)
 	}
-	w := textWidth(l.uiFace, cfg.httpBadge)
-	h := l.uiAscent + l.uiDescent + 12
-	r := image.Rect(x+18, (burpTitleH-h)/2, x+18+w+2*httpBadgePadX, (burpTitleH-h)/2+h)
+	face := sansFace{f: l.sansFoot, medium: true}
+	w := textWidth(face, cfg.httpBadge)
+	h := l.sansFoot.ascent + l.sansFoot.descent + 12
+	dotW := 0
+	if cfg.httpDot {
+		dotW = 10
+	}
+	r := image.Rect(x+18, (burpTitleH-h)/2, x+18+w+2*httpBadgePadX+dotW, (burpTitleH-h)/2+h)
 	if r.Max.X > l.totalWidth-burpTitleX {
 		return // no room: the pane is narrower than its title and badge
 	}
-	pill(imgPainter{img}, r, float64(h)/2, mix(ui.TabBarBg, tone, 0.2), tone, 1, 0.7, 1.4)
-	drawString(img, l.uiFace, cfg.httpBadge, r.Min.X+httpBadgePadX, r.Min.Y+(h-(l.uiAscent+l.uiDescent))/2+l.uiAscent, mix(strongText(ui.TabBarBg), tone, 0.25))
+	fillRoundedRect(img, r, r.Dy()/2, mix(ui.TabBarBg, tone, 0.16))
+	drawRoundedOutline(img, r, r.Dy()/2, mix(ui.TabBarBg, tone, 0.48), 1)
+	tx := r.Min.X + httpBadgePadX
+	if cfg.httpDot {
+		drawCircle(img, r.Min.X+httpBadgePadX-1, (r.Min.Y+r.Max.Y)/2, 3.5, tone)
+		tx += dotW
+	}
+	drawString(img, face, cfg.httpBadge, tx, baselineSans(l.sansFoot, r.Min.Y, r.Dy()), mix(tone, rgb(0xff, 0xff, 0xff), 0.35))
+	if cfg.httpFormat != "" {
+		fw := textWidth(face, cfg.httpFormat) + 18
+		fr := image.Rect(l.totalWidth-burpTitleX-fw, r.Min.Y, l.totalWidth-burpTitleX, r.Max.Y)
+		if fr.Min.X-r.Max.X >= 36 {
+			bg := mix(ui.TabBarBg, ui.Bg, 0.55)
+			fillRoundedRect(img, fr, fr.Dy()/2, bg)
+			drawRoundedOutline(img, fr, fr.Dy()/2, mix(ui.TabBarBg, ui.TabBorder, 0.75), 1)
+			drawString(img, face, cfg.httpFormat, fr.Min.X+9, baselineSans(l.sansFoot, fr.Min.Y, fr.Dy()), readable(ui.LineNumFg, ui.TabText, bg))
+		}
+	}
 }

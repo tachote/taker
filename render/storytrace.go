@@ -151,6 +151,15 @@ func (s *story) layoutTrace(st *storyStep) {
 	if st.Geo == nil || st.Animate == AnimNone {
 		return
 	}
+	w, h := st.Final.Rect.Dx(), st.Final.Rect.Dy()
+	st.barePx = make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := st.Final.PixOffset(st.Final.Rect.Min.X+x, st.Final.Rect.Min.Y+y)
+			j := st.Blank.PixOffset(st.Blank.Rect.Min.X+x, st.Blank.Rect.Min.Y+y)
+			st.barePx[y*w+x] = st.Final.Pix[i] == st.Blank.Pix[j] && st.Final.Pix[i+1] == st.Blank.Pix[j+1] && st.Final.Pix[i+2] == st.Blank.Pix[j+2]
+		}
+	}
 	prev := -1
 	for b := range st.Beats {
 		n := st.fx(b).Line
@@ -660,16 +669,39 @@ func blendSprite(o overlay, spr *image.NRGBA, x0, y0, z, alpha float64) {
 	if spr == nil || alpha <= 0 {
 		return
 	}
-	sw, sh := float64(spr.Rect.Dx()), float64(spr.Rect.Dy())
+	sw, sh := spr.Rect.Dx(), spr.Rect.Dy()
+	if z == 1 && x0 == math.Trunc(x0) && y0 == math.Trunc(y0) {
+		dx, dy := int(x0)+o.dx, int(y0)+o.dy
+		xa, xb := max(dx, o.img.Rect.Min.X), min(dx+sw, o.img.Rect.Max.X)
+		ya, yb := max(dy, o.img.Rect.Min.Y), min(dy+sh, o.img.Rect.Max.Y)
+		for y := ya; y < yb; y++ {
+			sy := y - dy
+			for x := xa; x < xb; x++ {
+				sx := x - dx
+				si := spr.PixOffset(spr.Rect.Min.X+sx, spr.Rect.Min.Y+sy)
+				a := float64(spr.Pix[si+3]) / 255
+				if a <= 1e-4 {
+					continue
+				}
+				c := color.NRGBA{spr.Pix[si], spr.Pix[si+1], spr.Pix[si+2], 0xff}
+				blendNRGBAPix(o.img, x, y, c, a*alpha)
+				if o.mask != nil {
+					o.mask.Pix[o.mask.PixOffset(x, y+o.maskDY)] = 0xff
+				}
+			}
+		}
+		return
+	}
+	swf, shf := float64(sw), float64(sh)
 	X0, Y0 := int(math.Floor(x0)), int(math.Floor(y0))
-	X1, Y1 := int(math.Ceil(x0+sw*z)), int(math.Ceil(y0+sh*z))
+	X1, Y1 := int(math.Ceil(x0+swf*z)), int(math.Ceil(y0+shf*z))
 	at := func(x, y int) (float64, float64, float64, float64) {
-		if x < 0 || y < 0 || x >= spr.Rect.Dx() || y >= spr.Rect.Dy() {
+		if x < 0 || y < 0 || x >= sw || y >= sh {
 			return 0, 0, 0, 0
 		}
-		c := spr.NRGBAAt(x, y)
-		a := float64(c.A) / 255
-		return float64(c.R) * a, float64(c.G) * a, float64(c.B) * a, a
+		i := spr.PixOffset(spr.Rect.Min.X+x, spr.Rect.Min.Y+y)
+		a := float64(spr.Pix[i+3]) / 255
+		return float64(spr.Pix[i]) * a, float64(spr.Pix[i+1]) * a, float64(spr.Pix[i+2]) * a, a
 	}
 	for y := Y0; y < Y1; y++ {
 		for x := X0; x < X1; x++ {
@@ -763,14 +795,14 @@ func (s *story) traceAt(st *storyStep, t float64, f *fxState) {
 		in = clamp01((t - from) / fadeMS)
 	}
 	out := clamp01((end - t) / fadeMS)
-	f.trFade = int8(math.Round(math.Min(in, out) * float64(n)))
+	f.trFade = int16(math.Round(math.Min(in, out) * float64(n)))
 	if travel := stop.travel / s.speed; travel > 0 {
 		m := s.traceSteps(stop.travel)
-		f.trMove = int8(math.Round(clamp01((t-from)/travel) * float64(m)))
+		f.trMove = int16(math.Round(clamp01((t-from)/travel) * float64(m)))
 	}
 	pin := from + s.traceLead(st, cur)
 	p := s.traceSteps(tracePillMS)
-	f.trPill = int8(math.Round(clamp01((t-pin)/(tracePillMS/s.speed)) * float64(p)))
+	f.trPill = int16(math.Round(clamp01((t-pin)/(tracePillMS/s.speed)) * float64(p)))
 }
 
 // traceMove is how far the pointer has got to stop b, eased: 1 for a stop
@@ -876,18 +908,28 @@ func (s *story) drawTrace(o overlay, st *storyStep, f fxState, v zoomView) {
 // bare reports whether the frame pixel (x, y) shows evidence background
 // only: every step pixel it is sampled from is the same in Final and Blank.
 func (st *storyStep) bare(v zoomView, x, y int) bool {
+	w := st.Final.Rect.Dx()
+	at := func(px, py int) bool {
+		p := image.Pt(px, py)
+		if !p.In(st.Final.Rect) {
+			return false
+		}
+		if len(st.barePx) == 0 {
+			i := st.Final.PixOffset(p.X, p.Y)
+			j := st.Blank.PixOffset(p.X, p.Y)
+			return st.Final.Pix[i] == st.Blank.Pix[j] && st.Final.Pix[i+1] == st.Blank.Pix[j+1] && st.Final.Pix[i+2] == st.Blank.Pix[j+2]
+		}
+		return st.barePx[(py-st.Final.Rect.Min.Y)*w+px-st.Final.Rect.Min.X]
+	}
+	if v.z == 1 && v.x == math.Trunc(v.x) && v.y == math.Trunc(v.y) {
+		return at(x+int(v.x)-st.ox, y+int(v.y)-st.oy)
+	}
 	sx := (float64(x)+0.5)/v.z + v.x - float64(st.ox) - 0.5
 	sy := (float64(y)+0.5)/v.z + v.y - float64(st.oy) - 0.5
 	x0, y0 := int(math.Floor(sx)), int(math.Floor(sy))
 	for dy := 0; dy <= 1; dy++ {
 		for dx := 0; dx <= 1; dx++ {
-			p := image.Pt(x0+dx, y0+dy)
-			if !p.In(st.Final.Rect) {
-				return false
-			}
-			i := st.Final.PixOffset(p.X, p.Y)
-			j := st.Blank.PixOffset(p.X, p.Y)
-			if st.Final.Pix[i] != st.Blank.Pix[j] || st.Final.Pix[i+1] != st.Blank.Pix[j+1] || st.Final.Pix[i+2] != st.Blank.Pix[j+2] {
+			if !at(x0+dx, y0+dy) {
 				return false
 			}
 		}

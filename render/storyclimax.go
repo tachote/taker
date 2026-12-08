@@ -149,10 +149,10 @@ func climaxIn(k float64) float64 { return easeOut(clamp01(k * rippleMS / climaxS
 
 // drawClimaxBand turns the band's last node and the progress bar (prog px
 // long) red, k of the way through the climax's entrance (0..1).
-func (s *story) drawClimaxBand(img *image.NRGBA, st *storyStep, k float64, prog int) {
+func (s *story) drawClimaxBand(img *image.NRGBA, st *storyStep, k float64, prog float64) {
 	red, ks := s.danger(), climaxIn(k)
 	s.f.drawHotNode(img, s.lastStage(st.idx), red, ks)
-	fillRect(img, image.Rect(0, flowBandH-flowTrackH, prog, flowBandH), mix(s.f.pal.accent, red, ks))
+	fillSpan(img, 0, prog, flowBandH-flowTrackH, flowBandH, mix(s.f.pal.accent, red, ks))
 }
 
 // drawHotNode turns band node j the colour c, at opacity a: its halo, its

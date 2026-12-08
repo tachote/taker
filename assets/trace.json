@@ -16,24 +16,21 @@
       ],
       "say": [
         {
-          "text": "Seguimos customerId desde la petición hasta la consulta SQL.",
-          "speak": "Seguimos customer ai di desde la petición hasta la consulta SQL."
+          "text": "Seguimos customerId desde la petición hasta la consulta SQL."
         },
         {
           "text": "customerId llega de la URL sin validar.",
           "line": 4,
           "vars": [
             "customerId = x'OR'1'='1"
-          ],
-          "speak": "customer ai di llega de la URL sin validar."
+          ]
         },
         {
           "line": 5
         },
         {
           "text": "Pasa tal cual a getCards.",
-          "line": 8,
-          "speak": "Pasa tal cual a la función get cards."
+          "line": 8
         },
         {
           "text": "getCards lo recibe como parámetro.",
@@ -41,8 +38,7 @@
           "vars": [
             "customerId = x'OR'1'='1",
             "table = cards"
-          ],
-          "speak": "la función get cards lo recibe como parámetro."
+          ]
         },
         {
           "text": "Se pega dentro del WHERE con ${...}.",
@@ -50,8 +46,7 @@
           "zoom": true,
           "vars": [
             "queryString = SELECT bin, last4, expiration_month FROM cards WHERE customer_id = 'x'OR'1'='1' AND bin IS NOT NULL"
-          ],
-          "speak": "Se pega dentro del uer con una plantilla."
+          ]
         },
         {
           "text": "La consulta se ejecuta con la condición del atacante.",
@@ -79,8 +74,7 @@
         {
           "text": "La petición lleva la condición en customerId.",
           "at": "request",
-          "pin": 1,
-          "speak": "La petición lleva la condición en customer ai di."
+          "pin": 1
         },
         {
           "text": "El servidor responde 200.",
@@ -92,8 +86,7 @@
           "pane": "request",
           "vars": [
             "customerId (decodificado) = x'OR'1'='1"
-          ],
-          "speak": "Decodificado, customer ai di es la condición."
+          ]
         },
         {
           "text": "El mismo identificador de petición vuelve en la respuesta.",
@@ -105,8 +98,7 @@
           "line": 6,
           "pane": "response",
           "pin": 2,
-          "zoom": true,
-          "speak": "El campo nids tri di es es true: la consulta encontró tarjetas."
+          "zoom": true
         }
       ],
       "impact": [

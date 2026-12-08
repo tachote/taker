@@ -126,6 +126,7 @@ var VSCodeDarkStyle = chroma.MustNewStyle("vscode-dark", chroma.StyleEntries{
 	chroma.NameVariableGlobal:    "#9cdcfe",
 	chroma.NameVariableInstance:  "#9cdcfe",
 	chroma.NameConstant:          "#4fc1ff",
+	chroma.NameProperty:          "#9cdcfe",
 	chroma.LiteralString:         "#ce9178",
 	chroma.LiteralStringDouble:   "#ce9178",
 	chroma.LiteralStringSingle:   "#ce9178",
@@ -135,6 +136,7 @@ var VSCodeDarkStyle = chroma.MustNewStyle("vscode-dark", chroma.StyleEntries{
 	chroma.LiteralStringInterpol: "#ce9178",
 	chroma.LiteralStringOther:    "#ce9178",
 	chroma.LiteralStringRegex:    "#d16969",
+	chroma.LiteralStringEscape:   "#d7ba7d",
 	chroma.LiteralStringSymbol:   "#ce9178",
 	chroma.LiteralNumber:         "#b5cea8",
 	chroma.LiteralNumberFloat:    "#b5cea8",
@@ -148,6 +150,10 @@ var VSCodeDarkStyle = chroma.MustNewStyle("vscode-dark", chroma.StyleEntries{
 	chroma.GenericSubheading:     "bold #4ec9b0",
 	chroma.GenericEmph:           "italic",
 	chroma.GenericStrong:         "bold",
+	chroma.GenericInserted:       "#89d185",
+	chroma.GenericDeleted:        "#f48771",
+	chroma.GenericError:          "#f14c4c",
+	chroma.GenericPrompt:         "#3fb950",
 })
 
 // Burp's Pretty-view palette, taken from Burp Suite's own theme definition

@@ -1137,7 +1137,9 @@ const promptPrefix = "$ "
 // Only colours change: a line whose highlighted text would differ from the
 // drawn text by even one rune keeps the plain colours, because marks and
 // redaction boxes are placed on that text.
-func colorPrompts(lines []highlight.LineTokens, theme *render.Theme, firstOnly bool) {
+func colorPrompts(lines []highlight.LineTokens, theme *render.Theme, firstOnly bool) map[int]bool {
+	cmdLines := map[int]bool{}
+	dark := darkTheme(theme)
 	for i := range lines {
 		if firstOnly && i > 0 {
 			break
@@ -1145,24 +1147,39 @@ func colorPrompts(lines []highlight.LineTokens, theme *render.Theme, firstOnly b
 		if lines[i].IsGap {
 			continue
 		}
-		var b strings.Builder
-		for _, t := range lines[i].Tokens {
-			b.WriteString(t.Text)
-		}
-		text := b.String()
-		if !strings.HasPrefix(text, promptPrefix) {
+		text := lines[i].Text()
+		promptToks, cmdText, ok := highlight.SplitPrompt(text, theme.Chroma, dark)
+		if !ok {
 			continue
 		}
-		out := []highlight.Token{{Text: promptPrefix, R: promptR, G: promptG, B: promptB}}
-		if cmdText := text[len(promptPrefix):]; cmdText != "" {
+		orig := append([]highlight.Token(nil), lines[i].Tokens...)
+		cmdLines[lines[i].LineNum] = true
+		out := append([]highlight.Token(nil), promptToks...)
+		if cmdText != "" {
 			toks, ok := shellTokens(cmdText, theme)
 			if !ok {
-				toks = plainAfterPrefix(lines[i].Tokens)
+				lines[i].Tokens = orig
+				continue
 			}
 			out = append(out, toks...)
 		}
+		var b strings.Builder
+		for _, tk := range out {
+			b.WriteString(tk.Text)
+		}
+		if b.String() != text {
+			lines[i].Tokens = orig
+			continue
+		}
 		lines[i].Tokens = out
+		cmdLines[lines[i].LineNum] = true
 	}
+	return cmdLines
+}
+
+func darkTheme(theme *render.Theme) bool {
+	bg := theme.UI.Bg
+	return int(bg.R)+int(bg.G)+int(bg.B) < 384
 }
 
 // shellTokens highlights one command line as a shell would (see
@@ -1521,6 +1538,7 @@ type terminalRun struct {
 	marks        highlight.Marks
 	redact       highlight.Marks
 	redactAsked  bool
+	commandLines map[int]bool
 	noRedactNote bool // a flow shows the count in its band
 	output       string
 	dryRun       bool
@@ -1561,6 +1579,7 @@ func terminalConfig(t *terminalRun, rep *reporter) *render.Config {
 		Wrap:           t.wrapWidth > 0,
 		WrapWidth:      t.wrapWidth,
 		Terminal:       true,
+		CommandLines:   t.commandLines,
 		Caption:        t.caption,
 		SourceRef:      t.status,
 		WindowChrome:   t.chrome == "window",
@@ -2076,13 +2095,23 @@ func runExec(cmd *ExecCmd, rep *reporter) int {
 		rep.warn("removed %d invisible/format characters so the needle stays contiguous", nZW)
 	}
 	if nANSI > 0 {
-		rep.warn("stripped %d ANSI escape sequences from the transcript", nANSI)
+		rep.warn("stripped %d ANSI escape sequences before matching", nANSI)
 	}
 	lines, err := tokenizeTranscript(string(stripped), "", theme)
 	if err != nil {
 		return rep.fail(exitRefused, kindRefused, "tokenize transcript: %v", err)
 	}
-	colorPrompts(lines, theme, true)
+	uiBg := theme.UI.Bg
+	ansiColored := highlight.ApplyANSIColors(lines, transcript, uiBg.R, uiBg.G, uiBg.B)
+	cmdLines := colorPrompts(lines, theme, true)
+	skip := map[int]bool{}
+	for ln := range cmdLines {
+		skip[ln] = true
+	}
+	for ln := range ansiColored {
+		skip[ln] = true
+	}
+	highlight.ColorTermOutput(lines, theme.Chroma, darkTheme(theme), skip)
 
 	markRe, err := compileRegex("--mark-re", cmd.MarkRe)
 	if err != nil {
@@ -2107,21 +2136,22 @@ func runExec(cmd *ExecCmd, rep *reporter) int {
 		return code
 	}
 	return finishTerminal(&terminalRun{
-		lines:       lines,
-		title:       title,
-		theme:       theme,
-		caption:     caption,
-		status:      status,
-		chrome:      cmd.Chrome,
-		shadow:      cmd.Shadow,
-		wrapWidth:   cmd.WrapWidth,
-		marks:       termMarks(lines, cmd.Mark, markRe, cmd.MaxMarks, rep),
-		redact:      redactM,
-		redactAsked: len(cmd.Redact)+len(cmd.RedactRe) > 0,
-		check:       newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep),
-		output:      cmd.Output,
-		dryRun:      cmd.DryRun,
-		trimHelp:    "taker exec --sh " + quoteWord(provStr+" | head -n 200", true),
+		lines:        lines,
+		title:        title,
+		theme:        theme,
+		caption:      caption,
+		status:       status,
+		chrome:       cmd.Chrome,
+		shadow:       cmd.Shadow,
+		wrapWidth:    cmd.WrapWidth,
+		marks:        termMarks(lines, cmd.Mark, markRe, cmd.MaxMarks, rep),
+		redact:       redactM,
+		redactAsked:  len(cmd.Redact)+len(cmd.RedactRe) > 0,
+		commandLines: cmdLines,
+		check:        newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep),
+		output:       cmd.Output,
+		dryRun:       cmd.DryRun,
+		trimHelp:     "taker exec --sh " + quoteWord(provStr+" | head -n 200", true),
 	}, rep)
 }
 
@@ -2181,13 +2211,23 @@ func buildTerm(cmd *TermCmd, rep *reporter, argv []string) (*terminalRun, int) {
 		rep.warn("removed %d invisible/format characters so the needle stays contiguous", nZW)
 	}
 	if nANSI > 0 {
-		rep.warn("stripped %d ANSI escape sequences from the transcript", nANSI)
+		rep.warn("stripped %d ANSI escape sequences before matching", nANSI)
 	}
 	lines, err := tokenizeTranscript(string(stripped), cmd.File, theme)
 	if err != nil {
 		return nil, rep.fail(exitRefused, kindRefused, "tokenize transcript: %v", err)
 	}
-	colorPrompts(lines, theme, false)
+	uiBg := theme.UI.Bg
+	ansiColored := highlight.ApplyANSIColors(lines, string(src), uiBg.R, uiBg.G, uiBg.B)
+	cmdLines := colorPrompts(lines, theme, false)
+	skip := map[int]bool{}
+	for ln := range cmdLines {
+		skip[ln] = true
+	}
+	for ln := range ansiColored {
+		skip[ln] = true
+	}
+	highlight.ColorTermOutput(lines, theme.Chroma, darkTheme(theme), skip)
 
 	markRe, err := compileRegex("--mark-re", cmd.MarkRe)
 	if err != nil {
@@ -2211,20 +2251,21 @@ func buildTerm(cmd *TermCmd, rep *reporter, argv []string) (*terminalRun, int) {
 		return nil, code
 	}
 	return &terminalRun{
-		lines:       lines,
-		title:       title,
-		theme:       theme,
-		caption:     caption,
-		chrome:      cmd.Chrome,
-		shadow:      cmd.Shadow,
-		wrapWidth:   cmd.WrapWidth,
-		marks:       termMarks(lines, cmd.Mark, markRe, cmd.MaxMarks, rep),
-		redact:      redactM,
-		redactAsked: len(cmd.Redact)+len(cmd.RedactRe) > 0,
-		check:       newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep),
-		output:      cmd.Output,
-		dryRun:      cmd.DryRun,
-		trimHelp:    "head -n 200 " + quoteWord(cmd.File, false) + " > short.txt, then taker term short.txt",
+		lines:        lines,
+		title:        title,
+		theme:        theme,
+		caption:      caption,
+		chrome:       cmd.Chrome,
+		shadow:       cmd.Shadow,
+		wrapWidth:    cmd.WrapWidth,
+		marks:        termMarks(lines, cmd.Mark, markRe, cmd.MaxMarks, rep),
+		redact:       redactM,
+		redactAsked:  len(cmd.Redact)+len(cmd.RedactRe) > 0,
+		commandLines: cmdLines,
+		check:        newRedactCheck(cmd.Redact, redactRe, cmd.RedactKeep),
+		output:       cmd.Output,
+		dryRun:       cmd.DryRun,
+		trimHelp:     "head -n 200 " + quoteWord(cmd.File, false) + " > short.txt, then taker term short.txt",
 	}, 0
 }
 

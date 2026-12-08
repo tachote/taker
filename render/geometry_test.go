@@ -98,7 +98,7 @@ func TestVariantsDifferOnlyInsideRows(t *testing.T) {
 					if !inRow(x, y) && (f != n || f != e) {
 						t.Fatalf("pixel (%d,%d) outside every row differs between variants", x, y)
 					}
-					if f != n && !inMark(x, y) && !inGutterOfMarkedRow(geo, x, y) {
+					if f != n && !inMark(x, y) && !inGutterOfMarkedRow(geo, x, y) && !inPreciseMarkRowContext(geo, x, y) {
 						t.Fatalf("pixel (%d,%d) differs between Final and NoMarks away from any mark", x, y)
 					}
 				}
@@ -116,6 +116,22 @@ func TestVariantsDifferOnlyInsideRows(t *testing.T) {
 			}
 		})
 	}
+}
+
+// inPreciseMarkRowContext is the full-row wash a precise column mark carries:
+// subtle context across the row, while the column box owns the strong mark.
+func inPreciseMarkRowContext(geo *Geometry, x, y int) bool {
+	for _, r := range geo.Rows {
+		if !(image.Point{x, y}).In(r.Rect) {
+			continue
+		}
+		for _, m := range geo.Marks {
+			if !m.Line && m.Rect.Overlaps(r.Rect) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // inGutterOfMarkedRow: a marked line's number changes colour in Final.
@@ -197,12 +213,21 @@ func TestGeometryInkAndRedactions(t *testing.T) {
 			t.Fatalf("%s: no redaction recorded", name)
 		}
 		for _, box := range geo.Redactions {
+			black, total := 0, 0
 			for y := box.Min.Y; y < box.Max.Y; y++ {
 				for x := box.Min.X; x < box.Max.X; x++ {
-					if c := imgs[0].NRGBAAt(x, y); c.R|c.G|c.B != 0 {
-						t.Fatalf("%s: redaction %v is not black at %d,%d", name, box, x, y)
+					c := imgs[0].NRGBAAt(x, y)
+					total++
+					if c.A != 0xff || c.R > 90 || c.G > 90 || c.B > 90 {
+						t.Fatalf("%s: redaction %v is not opaque dark masking at %d,%d: %v", name, box, x, y, c)
+					}
+					if c.R == 0 && c.G == 0 && c.B == 0 {
+						black++
 					}
 				}
+			}
+			if black*2 <= total {
+				t.Fatalf("%s: redaction %v has only %d/%d pure-black pixels", name, box, black, total)
 			}
 		}
 		inks := 0

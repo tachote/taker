@@ -459,8 +459,8 @@ func TestBurpColourBodyLineThatLooksLikeARequest(t *testing.T) {
 	if len(got[3].Tokens) == 1 && got[3].Tokens[0].R == burpLineColour.R {
 		t.Errorf("body line was painted as a start line: %+v", got[3].Tokens)
 	}
-	// The real start line still gets the flat treatment.
-	if len(got[0].Tokens) != 1 || got[0].Tokens[0].R != burpLineColour.R {
+	// The real start line keeps its semantic status treatment.
+	if len(got[0].Tokens) != 2 || got[0].Tokens[0].R != burpLineColour.R {
 		t.Errorf("status line lost its colour: %+v", got[0].Tokens)
 	}
 }
@@ -749,8 +749,8 @@ func TestInterimStatusBlocks(t *testing.T) {
 	if len(got) != 7 {
 		t.Fatalf("got %d lines, want 7", len(got))
 	}
-	if toks := got[2].Tokens; len(toks) != 1 || toks[0].R != burpLineColour.R {
-		t.Errorf("final status line = %+v, want one line-coloured run", toks)
+	if toks := got[2].Tokens; len(toks) != 2 || toks[0].R != burpLineColour.R {
+		t.Errorf("final status line = %+v, want a semantic version/status split", toks)
 	}
 	if !hasToken(got, 5, "set-cookie:", burpLineColour) || !hasToken(got, 5, "sid", burpParamName) {
 		t.Errorf("final headers painted as body: %+v", got[4].Tokens)
@@ -1050,5 +1050,73 @@ func TestHTTPSpanishChrome(t *testing.T) {
 	}
 	if gEs.Panels[0].Name != "Request" || gEs.Panels[0].Title != "Petición" || gEs.Panels[1].Title != "Respuesta" || gEn.Panels[1].Title != "Response" {
 		t.Errorf("panels: en %+v, es %+v", gEn.Panels, gEs.Panels)
+	}
+}
+
+func tokenText(toks []highlight.Token) string {
+	var b strings.Builder
+	for _, tk := range toks {
+		b.WriteString(tk.Text)
+	}
+	return b.String()
+}
+
+func TestBurpSemanticHTTPColoring(t *testing.T) {
+	req := "GET /cards/check?customerId=x%27OR%271%27%3D%271&limit=10 HTTP/1.1\nHost: x\nAuthorization: Bearer abc.def\nContent-Type: application/x-www-form-urlencoded; charset=utf-8\n\n"
+	got := colourHTTP(t, req)
+	if tokenText(got[0].Tokens) != "GET /cards/check?customerId=x%27OR%271%27%3D%271&limit=10 HTTP/1.1" {
+		t.Fatal("request line text changed")
+	}
+	if !hasToken(got, 1, "customerId", burpParamName) || !hasToken(got, 1, "x%27OR%271%27%3D%271", burpParamValue) {
+		t.Errorf("query parameters not colored: %+v", got[0].Tokens)
+	}
+	if !hasToken(got, 3, "Bearer", burpParamName) || !hasToken(got, 3, "abc.def", burpParamValue) {
+		t.Errorf("authorization not split: %+v", got[2].Tokens)
+	}
+	if !hasToken(got, 4, "charset", burpParamName) || !hasToken(got, 4, "utf-8", burpParamValue) {
+		t.Errorf("content-type parameter not split: %+v", got[3].Tokens)
+	}
+
+	plain := colourHTTP(t, "POST /doLogin HTTP/1.1\nHost: x\n\n")
+	if len(plain[0].Tokens) != 1 {
+		t.Errorf("query-less request line split: %+v", plain[0].Tokens)
+	}
+}
+
+func TestBurpStatusAndBodiesSemanticColoring(t *testing.T) {
+	for status, want := range map[string]color.NRGBA{
+		"200 OK":        rgb(0x66, 0xcc, 0x78),
+		"302 Found":     rgb(0xe5, 0xb5, 0x4c),
+		"403 Forbidden": rgb(0xff, 0x7b, 0x72),
+	} {
+		got := colourHTTP(t, "HTTP/1.1 "+status+"\nContent-Type: text/plain\n\nok\n")
+		if !hasToken(got, 1, status, want) {
+			t.Errorf("status %q not colored %v: %+v", status, want, got[0].Tokens)
+		}
+	}
+	unlabelled := "HTTP/1.1 200 OK\n\n{\"ok\":true}\n"
+	got := colourHTTP(t, unlabelled)
+	if len(got[len(got)-1].Tokens) < 2 {
+		t.Errorf("unlabelled JSON body stayed flat: %+v", got[len(got)-1].Tokens)
+	}
+	mp := "POST /upload HTTP/1.1\nContent-Type: multipart/form-data; boundary=x\n\n--x\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\n\nabc\n--x--\n"
+	got = colourHTTP(t, mp)
+	if !hasToken(got, 4, "--x", burpComment) || !hasToken(got, 5, "name", burpParamName) || !hasToken(got, 5, "\"f\"", burpString) {
+		t.Errorf("multipart not colored: %+v / %+v", got[3].Tokens, got[4].Tokens)
+	}
+}
+
+func TestHTTPBadgeTonesAndFormatDetection(t *testing.T) {
+	for method, want := range map[string]int{"GET": 4, "POST": 0, "PUT": 5, "DELETE": 3} {
+		_, tone := httpBadge("Request", method+" / HTTP/1.1\n")
+		if tone != want {
+			t.Errorf("%s tone %d, want %d", method, tone, want)
+		}
+	}
+	if got := httpFormatFor("HTTP/1.1 200 OK\nContent-Type: application/json\n\n{}\n"); got != "JSON" {
+		t.Errorf("format %q, want JSON", got)
+	}
+	if got := httpFormatFor("HTTP/1.1 200 OK\n\n{}\n"); got != "JSON" {
+		t.Errorf("unlabelled format %q, want JSON", got)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -68,7 +69,7 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 		// RGB to BT.709 with accurate rounding and full chroma
 		// interpolation, tagged as such, so browsers convert it back to the
 		// colours taker drew.
-		"-vf", shrinkFilter(w, h, scale) + "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-vf", shrinkFilter(w, h, scale) + "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
 		"-g", strconv.Itoa(max(1, int(2*fps))), "-row-mt", "1", "-tile-columns", "2",
 		"-deadline", "good", "-cpu-used", "4",
@@ -76,7 +77,7 @@ func ffmpegArgs(w, h int, fps float64, lossless bool, meta [][2]string, out stri
 	if lossless {
 		args = append(args, "-pix_fmt", "yuv444p", "-lossless", "1")
 	} else {
-		args = append(args, "-pix_fmt", "yuv420p", "-crf", "20", "-b:v", "0")
+		args = append(args, "-pix_fmt", "yuv420p", "-crf", "18", "-b:v", "0", "-tune-content", "screen", "-auto-alt-ref", "1", "-lag-in-frames", "25")
 	}
 	for _, kv := range meta {
 		args = append(args, "-metadata", kv[0]+"="+kv[1])
@@ -94,9 +95,9 @@ func mp4Args(w, h int, fps float64, meta [][2]string, out string, scale float64)
 		"-f", "rawvideo", "-pix_fmt", "rgba", "-s", strconv.Itoa(w) + "x" + strconv.Itoa(h),
 		"-framerate", strconv.FormatFloat(fps, 'f', -1, 64), "-i", "pipe:0",
 		"-an", "-c:v", "libx264",
-		"-vf", shrinkFilter(w, h, scale) + "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int",
+		"-vf", shrinkFilter(w, h, scale) + "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black,scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-		"-pix_fmt", "yuv420p", "-profile:v", "high", "-preset", "medium", "-tune", "animation", "-crf", "18",
+		"-pix_fmt", "yuv420p", "-profile:v", "high", "-preset", "medium", "-crf", "17", "-x264-params", "deblock=-1,-1:aq-mode=2:aq-strength=0.8",
 		"-g", strconv.Itoa(max(1, int(2*fps))), "-movflags", "+faststart",
 	}
 	for _, kv := range meta {
@@ -138,6 +139,102 @@ func webmMeta(title string, prov [][2]string) [][2]string {
 	return [][2]string{{"title", title}, {"comment", c.String()}}
 }
 
+// muxVideoArgs is the single post-encode pass that copies the pictures,
+// adds chapters, lays sound effects in time, and pads the sound to the
+// video's duration.
+func muxVideoArgs(video, sfxPath, metaPath, out string, durationMS int) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostats", "-i", video}
+	input := 1
+	chapterInput := -1
+	if metaPath != "" {
+		chapterInput = input
+		args = append(args, "-f", "ffmetadata", "-i", metaPath)
+		input++
+	}
+	sfxInput := -1
+	if sfxPath != "" {
+		sfxInput = input
+		args = append(args, "-i", sfxPath)
+	}
+	pad := ""
+	if durationMS > 0 {
+		pad = fmt.Sprintf(",apad=whole_dur=%.3f", float64(durationMS)/1000)
+	}
+	audio := sfxInput >= 0
+	if audio {
+		args = append(args, "-filter_complex", fmt.Sprintf("[%d:a]aresample=48000,alimiter=limit=0.95%s[a]", sfxInput, pad))
+	}
+	args = append(args, "-map", "0:v", "-c:v", "copy", "-map_metadata", "0")
+	if chapterInput >= 0 {
+		args = append(args, "-map_chapters", strconv.Itoa(chapterInput))
+	}
+	if audio {
+		args = append(args, "-map", "[a]")
+		if isMP4(out) {
+			args = append(args, "-c:a", "aac", "-b:a", "128k", "-ar", "48000")
+		} else {
+			args = append(args, "-c:a", "libopus", "-b:a", "96k", "-ar", "48000")
+		}
+	}
+	if isMP4(out) {
+		args = append(args, "-movflags", "+faststart")
+	}
+	return append(args, "-y", out)
+}
+
+// muxVideo writes chapters and sound effects into the video at path in one
+// ffmpeg pass, leaving the encoded pictures untouched.
+func muxVideo(path, sfxPath string, chapters []Chapter, durationMS int) error {
+	if sfxPath == "" && len(chapters) < 2 {
+		return nil
+	}
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return errNoFFmpeg
+	}
+	dir := filepath.Dir(path)
+	metaPath := ""
+	if len(chapters) >= 2 {
+		meta, err := os.CreateTemp(dir, ".taker-mux-chapters-*.txt")
+		if err != nil {
+			return err
+		}
+		metaPath = meta.Name()
+		defer os.Remove(metaPath)
+		if _, err := meta.WriteString(ffmetadata(chapters)); err != nil {
+			meta.Close()
+			return err
+		}
+		if err := meta.Close(); err != nil {
+			return err
+		}
+	}
+	tmp := filepath.Join(dir, ".taker-mux-"+filepath.Base(path))
+	defer os.Remove(tmp)
+	args := muxVideoArgs(path, sfxPath, metaPath, tmp, durationMS)
+	if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg (mux): %s", lastLine(string(out)))
+	}
+	return os.Rename(tmp, path)
+}
+
+// lastLine is the last nonempty line of a command's output.
+func lastLine(s string) string {
+	lines := strings.Fields(strings.TrimSpace(s))
+	if len(lines) == 0 {
+		return "no output"
+	}
+	text := strings.TrimSpace(s)
+	for i := len(text) - 1; i >= 0; i-- {
+		if text[i] == '\n' {
+			if line := strings.TrimSpace(text[i+1:]); line != "" {
+				return line
+			}
+		}
+	}
+	return strings.Join(lines, " ")
+}
+
 // encodeWebM plays the story into ffmpeg and writes path through a
 // temporary file. With dry, nothing runs: the frames are counted only.
 func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, dry bool, meta [][2]string) (*render.StoryVideo, error) {
@@ -156,6 +253,7 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 	err = writeOutputFile(path, strings.ToLower(filepath.Ext(path)), rep, func(tmp string) error {
 		var cmd *exec.Cmd
 		var stdin io.WriteCloser
+		var stdinBuf *bufio.Writer
 		var stderr bytes.Buffer
 		v, err = render.RenderStoryVideo(cfg, func(w, h int, fps float64) (io.Writer, error) {
 			cmd = exec.Command(bin, ffmpegArgs(w, h, fps, lossless, meta, tmp, cfg.Scale)...)
@@ -166,15 +264,20 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 				return nil, err
 			}
 			stdin = in
+			stdinBuf = bufio.NewWriterSize(in, 4<<20)
 			if err := cmd.Start(); err != nil {
 				return nil, fmt.Errorf("start ffmpeg: %w", err)
 			}
-			return in, nil
+			return stdinBuf, nil
 		})
 		if cmd == nil || cmd.Process == nil {
 			return err
 		}
-		stdin.Close()
+		var flushErr error
+		if stdinBuf != nil {
+			flushErr = stdinBuf.Flush()
+		}
+		closeErr := stdin.Close()
 		werr := cmd.Wait()
 		if werr != nil {
 			msg := strings.TrimSpace(stderr.String())
@@ -186,7 +289,16 @@ func encodeWebM(path string, rep *reporter, cfg *render.StoryConfig, lossless, d
 			}
 			return fmt.Errorf("ffmpeg: %s", msg)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if flushErr != nil {
+			return fmt.Errorf("write frames to ffmpeg: %w", flushErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close ffmpeg input: %w", closeErr)
+		}
+		return nil
 	})
 	if v != nil {
 		v.Width, v.Height = videoSize(v.Width, v.Height, cfg.Scale)
