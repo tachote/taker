@@ -1120,9 +1120,6 @@ func compileRegex(flag string, patterns []string) ([]*regexp.Regexp, error) {
 	return out, nil
 }
 
-// promptRGB is the classic shell-prompt green on the "$ " prefix.
-const promptR, promptG, promptB = 0x3f, 0xb9, 0x50
-
 // promptPrefix is how a transcript marks a command line: exec draws it, and a
 // term transcript that follows the same convention gets the same colours.
 const promptPrefix = "$ "
@@ -1186,23 +1183,6 @@ func darkTheme(theme *render.Theme) bool {
 // highlight.ShellLine). ok is false when it could not keep the text intact.
 func shellTokens(cmdText string, theme *render.Theme) ([]highlight.Token, bool) {
 	return highlight.ShellLine(cmdText, theme.Chroma)
-}
-
-// plainAfterPrefix drops the prefix's runes from a line's own tokens, keeping
-// the text lexer's colour for the rest.
-func plainAfterPrefix(tokens []highlight.Token) []highlight.Token {
-	left := len([]rune(promptPrefix))
-	var out []highlight.Token
-	for _, t := range tokens {
-		runes := []rune(t.Text)
-		if left >= len(runes) {
-			left -= len(runes)
-			continue
-		}
-		out = append(out, highlight.Token{Text: string(runes[left:]), R: t.R, G: t.G, B: t.B})
-		left = 0
-	}
-	return out
 }
 
 // termMarks finds the -m literals and --mark-re matches in a transcript and

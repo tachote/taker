@@ -858,8 +858,6 @@ func TestShadowRunsUnderTheRoundedCorners(t *testing.T) {
 	}
 }
 
-func lum(c color.NRGBA) float64 { return (float64(c.R) + float64(c.G) + float64(c.B)) / (3 * 255) }
-
 // Plain identifiers and whole terminal transcripts take the style's Text
 // colour; a style that does not set one falls back to a dark-theme grey in
 // the highlighter. On a light background that grey is near-invisible, so

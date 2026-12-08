@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"html"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
@@ -60,42 +58,6 @@ func ffmetadata(chapters []Chapter) string {
 		fmt.Fprintf(&b, "[CHAPTER]\nTIMEBASE=1/1000\nSTART=%d\nEND=%d\ntitle=%s\n", c.StartMS, c.EndMS, esc.Replace(c.Title))
 	}
 	return b.String()
-}
-
-// muxChapters writes the chapters into the video at path: a copy of its
-// streams with the chapter list added, swapped in for the file. The
-// pictures are not encoded again.
-func muxChapters(path string, chapters []Chapter) error {
-	if len(chapters) < 2 {
-		return nil // one chapter says nothing a player's bar does not
-	}
-	bin, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return errNoFFmpeg
-	}
-	dir := filepath.Dir(path)
-	meta, err := os.CreateTemp(dir, ".taker-chapters-*.txt")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(meta.Name())
-	if _, err := meta.WriteString(ffmetadata(chapters)); err != nil {
-		meta.Close()
-		return err
-	}
-	meta.Close()
-	tmp := filepath.Join(dir, ".taker-chapters-"+filepath.Base(path))
-	defer os.Remove(tmp)
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostats", "-i", path, "-f", "ffmetadata", "-i", meta.Name(),
-		"-map", "0", "-map_metadata", "0", "-map_chapters", "1", "-c", "copy"}
-	if isMP4(path) {
-		args = append(args, "-movflags", "+faststart")
-	}
-	args = append(args, "-y", tmp)
-	if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg (chapters): %s", strings.TrimSpace(string(out)))
-	}
-	return os.Rename(tmp, path)
 }
 
 // htmlPage is the flow as one page that plays offline: the video, its
